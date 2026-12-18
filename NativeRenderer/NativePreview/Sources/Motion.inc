@@ -50,7 +50,11 @@ static void learnWheelRates(const CameraSample &prev,CameraSample &next) {
             if(!part.wheel||old==a.parts.end()||!old->second.wheel)continue;
             part.spinRate=old->second.spinRate;
             float angle=wrapAngle(wheelAngles(part.rotation).z-wheelAngles(old->second.rotation).z);
-            if(fabsf(travel)<20||fabsf(angle)<M_PI/12||fabsf(angle)>2*M_PI/3)continue;
+            // A fast turn can wrap to a small angle of the opposite sign.
+            // Learn only while both observed and predicted steps are unambiguous.
+            constexpr float maxStep=2*M_PI/3;
+            if(fabsf(travel)<20||fabsf(angle)<M_PI/12||fabsf(angle)>maxStep||
+               fabsf(travel*part.spinRate)>maxStep)continue;
             float measured=angle/travel;
             part.spinRate=part.spinRate==0?measured:.8f*part.spinRate+.2f*measured;
         }
