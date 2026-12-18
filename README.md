@@ -1,6 +1,6 @@
 # Screamer Trilogy for Apple Silicon
 
-Play **Screamer**, **Screamer 2** and **Screamer Rally** on Apple Silicon Macs using native ARM64 DOSBox Staging and an experimental Metal renderer. Rosetta is not required.
+Play **Screamer**, **Screamer 2** and **Screamer Rally** on Apple Silicon Macs running **macOS 27.2 or later** using native ARM64 DOSBox Staging and an experimental Metal renderer. Rosetta is not required.
 
 This [repository](https://github.com/ronaldmannak/ScreamerTrilogy) contains source and build tools. **There is currently no downloadable binary release.** Build the apps locally, then import your own supported game copies. Original games, discs, music, textures, loading art and icons are excluded from the repository.
 
@@ -50,7 +50,7 @@ Saves in `GameData/`, imported content and launch preferences are separate.
 
 Use an Apple Silicon Mac with Xcode command-line tools, CMake, Ninja, pkgconf and framework Python 3.14. Engine dependencies include SDL2/SDL3, SDL2_image, asio, opusfile, iir1, speexdsp, mt32emu, fluid-synth and libslirp. The tested SDL2 build uses SDL2-compat and loads SDL3. See the [engine recipe](NativeRenderer/Tools/Engine/README.md) and [runtime packaging requirements](NativeRenderer/Tools/Packaging/README.md).
 
-The **current locally built dependency set requires macOS 27.2**. The packager calculates each app's minimum from its bundled native libraries. This is a property of those local dependencies; supporting older macOS versions requires compatible dependency rebuilds and validation. It is not an inherent requirement of the DOS games or Metal frontend.
+All three apps require **macOS 27.2 or later**. If a bundled native library requires a newer version, the packager raises that build’s minimum to match.
 
 From the repository root, build the pinned DOSBox Staging **0.83.1** source with the retained bridge patches:
 

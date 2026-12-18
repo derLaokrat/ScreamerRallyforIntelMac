@@ -3,9 +3,11 @@
 import re
 import subprocess
 
+MACOS_FLOOR = "27.2"
+
 
 def minimum_macos(app):
-    """The app cannot claim support older than any private Mach-O dependency."""
+    """Apply the product minimum without understating any ARM64 dependency."""
     magic = {bytes.fromhex(h) for h in ('cffaedfe', 'cefaedfe', 'feedfacf', 'feedface',
                                      'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
     requirements = []
@@ -28,6 +30,6 @@ def minimum_macos(app):
         requirements.append({'path': str(path.relative_to(app)), 'minimum_macos': minimum})
     if not requirements:
         raise ValueError('No native code in public bundle')
-    minimum = max((r['minimum_macos'] for r in requirements),
-                  key=lambda version: tuple(map(int, version.split('.'))))
+    versions = [MACOS_FLOOR] + [r['minimum_macos'] for r in requirements]
+    minimum = max(versions, key=lambda version: tuple(map(int, version.split('.'))))
     return {'minimum_macos': minimum, 'binaries': requirements}
