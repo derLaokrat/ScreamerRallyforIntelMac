@@ -505,7 +505,7 @@ struct State {
     bool nightKnown=false,nightAvailable=false,originalNight=false,nightActive=false;std::string nightReason;
     bool fogKnown=false,fogAvailable=false,originalFog=false,fogActive=false;std::string fogReason;
     std::vector<Batch> batches;
-    AnimationClock carClock;
+    AnimationClock worldClock,carClock;
     std::vector<CameraSample> replay;
     std::vector<CarInstance> cars;
     uint64_t visibleEffects=0;
@@ -578,6 +578,7 @@ struct State {
     if (!s.device) throw std::runtime_error("No Metal device available");
     s.queue=[s.device newCommandQueue];
     NSDictionary *j=jsonFile(scene);NSString *base=scene.stringByDeletingLastPathComponent;
+    s.worldClock=readAnimationClock(j);
     s.sceneName=j[@"title"] ?: @"Screamer Rally track";
     id vertexInfo=j[@"vertices"],indexInfo=j[@"indices"];
     NSString *vertexName=[vertexInfo isKindOfClass:NSDictionary.class] ? vertexInfo[@"file"] : (vertexInfo ?: @"vertices.bin");
@@ -869,7 +870,7 @@ struct State {
             PreviewRenderer *replacement=[[PreviewRenderer alloc] initWithScene:world shader:shader replay:nil cars:cars report:nil];
             dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(!r)return;State &target=*r->state;State &source=*replacement->state;
                 target.vertexBuffer=source.vertexBuffer;target.indexBuffer=source.indexBuffer;target.normalBuffer=source.normalBuffer;target.reflectionTriangles=source.reflectionTriangles;target.textures=source.textures;target.batches=source.batches;target.cars=source.cars;
-                target.carClock=source.carClock;
+                target.worldClock=source.worldClock;target.carClock=source.carClock;
                 target.independentParts=source.independentParts;target.articulatedCars=source.articulatedCars;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
                 target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;target.liveAssetLoading=false;});
         }catch(const std::exception &){dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(r)r->state->liveAssetLoading=false;});}
@@ -990,6 +991,9 @@ struct State {
     std::vector<int32_t> animations(s.cars.size(),-1);
     std::vector<std::map<int,float4x4>> partTransforms(s.cars.size());
     const AnimationClock sampleClock=samples.empty()?std::nullopt:samples[replayAlpha<1?sampleA:sampleB].animationClock;
+    // Standalone world and car exports can be opened independently.
+    // A recorded tick (including zero) takes precedence over both.
+    const AnimationClock worldClock=sampleClock?sampleClock:s.worldClock;
     const AnimationClock carClock=sampleClock?sampleClock:s.carClock;
     s.visibleCars=0;s.visibleEffects=0;
     for(size_t index=0;index<s.cars.size();index++){
@@ -1077,14 +1081,14 @@ struct State {
     s.reflectionDraws=0;
     [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
     auto batchModel=[&](const Batch &b)->float4x4{
-        if(b.instance<0)return placementAt(b.placements,sampleClock.value_or(0));
+        if(b.instance<0)return placementAt(b.placements,worldClock.value_or(0));
         return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
     };
     auto drawBatch=[&](const Batch &b){
         if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
         NSInteger texture=reflectionTexture(b,b.instance>=0?carPhases[(size_t)b.instance]:0);
         if(!b.animationTextures.empty()){
-            if(b.instance<0)texture=animatedTextureOrDefault(b,b.animation,sampleClock);
+            if(b.instance<0)texture=animatedTextureOrDefault(b,b.animation,worldClock);
             else texture=animatedTextureOrDefault(b,animations.at(b.instance),carClock);
         }
         BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;

@@ -17,6 +17,10 @@ python3 NativeRenderer/NativePreview/Tests/run_fullscreen_regression.py \
 
 The probe runs for14seconds after startup and the runner enforces a30second maximum. It briefly activates its own test window. `--compile-only` builds without showing a window. The fresh output directory retains compile arguments, geometry events, metrics and assertions. This validates presentation geometry; it is not a player-race or gameplay/FPS benchmark. See `../../Validation/fullscreen-fill-regression.json` for the verified build0.3.2/7 result.
 
+## Standalone and replay animation
+
+Run `python3 -B NativeRenderer/NativePreview/Tests/check_animation_clocks.py` on an Apple Silicon Mac. The test compiles the production Metal frontend and compares synthetic car and world images with fixed reference frames. It covers standalone captures, missing clocks, explicit zero, 32-bit replay clocks and older resampled recordings. No game files or input are required.
+
 ## Live Day / Night / Fog
 
 Run the source-only conditions checks on an Apple Silicon Mac with a Metal device:

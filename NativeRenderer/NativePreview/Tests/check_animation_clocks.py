@@ -39,7 +39,7 @@ def check(folder, binary, shader):
                for t, clock in [(0, 0), (1, 0xffffe000), (2, 0)]]
     replay = dict(schema='screamer-replay/v1', coordinates='game-x-left-y-up-z-back', samples=samples)
 
-    def render(recording=None, time=0):
+    def render(recording=None, time=0, *, world_only=False):
         def write(name, value):
             path = folder / (name + '.json')
             path.write_text(json.dumps(value))
@@ -49,6 +49,8 @@ def check(folder, binary, shader):
         args = [binary, '--shader', shader, '--scene', write('scene', world),
                 '--cars', write('cars', cars), '--width', '128', '--height', '96',
                 '--offscreen', png, '--frames', '1', '--time', str(time)]
+        if world_only:
+            args.append('--no-cars')
         if recording:
             args.extend(['--replay', write('replay', recording)])
         subprocess.run(args, check=True, stdout=subprocess.DEVNULL, timeout=20)
@@ -72,6 +74,34 @@ def check(folder, binary, shader):
     cars['animation_clock'] = 0
     assert render(legacy, 1.5) == second_replay, 'Resampled replay lost its lower bracket clock'
     print('Standalone and replay car animation clocks passed.')
+
+    # Use two deliberately different translations with the same texture.
+    world.update(mesh('tile', 0))
+    batch = world['batches'][0]
+    left, right = [IDENTITY + [x, 0, 0] for x in (-200, 200)]
+    batch.update(texture=0, transform_frames=[left])
+    left_image = render(world_only=True)
+    batch['transform_frames'] = [right]
+    right_image = render(world_only=True)
+    assert left_image != right_image, 'Both placements must be visible'
+    batch['transform_frames'] = [left, right]
+    world['animation_clock'] = 0x8000
+    assert render(world_only=True) == right_image, 'Standalone world reverted to its first placement'
+    world['animation_clock'] = 0
+    assert render(world_only=True) == left_image
+    batch['texture'] = 1
+    green_image = render(world_only=True)
+    assert green_image != left_image
+    batch.update(texture=0, animation=-1, animation_textures=[0, 1])
+    world['animation_clock'] = 0x2000
+    assert render(world_only=True) == green_image, 'Clock-driven world texture lost its phase'
+    replay_zero = render(replay, 0, world_only=True)
+    replay_later = render(replay, 1, world_only=True)
+    assert replay_zero != replay_later, 'Replay clock did not override the world clock'
+    del world['animation_clock']
+    batch['texture'] = 1
+    assert render(world_only=True) == green_image, 'Legacy world lost its exported texture'
+    print('Standalone world placement and texture clocks passed.')
 
 
 def main():
