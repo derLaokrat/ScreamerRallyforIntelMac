@@ -34,6 +34,16 @@ int main() {
     auto oblique=billboardRotation((float3){0,0,0},camera256);
     near(oblique.columns[2].x,sqrtf(.5f));
     near(oblique.columns[2].z,-sqrtf(.5f));
+    size_t budget=2;
+    auto transforms=placementFrames(@[@[@1,@0,@0,@0,@1,@0,@0,@0,@-1,@1,@2,@3],
+                                  @[@0,@1,@0,@1,@0,@0,@0,@0,@1,@4,@5,@6]],budget);
+    assert(!budget);
+    near(placementAt(transforms,32767).columns[2].z,-1);
+    near(placementAt(transforms,32768).columns[3].x,4);
+    near(placementAt(transforms,65536).columns[3].y,2);
+    bool rejected=false;
+    try{placementFrames(@[@[]],budget);}catch(const std::runtime_error &){rejected=true;}
+    assert(rejected);
     checkProjectionMath(); // Existing checks execute the actual source function.
     HudLayer hud{{1,2,16,8,"left"},@"a.bgra",@"bgra8",64};
     std::vector<HudLayer> previous{hud,hud},current=previous;

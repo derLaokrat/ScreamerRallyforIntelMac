@@ -3,7 +3,7 @@
 """Original S1 scene-list actors, split into independently animated part meshes."""
 import argparse,hashlib,json,math,struct,shutil,sys,uuid
 from pathlib import Path
-from export_scene import Scene,rotation,transform,require,u32,EXE_SHA
+from export_scene import Scene,rotation,transform,require,u32,EXE_SHA,MOTION_VERSION
 from s1_sky import export_sky
 from profile_s1 import executable_profile,resolve,LINKS,RAM_SIZE
 
@@ -26,6 +26,26 @@ def actor_slots(table):
     raise ValueError('Unterminated actor list')
 
 
+def wheel_slots(ram,base,count):
+    """The four spinning outer parts occupy different slots in each car.
+
+    STARTH 13A78 resolves pairs of outer/inner names from 101D5C. The
+    original 15F57..16047 writes front steering to both parts (+0xC) and
+    axle rotation to the four outer parts (+8). Keep both angles live.
+    """
+    slots=[]
+    for slot in range(count):
+        for level in range(3):
+            offset=u32(ram,base+0x18+0x104*level+4*slot)
+            if not offset:continue
+            at=base+offset+0x68
+            require(at+16<=len(ram),'Actor part name exceeds captured RAM')
+            if ram[at:at+16].split(b'\0')[0].lower() in (b'brx',b'blx',b'frx',b'flx'):
+                slots.append(slot)
+            break
+    return tuple(slots)
+
+
 def actors(ram,physical):
     table=u32(ram,physical(LINKS['models']));model_bases=[]
     for i in range(4096):
@@ -34,7 +54,7 @@ def actors(ram,physical):
         require(0<=pointer<=len(ram)-0x330,'Unbounded actor model pointer')
         model_bases.append(pointer)
     else:raise ValueError('Unterminated model table')
-    result=[]
+    result=[];wheels={}
     start=physical(LINKS['scene_list'])
     require(0<=start<=len(ram)-512*4,'Actor table exceeds captured RAM')
     for index,raw,pointer in actor_slots(memoryview(ram)[start:start+512*4]):
@@ -42,7 +62,9 @@ def actors(ram,physical):
         model=u32(ram,pointer);require(model<len(model_bases),'Invalid actor model')
         count=u32(ram,model_bases[model]+0x14)
         require(0<count<=65 and pointer+0x40+count*0x20<=len(ram),'Invalid actor part extent')
+        if model not in wheels:wheels[model]=wheel_slots(ram,model_bases[model],count)
         result.append({'id':f'list:{index}','guest_address':pointer,'list_index':index,'model':model,'parts':count,
+            'wheel_slots':wheels[model],
             'skipped':bool(raw&0x40000000),'flags':u32(ram,pointer+4),
             'position':list(struct.unpack_from('<3i',ram,pointer+8)),
             'angles':list(struct.unpack_from('<3i',ram,pointer+0x14)),
@@ -63,15 +85,23 @@ def reflection_scroll(ram,actor):
     return result
 
 
-def part_pose(ram,actor,slot):
+def part_pose(ram,actor,slot,camera_angles=None):
     at=actor['guest_address']+0x40+0x20*slot
     angles=struct.unpack_from('<3i',ram,at+8);position=struct.unpack_from('<3i',ram,at+0x14)
-    root=rotation(actor['angles']);part=rotation(angles)
+    root_angles=actor['angles']
+    if actor.get('flags',0)&0x8000 and camera_angles is not None:
+        # STARTH 8B529 / 4BEE0 billboards original aSMOKE actors. Read
+        # camera and actor angles from the same immutable guest sample.
+        x,y,_=root_angles;cx,cy,cz=camera_angles
+        root_angles=((x-cx)&2047,-(y-cy+1024)&2047,(2047-cz)&2047)
+    root=rotation(root_angles);part=rotation(angles)
     combined=[[sum(root[row][k]*part[k][col] for k in range(3)) for col in range(3)] for row in range(3)]
     phase=u32(ram,actor['guest_address']+0x3c)
     return {'id':actor['id']+f':part:{slot}','model':actor['model'],'name':actor['id']+f':part:{slot}',
         'position':transform(root,actor['position'],position),'rotation':[v for row in combined for v in row],
         'angles':list(angles),'original_root':actor['id'],'part_slot':slot,
+        'wheel':slot in actor.get('wheel_slots',()),
+        'animation':struct.unpack_from('<i',ram,actor['guest_address']+0x20)[0],
         'reflection_scroll':reflection_scroll(ram,actor),
         # Non-reflective actors may leave this field unused. The original A0
         # material binding separately validates real reflection phases.
@@ -83,9 +113,10 @@ class DynamicScene(Scene):
         super().__init__(game,track,output,visual_track=visual_track)
         self.bank=ram;self.model_bases,self.actors=actors(ram,physical);self.model_count=len(self.model_bases)
         self.dynamic=[]
+        camera_angles=struct.unpack_from('<3i',ram,physical(LINKS['main_camera']))
         for actor in self.actors:
             for slot in range(actor['parts']):
-                self.dynamic.append(part_pose(ram,actor,slot))
+                self.dynamic.append(part_pose(ram,actor,slot,camera_angles))
         require(0<len(self.dynamic)<=256,'Dynamic instance budget exceeds256')
 
     def objects(self):
@@ -105,7 +136,12 @@ class DynamicScene(Scene):
         scene['dynamic_instances']=[v for v in self.dynamic if v['id'] in active]
         scrolls={v['id']:v['reflection_scroll'] for v in self.dynamic}
         phases={v['id']:v['reflection_phase'] for v in self.dynamic}
+        effects={'mv_qshadow':'shadow','asmoke':'smoke'}
+        by_instance={v['id']:effects[name.lower()] for v in self.instances
+                     for name in v['part_names'] if name.lower() in effects}
         for batch in scene['batches']:
+            if batch['instance_id'] in by_instance:
+                batch['effect']=by_instance[batch['instance_id']]
             if batch.get('texgen')=='s1-reflection':
                 batch['reflection_scroll']=scrolls.get(batch.get('instance_id'),[0.,0.])
                 batch['reflection_phase']=phases.get(batch.get('instance_id'),0)
@@ -114,11 +150,19 @@ class DynamicScene(Scene):
         scene['statistics'].update(actor_roots=len(self.actors),dynamic_part_instances=len(scene['dynamic_instances']))
         scene['limitations']=['Original actor and part geometry, materials and captured world transforms; live bridge must update matching id+model poses.',
             'A0 opaque reflections retain authored per-vertex normals and original live actor reflection scroll; the renderer implements s1-reflection texgen.',
-            'E0 original SMG fades are reconstructed before palette quantization; C0 remains explicitly omitted.',
-            'Texture damage/animation frame selection is frozen at this capture; independent part transforms are live-capable.',
+            'E0 SMG fades and C0 destination shading are reconstructed before palette quantization.',
+            'Live texture selection requires the original signed actor animation and guest animation clock.',
             'Sky and original overlays require separate composition.']
         (self.output/'scene.json').write_text(json.dumps(scene,indent=2)+'\n')
         return scene
+
+
+def motion_world(game,track,world,folder):
+    """Upgrade pre-animation imports inside the private export job only."""
+    if json.loads(world.read_bytes()).get('motion_version')==MOTION_VERSION:
+        return world
+    Scene(game,track,folder/'World').export()
+    return folder/'World/scene.json'
 
 
 def main():
@@ -144,7 +188,8 @@ def main():
         runtime=Path(__file__).resolve().parent.parent
         sys.path.insert(0,str(runtime if (runtime/'Conditions').is_dir() else Path(__file__).resolve().parents[4]))
         from Conditions.s1 import build_variants
-        variants=build_variants(a.game_root,int(name[-1]),a.output.parent/'Conditions',a.world_scene,
+        world=motion_world(a.game_root,int(name[-1]),a.world_scene,a.output.parent)
+        variants=build_variants(a.game_root,int(name[-1]),a.output.parent/'Conditions',world,
                                 a.output/'scene.json',ram=ram,physical=physical)
         (a.output.parent/'condition-variants.json').write_text(json.dumps(variants,indent=2)+'\n')
     print(json.dumps({'scene':str(a.output/'scene.json'),'statistics':scene['statistics']},indent=2))

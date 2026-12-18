@@ -23,6 +23,13 @@ import uuid
 
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT / 'bridge'))
+_conditions = PROJECT / 'Conditions'
+# A standalone copy of the original diagnostic extractor can still bake
+# the captured placement if the optional shared runtime is absent.
+world_motion = None
+if (_conditions / 'world_motion.py').is_file():
+    sys.path.insert(0, str(_conditions))
+    import world_motion
 
 EXPECTED_EXE_SHA256 = '9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'
 LINKS = dict(rows=0x123720, models=0x147390, scene=0x12f860,
@@ -106,6 +113,7 @@ class TrackExtractor:
         self.batch_metadata = {}
         self.keyed_texture_indices = {}
         self.blended_texture_indices = {}
+        self.frame_textures = {}
         self.output = None
         self.current_instance_id = None
 
@@ -208,8 +216,11 @@ class TrackExtractor:
             offsets = [r.rd16(record + 8 + 2 * i) for i in range(n)]
             if any(value % 6 or value // 6 >= len(vertices) for value in offsets):
                 raise ValueError(f'Invalid vertex reference in polygon {record:#x}')
+            indices = [value // 6 for value in offsets]
             polygons.append({'address': record, 'material': r.i16(record + 4),
-                             'vertices': [value // 6 for value in offsets],
+                             'vertices': indices,
+                             'double_sided': bool(world_motion and world_motion.polygon_double_sided(
+                                 vertices, indices, triple(r, record + 0x14))),
                              'color565': r.rd16(record + 2)})
         uv_offset = r.rd32(address + 0x24)
         uv_address = model['address'] + uv_offset
@@ -229,8 +240,10 @@ class TrackExtractor:
         level_zero = model['address'] + model['levels'][0][slot]
         address = model['address'] + r.rd32(level_zero + 0xc)
         if model['animation_frames'] >= 0:
-            # Capture the actual loaded animation phase. This prototype freezes it.
-            frame = ((model['animation_frames'] * self.clock) & 0xffffffff) >> 16
+            # The snapshot pose supplies the static fallback and initial bounds.
+            if model['animation_frames'] > 256:
+                raise ValueError('Invalid original world animation frame count')
+            frame = (model['animation_frames'] * (self.clock & 0xffff)) >> 16
             at = address + 0x1c + frame * 0x30
             values = [r.i16(at + 2 * i) for i in range(12)]
             matrix = [[values[row + 3 * col] / 16384 for col in range(3)] for row in range(3)]
@@ -299,6 +312,23 @@ class TrackExtractor:
                                    angles=triple(r, address + 0x14), animation=r.i32(address + 0x20))
         self.counts['world_objects'] = count
 
+    def texture_variant(self, record, mode):
+        texture = self.texture_indices.get(record)
+        if texture is None:
+            return None
+        if mode in (1, 3):
+            from texture_decode import export_keyed_variant as export
+            cache = self.keyed_texture_indices
+        elif mode in (6, 7):
+            from texture_decode import export_blended_variant as export
+            cache = self.blended_texture_indices
+        else:
+            return texture
+        if record not in cache:
+            cache[record] = len(self.textures)
+            self.textures.append(export(self.memory, self.output, self.textures[texture]))
+        return cache[record]
+
     def add_object(self, obj):
         model = self.model(obj['model'])
         angles = obj['angles']
@@ -309,6 +339,7 @@ class TrackExtractor:
                       -(angles[1] - camera_angles[1] + 1024) & 2047,
                       2047 - camera_angles[2]]
         object_rotation = rotation(angles)
+        is_world = self.with_textures and self.current_instance_id is None and world_motion is not None
         first_index = len(self.indices)
         part_names = []
         for slot in range(model['parts']):
@@ -321,6 +352,12 @@ class TrackExtractor:
             part = self.part(model, offset)
             part_names.append(part['name'])
             part_rotation, translation = self.placement(model, slot)
+            placements, mirrored = None, False
+            if is_world and model['animation_frames'] > 0:
+                level_zero = model['address'] + model['levels'][0][slot]
+                address = model['address'] + self.memory.rd32(level_zero + 0xc)
+                placements, mirrored = world_motion.transform_frames(
+                    model['animation_frames'], self.memory.bytes, address, object_rotation, obj['position'])
             world_vertices = [apply_transform(object_rotation, obj['position'],
                                              apply_transform(part_rotation, translation, vertex))
                               for vertex in part['vertices']]
@@ -332,21 +369,15 @@ class TrackExtractor:
                 phase = self.clock & 0x3fff if obj['animation'] < 0 else (
                     (obj['animation'] & 0xffff) >> 2 if obj['animation'] & 0x60000 else obj['animation'] >> 2)
                 frame = max(0, min(len(frames) - 1, (len(frames) * phase) >> 14)) if frames else 0
-                texture = self.texture_indices.get(frames[frame]) if frames else None
-                if self.with_textures and texture is not None and mode in (1, 3):
-                    from texture_decode import export_keyed_variant
-                    record = frames[frame]
-                    if record not in self.keyed_texture_indices:
-                        self.keyed_texture_indices[record] = len(self.textures)
-                        self.textures.append(export_keyed_variant(self.memory, self.output, self.textures[texture]))
-                    texture = self.keyed_texture_indices[record]
-                elif self.with_textures and texture is not None and mode in (6, 7):
-                    from texture_decode import export_blended_variant
-                    record = frames[frame]
-                    if record not in self.blended_texture_indices:
-                        self.blended_texture_indices[record] = len(self.textures)
-                        self.textures.append(export_blended_variant(self.memory, self.output, self.textures[texture]))
-                    texture = self.blended_texture_indices[record]
+                texture = self.texture_variant(frames[frame], mode) if self.with_textures and frames else None
+                animated = is_world and mode != 5 and len(frames) > 1
+                if animated and material['address'] not in self.frame_textures:
+                    variants = [self.texture_variant(record, mode) for record in frames]
+                    # A partially resident frame directory cannot safely animate.
+                    if None in variants:
+                        self.warn(f'Incomplete texture animation at {material["address"]:#x}')
+                        variants = []
+                    self.frame_textures[material['address']] = variants
                 # Explicit diagnostic flat colours until texture PNG export is enabled.
                 rgba = color565(polygon['color565']) if mode == 2 else (
                     [1.0, 1.0, 1.0, 1.0] if self.with_textures and texture is not None else
@@ -358,11 +389,14 @@ class TrackExtractor:
                     position = world_vertices[index]
                     if not all(math.isfinite(value) and abs(value) < 10000000 for value in position):
                         raise ValueError(f'Implausible transformed vertex in object {obj["id"]}')
-                    self.vertices.extend(position + part['uv'][index] + rgba)
+                    point = part['vertices'][index] if placements else position
+                    self.vertices.extend(point + part['uv'][index] + rgba)
                     for axis in range(3):
                         self.bounds_min[axis] = min(self.bounds_min[axis], position[axis])
                         self.bounds_max[axis] = max(self.bounds_max[axis], position[axis])
-                batch_key = (material['address'], texture, self.current_instance_id)
+                double_sided = is_world and polygon['double_sided']
+                batch_key = (material['address'], texture, self.current_instance_id, double_sided,
+                             (obj['id'], slot) if placements else None, obj['animation'] if animated else None)
                 if self.with_textures:
                     if batch_key not in self.batch_indices:
                         self.batch_indices[batch_key] = array('I')
@@ -372,12 +406,19 @@ class TrackExtractor:
                             'blend_mode': ('source_color' if mode == 3 else
                                            'modulate2x' if mode == 7 and texture is not None and self.textures[texture].get('grey_blend') else
                                            'alpha' if mode in (6, 7) else 'opaque')}
+                        if is_world:
+                            batch = self.batch_metadata[batch_key]
+                            batch['double_sided'] = double_sided
+                            batch.update(world_motion.motion_fields(self.counts, placements,
+                                         self.frame_textures.get(material['address']), obj['animation']))
                         if self.current_instance_id is not None:
                             self.batch_metadata[batch_key]['instance_id'] = self.current_instance_id
                         if mode == 5:
                             self.batch_metadata[batch_key]['texgen'] = 'reflection'
                 for corner in range(1, len(polygon['vertices']) - 1):
                     triangle = (start, start + corner, start + corner + 1)
+                    if mirrored:
+                        triangle = (triangle[0], triangle[2], triangle[1])
                     self.indices.extend(triangle)
                     if self.with_textures:
                         self.batch_indices[batch_key].extend(triangle)
@@ -420,10 +461,12 @@ class TrackExtractor:
         write_array(output / 'indices.bin', self.indices)
         scene = {
             'schema': 'screamer-scene/v1', 'title': 'Screamer Rally: captured original track',
-            'prototype': 'Static high-LOD world geometry only; not a playable game.',
+            'prototype': 'High-LOD world geometry and authored animation tables.',
+            'animation_clock': self.clock & 0xffff,
             'provenance': provenance,
             'coordinates': {'handedness': 'left', 'up': '+Y', 'units': 'original game world units',
-                            'vertices': 'absolute world positions', 'winding': 'original polygon order'},
+                            'vertices': 'part-local for transform_frames, otherwise world positions',
+                            'winding': 'original polygon order corrected for mirrored placements'},
             'vertices': {'file': 'vertices.bin', 'count': len(self.vertices) // 9,
                          'stride': 36, 'format': 'float32-le',
                          'attributes': {'position': {'offset': 0, 'components': 3},
@@ -440,10 +483,10 @@ class TrackExtractor:
                            'triangles': len(self.indices) // 3,
                            'materials': len(self.materials), 'material_modes': dict(self.mode_counts)},
             'warnings': self.warnings,
-            'limitations': [('Original retained textures and UVs; one captured animation phase.' if self.with_textures
+            'limitations': [('Original retained textures and UVs.' if self.with_textures
                              else 'Flat diagnostic colours except original RGB565 flat polygons.'),
                             'No moving cars, HUD, sky, audio, controls, or live interpolation.',
-                            'Any animated scenery and billboards are frozen at snapshot time.'],
+                            'Billboards retain the captured camera orientation.'],
         }
         scene['files_sha256'] = {name: file_sha256(output / name) for name in ('vertices.bin', 'indices.bin')}
         if self.with_textures:

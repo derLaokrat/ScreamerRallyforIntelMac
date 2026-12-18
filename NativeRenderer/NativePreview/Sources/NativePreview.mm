@@ -46,6 +46,8 @@ enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multipl
 struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque;
     int partSlot=-1;
     float decalBias=0;
+    int32_t animation=-1;
+    std::vector<float4x4> placements={};
     std::vector<NSInteger> animationTextures={};
 };
 using AnimationClock=std::optional<uint16_t>;
@@ -503,7 +505,7 @@ struct State {
     bool nightKnown=false,nightAvailable=false,originalNight=false,nightActive=false;std::string nightReason;
     bool fogKnown=false,fogAvailable=false,originalFog=false,fogActive=false;std::string fogReason;
     std::vector<Batch> batches;
-    AnimationClock carClock;
+    AnimationClock worldClock,carClock;
     std::vector<CameraSample> replay;
     std::vector<CarInstance> cars;
     uint64_t visibleEffects=0;
@@ -576,6 +578,7 @@ struct State {
     if (!s.device) throw std::runtime_error("No Metal device available");
     s.queue=[s.device newCommandQueue];
     NSDictionary *j=jsonFile(scene);NSString *base=scene.stringByDeletingLastPathComponent;
+    s.worldClock=readAnimationClock(j);
     s.sceneName=j[@"title"] ?: @"Screamer Rally track";
     id vertexInfo=j[@"vertices"],indexInfo=j[@"indices"];
     NSString *vertexName=[vertexInfo isKindOfClass:NSDictionary.class] ? vertexInfo[@"file"] : (vertexInfo ?: @"vertices.bin");
@@ -593,6 +596,7 @@ struct State {
     s.indexBuffer=[s.device newBufferWithBytes:i.bytes length:i.length options:MTLResourceStorageModeShared];
     float3 lo=vector3(j[@"bounds"][@"min"]),hi=vector3(j[@"bounds"][@"max"]);
     s.center=(lo+hi)*0.5f;s.radius=std::max(simd_length(hi-lo)*0.5f,1.f);s.distance=s.radius*1.65f;
+    size_t placementBudget=65536;
     for (NSDictionary *b in j[@"batches"]) {
         uint64_t first=[b[@"first_index"] unsignedLongLongValue],count=[b[@"index_count"] unsignedLongLongValue];
         if (!count || count%3 || first>i.length/4 || count>i.length/4-first || first>UINT32_MAX || count>UINT32_MAX) throw std::runtime_error("Invalid draw batch");
@@ -603,6 +607,10 @@ struct State {
         for(uint64_t n=first;n<first+count;n++){const Vertex &vertex=vv[indices[n]];float3 point={vertex.x,vertex.y,vertex.z};low=simd_min(low,point);high=simd_max(high,point);}
         s.batches.back().center=(low+high)*.5f;
         s.batches.back().s1Reflection=s1ReflectionBatch(b,j);s.batches.back().doubleSided=[b[@"double_sided"] boolValue];
+        auto &world=s.batches.back();
+        world.placements=placementFrames(b[@"transform_frames"],placementBudget);
+        world.animationTextures=textureFrames(b[@"animation_textures"],[j[@"textures"] count],0);
+        if(b[@"animation"])world.animation=integerField(b[@"animation"]);
         if(s.batches.back().s1Reflection)s.batches.back().reflectionTextures=reflectionTextures(b,[j[@"textures"] count],0);
     }
     if (s.batches.empty()) s.batches.push_back({0,(uint32_t)(i.length/4),-1,0});
@@ -862,7 +870,7 @@ struct State {
             PreviewRenderer *replacement=[[PreviewRenderer alloc] initWithScene:world shader:shader replay:nil cars:cars report:nil];
             dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(!r)return;State &target=*r->state;State &source=*replacement->state;
                 target.vertexBuffer=source.vertexBuffer;target.indexBuffer=source.indexBuffer;target.normalBuffer=source.normalBuffer;target.reflectionTriangles=source.reflectionTriangles;target.textures=source.textures;target.batches=source.batches;target.cars=source.cars;
-                target.carClock=source.carClock;
+                target.worldClock=source.worldClock;target.carClock=source.carClock;
                 target.independentParts=source.independentParts;target.articulatedCars=source.articulatedCars;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
                 target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;target.liveAssetLoading=false;});
         }catch(const std::exception &){dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(r)r->state->liveAssetLoading=false;});}
@@ -983,6 +991,9 @@ struct State {
     std::vector<int32_t> animations(s.cars.size(),-1);
     std::vector<std::map<int,float4x4>> partTransforms(s.cars.size());
     const AnimationClock sampleClock=samples.empty()?std::nullopt:samples[replayAlpha<1?sampleA:sampleB].animationClock;
+    // Standalone world and car exports can be opened independently.
+    // A recorded tick (including zero) takes precedence over both.
+    const AnimationClock worldClock=sampleClock?sampleClock:s.worldClock;
     const AnimationClock carClock=sampleClock?sampleClock:s.carClock;
     s.visibleCars=0;s.visibleEffects=0;
     for(size_t index=0;index<s.cars.size();index++){
@@ -1070,13 +1081,16 @@ struct State {
     s.reflectionDraws=0;
     [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
     auto batchModel=[&](const Batch &b)->float4x4{
-        if(b.instance<0)return matrix_identity_float4x4;
+        if(b.instance<0)return placementAt(b.placements,worldClock.value_or(0));
         return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
     };
     auto drawBatch=[&](const Batch &b){
         if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
         NSInteger texture=reflectionTexture(b,b.instance>=0?carPhases[(size_t)b.instance]:0);
-        if(!b.animationTextures.empty())texture=animatedTextureOrDefault(b,animations.at(b.instance),carClock);
+        if(!b.animationTextures.empty()){
+            if(b.instance<0)texture=animatedTextureOrDefault(b,b.animation,worldClock);
+            else texture=animatedTextureOrDefault(b,animations.at(b.instance),carClock);
+        }
         BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
         uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
         float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias,0};
@@ -1246,7 +1260,7 @@ struct State {
     result[@"fog_lookup"]=@"original 64-entry Glide table indexed by camera W depth";
     if(!s.fogReason.empty())result[@"original_fog_notice"]=[NSString stringWithUTF8String:s.fogReason.c_str()];
     if(s.articulatedCars)result[@"car_limitations"]=@"Original car part poses and reflection state. Transparency sorted per batch.";
-    if(s.independentParts){result[@"dynamic_part_instances"]=@(s.cars.size());result[@"cars"]=NSNull.null;result[@"car_limitations"]=@"live independent actor-part transforms; authored A0 reflections and E0 glow/shadow masks; original palette effects use true-color alpha; texture damage/animation frames frozen";}
+    if(s.independentParts){result[@"dynamic_part_instances"]=@(s.cars.size());result[@"cars"]=NSNull.null;result[@"car_limitations"]=@"live independent actor-part transforms; authored A0 reflections and E0 glow/shadow masks; original palette effects use true-color alpha; texture frames use the original actor selector and clock";}
     result[@"window_content_width"]=@(s.windowContentWidth);result[@"window_content_height"]=@(s.windowContentHeight);
     result[@"view_frame_width"]=@(s.viewFrameSize.width);result[@"view_frame_height"]=@(s.viewFrameSize.height);
     result[@"view_bounds_width"]=@(s.viewBoundsSize.width);result[@"view_bounds_height"]=@(s.viewBoundsSize.height);

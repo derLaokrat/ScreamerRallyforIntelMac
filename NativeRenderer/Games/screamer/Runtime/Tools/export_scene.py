@@ -23,6 +23,7 @@ import zlib
 from archive_formats import archive, require, u32
 
 EXE_SHA = '1246afc95463f96598d5fee764fc99c847b6d3e0bf8ca2268bd362c664bb28a3'
+MOTION_VERSION = 1
 ARCHIVE_SHA = {
     1:'2d4c9e308a9856b0e77b1d1c8a9487a72b1aba70bf3a2757bcb9ef5efe25e861',
     2:'56017a5c989a05bd80768b8628805e4a451aca628ba7e6f0f3c6be366915344f',
@@ -52,6 +53,35 @@ def rotation(angles):
 
 def transform(matrix, translation, point):
     return [sum(matrix[r][c]*point[c] for c in range(3))+translation[r] for r in range(3)]
+
+
+def placement_frames(bank,model,slot,root,origin):
+    """STARTH 8AEAF / 8AFC4: each key is a pair of 12-word Q14 transforms.
+
+    The first is the forward matrix, the second is its inverse. Keep the
+    authored handedness (often negative determinant), and the original
+    discrete frames. Metal selects (frame_count * animation_clock) >> 16.
+    """
+    count=model['animation_frames']
+    require(0<count<=1024,'Invalid original animation length')
+    require(model['levels'][0][slot]!=0,'Missing level-zero animated placement record')
+    part=model['base']+model['levels'][0][slot]
+    start=model['base']+u32(bank,part+0xc)+0x1c
+    require(start+count*0x30<=len(bank),'Truncated animated part placements')
+    frames=[]
+    for index in range(count):
+        values=unpack(bank,'<12h',start+index*0x30)
+        basis=[sum(root[r][k]*values[k+3*c] for k in range(3))/16384
+               for r in range(3) for c in range(3)]
+        frames.append(basis+transform(root,origin,values[9:12]))
+    return frames
+
+
+# STARTH 843C6 dispatches C0 to CB144. CCD99..CCDA4 remap the
+# destination through the second aligned 256-entry table at [CCDDC].
+# 258D0..25AA5 builds it from the nearest palette color to RGB * 0.6.
+# Like E0, retain the original factor before VGA palette quantization.
+C0_FACTOR = 0.6
 
 
 def polygon_double_sided(vertices,indices,record_normal):
@@ -144,6 +174,7 @@ class Scene:
         self.vertices=array('f')
         self.normals=array('f')
         self.groups={}
+        self.transform_frames={}
         self.counts=Counter()
         self.unsupported=Counter()
         self.low,self.high=[math.inf]*3,[-math.inf]*3
@@ -156,6 +187,7 @@ class Scene:
             'source_license':'GPL-3.0-only',
             'palette_effects':{'original_smg_sha256':sha(smg),
                 'original_kernel':'STARTH CDBB4 / CDCA7: SMG[texture_byte*256+destination_index]',
+                'destination_shading':'STARTH CCD99 / 258D0: C0 remaps destination RGB × 0.6 before palette quantization',
                 'reconstruction':'E0 straight alpha reproduces white0..31/31, black32..47/15, gold48..63/15 ramps before original VGA palette quantization'}}
         self.visual_source=None;self.visual_parts={};self.visual_matches={}
         if visual_track is not None and visual_track!=track:
@@ -274,10 +306,6 @@ class Scene:
         require(model['levels'][0][slot]!=0,'Missing level-zero placement record')
         part=model['base']+model['levels'][0][slot]
         at=model['base']+u32(self.bank,part+0xc)
-        if model['animation_frames']>=0:
-            self.counts['frozen_animated_part_placements']+=1
-            words=unpack(self.bank,'<12h',at+0x1c)
-            return [[words[row+3*col]/16384 for col in range(3)] for row in range(3)],words[9:12]
         return rotation(unpack(self.bank,'<3i',at+4)),unpack(self.bank,'<3i',at+0x10)
 
     def texture(self,material,animation,reflection_phase=0,source=None):
@@ -292,7 +320,10 @@ class Scene:
         else:
             phase=self.phase if animation<0 else animation>>2
             index=max(0,min(len(frames)-1,(len(frames)*phase)>>14))
-        pointer=frames[index];declared_w,declared_h=material['width'],material['height']
+        return self.texture_frame(material,index,source)
+
+    def texture_frame(self,material,index,source):
+        pointer=material['frames'][index];declared_w,declared_h=material['width'],material['height']
         # Original A0 setup DB630 unconditionally selects its256 fast path.
         # The raster reads two byte coordinates at source stride256, including
         # the authored border of the materials declared254-by-254.
@@ -363,19 +394,39 @@ class Scene:
                 continue
             level,offset=available[0];self.counts[f'parts_lod_{level}']+=1
             part=self.part(model,offset);instance['part_names'].append(part['name'])
-            matrix,translation=self.placement(model,slot)
-            vertices=[transform(world_rotation,obj['position'],transform(matrix,translation,v)) for v in part['vertices']]
+            motion=None
+            if model.get('animation_frames',-1)>=0 and 'dynamic_instance_id' not in obj:
+                # A moving slot must never share a draw with the same material
+                # on another object, or even with another slot of this object.
+                motion=(obj['id'],slot)
+                frames=placement_frames(self.bank,model,slot,world_rotation,obj['position'])
+                self.transform_frames[motion]=frames
+                self.counts['animated_part_placements']+=1
+                vertices=part['vertices']
+                # Bounds remain in world space for the projection and orbit.
+                basis=[frames[0][i:i+3] for i in (0,3,6)]
+                bounds=[transform(basis,frames[0][9:],v) for v in vertices]
+            else:
+                matrix,translation=self.placement(model,slot)
+                vertices=[transform(world_rotation,obj['position'],transform(matrix,translation,v)) for v in part['vertices']]
+                bounds=vertices
             for polygon in part['polygons']:
                 source,art=self.surface(part,polygon)
                 material=source.materials.get(art['material'])
                 require(material is not None,'Polygon names nonexistent S1 material')
                 kind=material['type']
-                if kind not in (0x10,0x40,0x80,0xa0,0xe0):
+                if kind not in (0x10,0x40,0x80,0xa0,0xc0,0xe0):
                     self.unsupported[f'{kind:#x}']+=len(polygon['indices'])-2
                     continue
-                texture=self.texture(material,obj['animation'],obj.get('reflection_phase',0),source) if kind!=0x80 else None
-                require(texture is not None or kind==0x80,'Missing texture for textured material')
-                rgba=[v/255 for v in source.palette[art['color']&255]]+[1.] if kind==0x80 else [1.,1.,1.,1.]
+                texture=None
+                if kind==0x80:
+                    rgba=[v/255 for v in source.palette[art['color']&255]]+[1.]
+                elif kind==0xc0:
+                    rgba=[C0_FACTOR]*3+[1.]
+                else:
+                    texture=self.texture(material,obj['animation'],obj.get('reflection_phase',0),source)
+                    require(texture is not None,'Missing texture for textured material')
+                    rgba=[1.,1.,1.,1.]
                 start=len(self.vertices)//9
                 require(start+len(polygon['indices'])<=3000000,'Scene vertex budget exceeded')
                 for i in polygon['indices']:
@@ -394,14 +445,15 @@ class Scene:
                                 'Invalid authored reflection vertex normal')
                         # Same basis as exported vertex positions. DynamicScene
                         # supplies identity placement, retaining part-local data.
-                        normal=transform(world_rotation,[0,0,0],transform(matrix,[0,0,0],original))
+                        normal=original if motion else transform(world_rotation,[0,0,0],transform(matrix,[0,0,0],original))
                     self.normals.extend(normal)
                     for axis in range(3):
-                        self.low[axis]=min(self.low[axis],position[axis]);self.high[axis]=max(self.high[axis],position[axis])
+                        self.low[axis]=min(self.low[axis],bounds[i][axis]);self.high[axis]=max(self.high[axis],bounds[i][axis])
                 double_sided=polygon_double_sided(part['vertices'],polygon['indices'],polygon['record_normal'])
                 self.counts['double_sided_polygons' if double_sided else 'single_sided_polygons']+=1
                 if double_sided:self.counts['double_sided_triangles']+=len(polygon['indices'])-2
-                group=(art['material'],texture,obj.get('dynamic_instance_id'),double_sided,source.track)
+                animation=obj['animation'] if texture is not None and kind!=0xa0 and len(material['frames'])>1 else None
+                group=(art['material'],texture,obj.get('dynamic_instance_id'),double_sided,source.track,motion,animation)
                 indices=self.groups.setdefault(group,array('I'))
                 for corner in range(1,len(polygon['indices'])-1):
                     indices.extend((start,start+corner,start+corner+1))
@@ -415,19 +467,26 @@ class Scene:
         for obj in self.objects():
             self.add_object(obj)
         indices=array('I');batches=[]
-        for (offset,texture,instance_id,double_sided,source_track),values in sorted(self.groups.items(),key=lambda p:(p[0][0],str(p[0][2]),p[0][3],p[0][4])):
+        for (offset,texture,instance_id,double_sided,source_track,motion,animation),values in sorted(self.groups.items(),key=lambda p:(p[0][0],str(p[0][2]),p[0][3],p[0][4])):
             source=self.visual_source if source_track!=self.track else self
-            kind=source.materials[offset]['type']
+            material=source.materials[offset]
+            kind=material['type']
             batches.append({'first_index':len(indices),'index_count':len(values),'texture':texture,
-                'alpha_test':kind==0x40,'blend':kind==0xe0,'source_material_offset':offset,'source_material_type':kind,
+                'alpha_test':kind==0x40,'blend':kind in (0xc0,0xe0),'source_material_offset':offset,'source_material_type':kind,
                 'source_track':source_track,
                 'double_sided':double_sided})
+            if kind==0xc0:batches[-1]['blend_mode']='multiply'
             if kind==0xe0:batches[-1]['blend_mode']='alpha'
-            if kind==0xa0:
-                material=source.materials[offset];count=len(material['frames'])
-                frame_textures=[self.texture(material,0,(i*65536+count-1)//count,source) for i in range(count)]
-                batches[-1].update(texgen='s1-reflection',reflection_scroll=[0.,0.],
-                                  reflection_textures=frame_textures)
+            if motion:batches[-1]['transform_frames']=self.transform_frames[motion]
+            if animation is not None or kind==0xa0:
+                # Shared and repeated pointers are intentional state slots.
+                # texture_frame deduplicates GPU assets, never the frame list.
+                frames=[self.texture_frame(material,i,source) for i in range(len(material['frames']))]
+                if kind==0xa0:
+                    batches[-1].update(texgen='s1-reflection',reflection_scroll=[0.,0.],reflection_textures=frames)
+                else:
+                    batches[-1].update(animation_textures=frames,animation=animation)
+                    self.counts['animated_texture_batches']+=1
             if instance_id is not None:
                 batches[-1]['instance_id']=instance_id
             indices.extend(values)
@@ -436,8 +495,9 @@ class Scene:
         write_array(self.output/'vertices.bin',self.vertices);write_array(self.output/'indices.bin',indices)
         write_array(self.output/'normals.bin',self.normals)
         scene={'schema':'screamer-scene/v1','title':f'Screamer (1995): original track {self.track}',
-            'prototype':'Offline original static world in native Metal scene format; no game physics or playback',
-            'provenance':self.provenance,'coordinates':{'handedness':'left','up':'+Y','units':'original game world units','vertices':'absolute world positions','winding':'original polygon order'},
+            'prototype':'Original scene with animation tables for Metal. Game simulation runs separately.',
+            'motion_version':MOTION_VERSION,
+            'provenance':self.provenance,'coordinates':{'handedness':'left','up':'+Y','units':'original game world units','vertices':'world positions except transform_frames batches in part-local space','winding':'original polygon order'},
             'vertices':{'file':'vertices.bin','count':len(self.vertices)//9,'stride':36,'format':'float32-le',
                 'attributes':{'position':{'offset':0,'components':3},'uv':{'offset':12,'components':2},'rgba':{'offset':20,'components':4}}},
             'indices':{'file':'indices.bin','count':len(indices),'format':'uint32-le'},'batches':batches,'textures':self.textures,
@@ -446,10 +506,9 @@ class Scene:
             'materials':list(self.materials.values()),'bounds':{'min':self.low,'max':self.high},'camera':None,'instances':self.instances,
             'statistics':{**dict(self.counts),'models_used':len(self.models),'vertices':len(self.vertices)//9,'triangles':len(indices)//3,
                 'textures':len(self.textures),'unsupported_triangles_by_type':dict(self.unsupported)},
-            'limitations':['Static world only; original simulation, cars, HUD, sky, input and audio not integrated.',
+            'limitations':['World geometry and original animation tables; actors and overlays are supplied separately.',
                 'A0 opaque reflections retain original authored normals and256-stride environment tiles; renderer must implement s1-reflection texgen.',
-                'E0 SMG fades are reconstructed before original palette quantization; C0 remains explicitly omitted.',
-                'Texture animation and any animated part placements are frozen at one phase; billboard orientation is fixed.',
+                'E0 SMG fades and C0 destination shading are reconstructed before original palette quantization.',
                 'UV normalization raw/256, flat-polygon palette index and transform conventions need original-frame calibration.',
                 'An orbit inspection camera is a host view of original geometry, not an original captured game camera.'],
             'files_sha256':{name:sha((self.output/name).read_bytes()) for name in ('vertices.bin','indices.bin','normals.bin')}}
