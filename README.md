@@ -99,7 +99,7 @@ python3 -m unittest discover -s NativeRenderer/Tools/Packaging -p 'test_public*.
 python3 Tools/Publication/audit_repository.py --history --report /tmp/screamer-source-audit.json
 ```
 
-The macOS CI job also compiles the production frontend and verifies projection, car and wheel motion, geometry and support directories. These headless tests check code and math. They do not measure displayed FPS or require a Metal device.
+The macOS CI job cross-compiles the production frontend for ARM64 on an Intel Mac and verifies projection, car and wheel motion, geometry and support directories. These headless tests check code and math. They do not measure displayed FPS or require a Metal device.
 
 ```sh
 python3 NativeRenderer/bridge/verify_metal_contract.py --report /tmp/screamer-contract.json

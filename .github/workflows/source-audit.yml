@@ -40,13 +40,21 @@ jobs:
 
   native-math:
     name: macOS projection, car motion and native geometry
-    runs-on: macos-26
+    # Run CPU checks on a hosted Intel Mac and build the shipping ARM64 target.
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Cross-compile the Apple Silicon frontend
+        run: |
+          xcrun clang++ -std=c++17 -arch arm64 -fobjc-arc -mmacosx-version-min=12.0 \
+            -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Sources/NativePreview.mm \
+            -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+            -o "$RUNNER_TEMP/preview-arm64"
+          lipo -verify_arch arm64 "$RUNNER_TEMP/preview-arm64"
       - name: Check camera projection, chassis and wheel transforms
         run: python3 NativeRenderer/bridge/verify_metal_contract.py --report "$RUNNER_TEMP/contract.json"
       - name: Compile and check the production frontend without a window
