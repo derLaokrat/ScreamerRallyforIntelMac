@@ -14,6 +14,7 @@ from pathlib import Path
 import struct
 
 from original_3dfx import RawAssets, rotation, transform, write_array
+import world_motion
 
 NIGHT_TRACKS = frozenset((0, 1, 2, 3, 5))
 EXE_SHA256 = 'e6c24c84650938f2baee5f4b571baa45bb09a93ba12dd24e3e1d2cefd9b6f3ec'
@@ -74,6 +75,8 @@ class NightWorld:
         self.vertices, self.normals, self.groups = array('f'), array('f'), {}
         self.low, self.high = [math.inf] * 3, [-math.inf] * 3
         self.instances, self.materials, self.counts = [], {}, Counter()
+        self.motion = {}
+        self.frame_textures = {}
 
     def add_object(self, obj):
         model = self.assets.model(obj['model'])
@@ -94,9 +97,21 @@ class NightWorld:
             self.counts[f'parts_lod_{level}'] += 1
             part = self.assets.part(model, offset)
             instance['part_names'].append(part.get('name', ''))
-            matrix, translation = self.assets.placement(model, slot)
-            vertices = [transform(object_rotation, obj['position'], transform(matrix, translation, vertex))
-                        for vertex in part['vertices']]
+            placements, mirrored = None, False
+            if model.get('animation_frames', -1) > 0:
+                bank = self.assets.bank
+                level_zero = model['base'] + model['levels'][0][slot]
+                address = model['base'] + field(bank, level_zero + 0xc)
+                placements, mirrored = world_motion.transform_frames(
+                    model['animation_frames'], lambda start, size: bank[start:start+size],
+                    address, object_rotation, obj['position'])
+                pose = placements[(len(placements) * (self.clock & 0xffff)) >> 16]
+                matrix, translation = [pose[:3], pose[3:6], pose[6:9]], pose[9:]
+                vertices = [transform(matrix, translation, vertex) for vertex in part['vertices']]
+            else:
+                matrix, translation = self.assets.placement(model, slot)
+                vertices = [transform(object_rotation, obj['position'], transform(matrix, translation, vertex))
+                            for vertex in part['vertices']]
             for polygon in part['polygons']:
                 material = self.assets.material(polygon['material'])
                 kind = material['type']
@@ -105,6 +120,9 @@ class NightWorld:
                 animation = (self.clock & 0x3fff) << 2 if obj['animation'] < 0 else obj['animation']
                 texture = None if kind == 0x80 else self.assets.texture(material, animation, obj['reflection_phase'])
                 require(texture is not None or kind == 0x80, 'Original S2 Night texture is missing')
+                animated = kind not in (0x80, 0xa0) and len(material.get('frames', ())) > 1
+                if animated and polygon['material'] not in self.frame_textures:
+                    self.frame_textures[polygon['material']] = self.assets.animation_textures(material)
                 # Texture decoding also identifies the authored 0x120 blend family.
                 blend_mode = material.get('blend_mode', 'opaque')
                 self.materials[polygon['material']] = material
@@ -116,7 +134,8 @@ class NightWorld:
                     position = vertices[index]
                     require(all(math.isfinite(v) and abs(v) < 10000000 for v in position),
                             'Original S2 Night transformed vertex is invalid')
-                    self.vertices.extend(position + [value / 256 for value in part['uv'][index]] + rgba)
+                    point = list(part['vertices'][index]) if placements else position
+                    self.vertices.extend(point + [value / 256 for value in part['uv'][index]] + rgba)
                     normal = [0., 0., 0.]
                     if kind == 0xa0:
                         require(part['flags'] & 0x2000 and index < len(part['normals']),
@@ -125,15 +144,24 @@ class NightWorld:
                         require(all(math.isfinite(value) for value in authored) and
                                 .99 < sum(value * value for value in authored) < 1.01,
                                 'Original S2 Night reflection normal is invalid')
-                        normal = transform(object_rotation, [0, 0, 0], transform(matrix, [0, 0, 0], authored))
+                        normal = authored if placements else transform(
+                            object_rotation, [0, 0, 0], transform(matrix, [0, 0, 0], authored))
                     self.normals.extend(normal)
                     for axis in range(3):
                         self.low[axis] = min(self.low[axis], position[axis])
                         self.high[axis] = max(self.high[axis], position[axis])
-                key = (polygon['material'], texture, blend_mode)
-                indices = self.groups.setdefault(key, array('I'))
+                double_sided = world_motion.polygon_double_sided(
+                    part['vertices'], polygon['indices'], polygon.get('record_normal'))
+                key = (polygon['material'], texture, blend_mode, double_sided,
+                       (obj['id'], slot) if placements else None, obj['animation'] if animated else None)
+                if key not in self.groups:
+                    self.groups[key] = array('I')
+                    self.motion[key] = world_motion.motion_fields(
+                        self.counts, placements, self.frame_textures.get(polygon['material']), obj['animation'])
+                indices = self.groups[key]
                 for corner in range(1, len(polygon['indices']) - 1):
-                    indices.extend((start, start + corner, start + corner + 1))
+                    a, b = start + corner, start + corner + 1
+                    indices.extend((start, b, a) if mirrored else (start, a, b))
                 self.counts[f'material_{kind:#x}_polygons'] += 1
         self.instances.append(instance)
 
@@ -141,12 +169,14 @@ class NightWorld:
         for obj in objects(self.grid):
             self.add_object(obj)
         indices, batches = array('I'), []
-        for (offset, texture, blend_mode), values in sorted(self.groups.items(), key=lambda item: str(item[0])):
+        for key, values in sorted(self.groups.items(), key=lambda item: str(item[0])):
+            offset, texture, blend_mode, double_sided = key[:4]
             material = self.materials[offset]
             batches.append({'first_index': len(indices), 'index_count': len(values), 'texture': texture,
                             'alpha_test': material['type'] in (0x40, 0x60, 0xe0), 'blend': blend_mode != 'opaque',
                             'blend_mode': blend_mode, 'source_material_offset': offset,
-                            'source_material_type': material['type'], 'double_sided': True})
+                            'source_material_type': material['type'], 'double_sided': double_sided,
+                            **self.motion[key]})
             if material['type'] == 0xa0:
                 environment = self.assets.environment or self.assets
                 count = len(environment.material(0)['frames']) if self.assets.environment else len(material['frames'])
@@ -162,21 +192,22 @@ class NightWorld:
         require(len(self.normals) == len(self.vertices) // 3, 'Original S2 Night normals differ from the mesh extent')
         write_array(self.output / 'normals.bin', self.normals)
         scene = {'schema': 'screamer-scene/v1', 'title': f'Screamer 2: original {self.condition_name} track {self.track_id + 1}',
-                 'provenance': self.provenance,
+                 'provenance': self.provenance, 'animation_clock': self.clock & 0xffff,
                  'coordinates': {'handedness': 'left', 'up': '+Y', 'units': 'original game world units',
-                                 'vertices': 'absolute world positions', 'winding': 'original polygon order'},
+                                 'vertices': 'part-local for transform_frames, otherwise world positions',
+                                 'winding': 'original polygon order corrected for mirrored placements'},
                  'vertices': {'file': 'vertices.bin', 'count': len(self.vertices) // 9, 'stride': 36,
                               'format': 'float32-le', 'attributes': {'position': {'offset': 0, 'components': 3},
                               'uv': {'offset': 12, 'components': 2}, 'rgba': {'offset': 20, 'components': 4}}},
                  'indices': {'file': 'indices.bin', 'count': len(indices), 'format': 'uint32-le'},
                  'normals': {'file': 'normals.bin', 'count': len(self.normals) // 3, 'stride': 12,
                              'format': 'float32-le', 'space': 'vertex-local',
-                             'source': 'Original authored normal table transformed with the static world geometry'},
+                             'source': 'Original authored normal table in the exported vertex space'},
                  'batches': batches, 'textures': self.assets.textures, 'materials': list(self.materials.values()),
                  'bounds': {'min': self.low, 'max': self.high}, 'camera': self.camera, 'instances': self.instances,
                  'statistics': {**self.counts, 'objects': len(self.instances), 'vertices': len(self.vertices) // 9,
                                 'triangles': len(indices) // 3, 'textures': len(self.assets.textures)},
-                 'limitations': ['Original texture animation uses the captured phase; animated part placements are frozen and billboards use the captured camera.'],
+                 'limitations': ['Billboards retain the captured camera orientation.'],
                  'files_sha256': {name: sha((self.output / name).read_bytes()) for name in ('vertices.bin', 'indices.bin', 'normals.bin')}}
         (self.output / 'scene.json').write_text(json.dumps(scene, indent=2) + '\n')
         return scene

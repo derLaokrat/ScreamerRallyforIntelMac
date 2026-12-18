@@ -232,6 +232,8 @@ class Bridge:
         require(sky.get('schema')=='screamer1-sky/v1' and sky.get('track')==int(key[0][-1]),'Original S1 sky descriptor differs')
         require((sky_dir/'texture.png').is_file(),'Original S1 sky texture missing')
         self.sky_palette=sky['palette_rgb']
+        # The worker upgrades legacy, static imports under this session only.
+        if (folder/'World/scene.json').is_file():world=folder/'World/scene.json'
         self.assets={'world_scene':str(world),'cars_scene':str(folder/'Dynamic/scene.json'),'epoch':folder.name,
                      'sky_texture':str(sky_dir/'texture.png')}
         runtime=Path(__file__).resolve().parent.parent
@@ -245,7 +247,7 @@ class Bridge:
     def read_pose(self):
         a=self.address
         ranges=[(self.helper,11),(a['pending'],4),(a['smoothed_dt'],24),(a['world_name'],16),(a['rows'],4),(a['models'],4),(a['materials'],4),
-            (a['main_camera'],112),(self.layout.link(0x8a7c0),0x40),(self.layout.link(0x1100c0),4),(a['scene_list'],512*4)]
+            (a['animation_clock'],4),(a['main_camera'],112),(self.layout.link(0x8a7c0),0x40),(self.layout.link(0x1100c0),4),(a['scene_list'],512*4)]
         ranges+=sky_ranges(self.layout)
         ranges+=original_draw_distance.ranges(self.layout,'screamer')
         if self.model_bases:
@@ -266,6 +268,7 @@ class Bridge:
         require(all(math.isfinite(v) for v in (dt,raw_dt,elapsed)),'Nonfinite original clocks')
         value={'status':phase,'sample_monotonic_ns':(before+after)//2,'acquisition_ms':(after-before)/1e6,'caller_link':caller,
             'track_id':int(name[-1]) if name.startswith('MAP') else None,'world_name':name,'scene_key':key,
+            'animation_clock':u32(field(data,a['animation_clock'],4),0)&0xffff,
             'clock_bits':clocks[12:16].hex(),'elapsed':elapsed,'smoothed_dt':dt,'raw_dt':raw_dt,'instances':[],'camera':None}
         value['original_draw_distance']=original_draw_distance.distance(self.layout,data,'screamer')
         value['original_hud_mode']=u32(field(data,self.layout.link(0x1100c0),4),0)
@@ -288,11 +291,11 @@ class Bridge:
             raw=field(data,actor['guest_address'],0x40+actor['parts']*0x20)
             self.guard_actor(actor,current,model_pointer,u32(raw,0))
             if current&0x40000000:continue
-            updated=dict(actor,position=list(struct.unpack_from('<3i',raw,8)),angles=list(struct.unpack_from('<3i',raw,0x14)))
+            updated=dict(actor,flags=u32(raw,4),position=list(struct.unpack_from('<3i',raw,8)),angles=list(struct.unpack_from('<3i',raw,0x14)))
             # Rebase the immutable byte window so part_pose never dereferences
             # an external host pointer or uncaptured guest memory.
             updated['guest_address']=0
-            for slot in range(actor['parts']):value['instances'].append(part_pose(raw,updated,slot))
+            for slot in range(actor['parts']):value['instances'].append(part_pose(raw,updated,slot,cam['angles']))
         return value
 
     def state(self):
@@ -329,6 +332,7 @@ class Bridge:
             'original_draw_distance':pose.get('original_draw_distance'),'camera':pose.get('camera'),'sky':pose.get('sky',{'kind':'s1','enabled':False,'ground_rgb':[0,0,0],'flat_rgb':[0,0,0],'center_y':260,'view_last_y':400}),'instances':pose.get('instances',[]),'assets':self.assets if ready else None,
             'assets_ready':ready,'pose_age_ms':age*1000,'framebuffer':self.frame,'hud':hud,'original_hud_mode':pose.get('original_hud_mode'),'renderer_notice':notice,
             'track_id':pose.get('track_id'),'world_name':pose.get('world_name'),'real_clock':pose.get('elapsed'),'simulation_clock':pose.get('elapsed'),
+            'animation_clock':pose.get('animation_clock',0),
             'consistency':'atomic-cpu-step-at-original-two-tick-frame-wait','pose_sequence':self.transitions,
             'original_smoothed_dt':pose.get('smoothed_dt'),'original_raw_dt':pose.get('raw_dt'),
             'native_graphics':{'phase':decision['phase'],'renderer_ready':decision['ready'],'reason':decision['reason'],
@@ -338,7 +342,7 @@ class Bridge:
                 'completed_frame_wait_misses':self.wait_misses},
             'last_wait_status':self.last_wait_status,
             'error':self.last_error,'limitations':['Native gameplay currently supports original digital HUD mode2; other views retain the original framebuffer. Original sky assets and atomic sky state are published for native composition.',
-                'E0 fades reconstruct original SMG ramps before palette quantization; unsupported C0 is counted explicitly. Native camera verified against original projected vertices.',
+                'E0 SMG fades and C0 destination shading are reconstructed before palette quantization. Native camera verified against original projected vertices.',
                 'Mode guard identifies original scene frame but does not yet distinguish player race from automatic intro/demo.']}
 
     def run(self):

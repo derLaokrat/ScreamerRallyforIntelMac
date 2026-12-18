@@ -93,3 +93,35 @@ static NSInteger animationTexture(const std::vector<NSInteger> &frames,int32_t a
     uint32_t phase=animation<0?(clock&0x3fff):((animation&0x60000)?(animation&0xffff):animation)>>2;
     return frames.at((frames.size()*std::min(phase,0x3fffu))>>14);
 }
+
+// Original world frames include reflected bases. Preserve the complete authored
+// transform, including handedness, and select it on the guest clock.
+static std::vector<float4x4> placementFrames(NSArray *frames,size_t &budget) {
+    if(!frames)return {};
+    if(![frames isKindOfClass:NSArray.class]||!frames.count||frames.count>2048||frames.count>budget)
+        throw std::runtime_error("Invalid world animation frame count");
+    budget-=frames.count;
+    std::vector<float4x4> result;
+    result.reserve(frames.count);
+    for(NSArray *values in frames){
+        if(![values isKindOfClass:NSArray.class]||values.count!=12)
+            throw std::runtime_error("Invalid world animation frame");
+        float4x4 m=matrix_identity_float4x4;
+        for(int k=0;k<12;k++){
+            id value=values[k];
+            if(![value isKindOfClass:NSNumber.class]||!std::isfinite([value floatValue])||
+               fabsf([value floatValue])>(k<9?1.01f:2147483648.f))
+                throw std::runtime_error("Invalid world animation component");
+            if(k<9)m.columns[k%3][k/3]=[value floatValue];
+            else m.columns[3][k-9]=[value floatValue];
+        }
+        if(fabsf(fabsf(simd_determinant(m))-1)>.02f)throw std::runtime_error("Invalid placement basis");
+        result.push_back(m);
+    }
+    return result;
+}
+
+static float4x4 placementAt(const std::vector<float4x4> &frames,uint32_t clock) {
+    if(frames.empty())return matrix_identity_float4x4;
+    return frames.at((frames.size()*(clock&0xffffu))>>16);
+}

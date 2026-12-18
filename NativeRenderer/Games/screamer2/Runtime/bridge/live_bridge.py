@@ -434,6 +434,7 @@ class Session:
                "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"race_flags":pose.get("flags"),
                "read_only":self.read_only,"profile":"screamer2-3dfx-v1",
                "race_state":pose.get("race_state"),"player_telemetry":None,"timing":pose.get("timing"),
+               "cull_back_faces":True,
                "animation_clock":pose.get("animation_clock", 0),
                "original_draw_distance":pose.get("original_draw_distance"),"camera":pose.get("camera"),"instances":pose.get("instances",[]),"pose_sequence":self.pose_sequence,"assets_ready":ready,
                "camera_mode":pose.get("camera_mode"),
