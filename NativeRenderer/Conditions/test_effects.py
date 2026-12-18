@@ -63,6 +63,7 @@ class EffectTests(unittest.TestCase):
         for game in LINKS:
             memory = Capture(game)
             fx = LiveEffects(memory, game)
+            self.assertEqual(fx.shadows, {1: ['fx:1:0', 'fx:1:1']})
             self.assertEqual(len(fx.ranges()), 2)
             left, right = fx.poses(memory.batch(fx))
             self.assertEqual([left['id'], right['id']], ['fx:1:0', 'fx:1:1'])

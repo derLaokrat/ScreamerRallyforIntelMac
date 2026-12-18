@@ -80,6 +80,7 @@ class LiveEffects:
         windows = []
         occupied = set()
         self.effects = []
+        self.shadows = {}
         for index in range(LIST_BYTES // 4):
             address = self.table + LIST_BYTES + index * ENTRY.size
             entry = ENTRY.unpack(capture.bytes(address, ENTRY.size))
@@ -109,6 +110,8 @@ class LiveEffects:
                 continue
             effect = Effect(index, entry, ptr, name, model, bool(capture.rd32(ptr + 4) & 0x8000), slots)
             self.effects.append(effect)
+            if effect_kind(name) == 'shadow':
+                self.shadows[index] = [effect.identifier(slot) for slot in slots]
             windows.append((ptr, end, effect))
         else:
             raise EffectsSceneChanged('Unterminated original effect table')

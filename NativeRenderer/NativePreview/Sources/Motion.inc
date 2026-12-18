@@ -8,7 +8,9 @@ static float4x4 billboardRotation(float3 angles,simd::float3x3 camera) {
     float pitch=asinf(std::clamp(-camera.columns[1].z,-1.f,1.f));
     float heading=atan2f(-camera.columns[0].z,camera.columns[2].z);
     float roll=atan2f(camera.columns[1].x,camera.columns[1].y);
-    auto y=simd_quaternion(heading-(angles.y+1024)*unit,(float3){0,1,0});
+    // The extractor uses Ry(-yaw) Rx(pitch) Rz(roll). Negate its
+    // view-relative sprite yaw when converting to a SIMD axis angle.
+    auto y=simd_quaternion((angles.y+1024)*unit-heading,(float3){0,1,0});
     auto x=simd_quaternion(angles.x*unit-pitch,(float3){1,0,0});
     auto z=simd_quaternion(2047*unit-roll,(float3){0,0,1});
     return simd_matrix4x4(simd_mul(simd_mul(y,x),z));
@@ -50,7 +52,11 @@ static void learnWheelRates(const CameraSample &prev,CameraSample &next) {
             if(!part.wheel||old==a.parts.end()||!old->second.wheel)continue;
             part.spinRate=old->second.spinRate;
             float angle=wrapAngle(wheelAngles(part.rotation).z-wheelAngles(old->second.rotation).z);
-            if(fabsf(travel)<20||fabsf(angle)<M_PI/12||fabsf(angle)>2*M_PI/3)continue;
+            // A fast turn can wrap to a small angle of the opposite sign.
+            // Learn only while both observed and predicted steps are unambiguous.
+            constexpr float maxStep=2*M_PI/3;
+            if(fabsf(travel)<20||fabsf(angle)<M_PI/12||fabsf(angle)>maxStep||
+               fabsf(travel*part.spinRate)>maxStep)continue;
             float measured=angle/travel;
             part.spinRate=part.spinRate==0?measured:.8f*part.spinRate+.2f*measured;
         }
