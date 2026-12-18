@@ -31,6 +31,70 @@ int main() {
     assert(!sameHudLayout(previous,current));
     current={hud,hud,hud,hud};
     assert(!sameHudLayout(previous,current)&&!sameHudLayout(current,previous));
+    // Exercise a steering axle across the pitch singularity and a fast
+    // forward spin, then brake to a stop without inventing another turn.
+    auto wheel=[](float spin){return wheelOrientation((float3){.15f,.07f,spin});};
+    auto a=LocalPart{{1,2,3},wheel(1.4f),true};
+    auto b=LocalPart{{1,4,3},wheel(1.8f),true};
+    auto axle=simd_matrix3x3(a.rotation).columns[0];
+    auto m=partMatrix(a,b,.5f,0);
+    near(simd_distance(m.columns[0].xyz,axle),0);
+    near(m.columns[3].y,3);
+    CameraSample first{},next{};
+    first.cars["scene:1"]=Pose{4,{0,0,0},wheelOrientation((float3){0,0,0})};
+    first.cars["scene:1"].parts[4]=a;
+    next=first;next.t=.03;next.cars["scene:1"].position.z=-40;
+    next.cars["scene:1"].parts[4]=b;
+    learnWheelRates(first,next);
+    b=next.cars.at("scene:1").parts.at(4);
+    near(b.spinRate,.01,.0001);
+    LocalPart fast=b;fast.rotation=wheel(5.2f);
+    near(simd_distance(partMatrix(b,fast,.5f,340).columns[1].xyz,simd_matrix3x3(wheel(3.5f)).columns[1]),0);
+    near(simd_distance(partMatrix(b,b,.5f,340).columns[1].xyz,simd_matrix3x3(b.rotation).columns[1]),0);
+    near(simd_distance(partMatrix(fast,b,.5f,-340).columns[1].xyz,simd_matrix3x3(wheel(3.5f)).columns[1]),0);
+    // A 4.4-radian step wraps to -1.88, inside the learning window.
+    // Repeated wraps must not retrain the axle to run backwards.
+    for(float direction:{1.f,-1.f}){
+        CameraSample last=next;
+        float spin=1.8f;
+        for(int tick=0;tick<10;tick++){
+            CameraSample current=last;
+            current.t+=.03;
+            float travel=direction*440.f;
+            float step=tick==8?0.f:direction*4.4f; // brake, then release
+            Pose &root=current.cars.at("scene:1");
+            root.position.z-=travel;
+            auto &part=root.parts.at(4);
+            part.rotation=wheel(spin+step);
+            learnWheelRates(last,current);
+            auto &before=last.cars.at("scene:1").parts.at(4);
+            auto halfway=partMatrix(before,part,.5f,travel);
+            auto expected=simd_matrix3x3(wheel(spin+step*.5f));
+            near(simd_distance(halfway.columns[1].xyz,expected.columns[1]),0);
+            near(part.spinRate,b.spinRate,.0001);
+            last=current;
+            spin+=step;
+        }
+    }
+    auto frames=textureFrames(@[@0,@3,@2,@1],4,7);
+    assert(animationTexture(frames,-1,0x5000)==10);
+    assert(animationTexture(frames,0x28000,0)==9);
+    assert(animationTexture(frames,0,0)==7);
+    auto recorded=recordedClocks(@[@{@"t":@1,@"source":@{@"animation_clock":@4294967295}}]);
+    auto between=@{@"source":@{@"bracket_times":@[@1,@2]}};
+    assert(replayClock(between,recorded)==65535);
+    assert(!replayClock(between,{}));
+    assert(replayClock(@{@"source":@{@"animation_clock":@0}},recorded)==0);
+    for(id invalid in @[@-1,@1.5,@4294967296,@"0",@YES]){
+        bool bad=false;
+        try{readAnimationClock(@{@"animation_clock":invalid});}catch(const std::runtime_error &){bad=true;}
+        assert(bad);
+    }
+    Batch animated{0,3,4,0};
+    animated.animationTextures=frames;
+    assert(animatedTextureOrDefault(animated,-1,std::nullopt)==4);
+    assert(animatedTextureOrDefault(animated,-1,0)==7);
+    assert(animatedTextureOrDefault(animated,0x28000,std::nullopt)==9);
     Projection original;
     auto narrow=replayProjection(original,4.f/3.f,100000);
     auto wide=replayProjection(original,16.f/9.f,100000);

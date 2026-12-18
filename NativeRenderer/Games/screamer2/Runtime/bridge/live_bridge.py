@@ -25,7 +25,7 @@ import uuid
 
 sys.dont_write_bytecode=True
 
-from asset_jobs import AssetJobs
+from asset_jobs import AssetJobs, live_parts
 import original_draw_distance
 import s2_sky_state
 from s2_sky_assets import export_sky
@@ -35,7 +35,7 @@ from clock_shared import now_ns
 from guest_memory import Snapshot, SnapshotError, SUPPORTED_EXECUTABLES
 from input_lease import InputLease, KeyboardOutput
 from live_api import LiveAPI, NotReady
-from replay import (SCENE, VIEW_CAMERAS, CAMERA_STRUCTURE_OFFSET, camera_from_pose,
+from replay import (ANIMATION_CLOCK, SCENE, VIEW_CAMERAS, CAMERA_STRUCTURE_OFFSET, camera_from_pose,
                     read_instances, rotation)
 
 
@@ -142,7 +142,7 @@ class PoseFeed:
         self.api,self.layout=api,layout
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
-        self.cars=[];self.camera_address=None;self.owner=None
+        self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
         self.epoch_key=None
         self.cache_generation=0
         self.last_clocks=None
@@ -153,7 +153,7 @@ class PoseFeed:
 
     def invalidate(self):
         """Retire every cached guest pointer before attempting a new capture."""
-        self.cars=[];self.owner=None;self.camera_address=None;self.epoch_key=None
+        self.car_layout={};self.cars=[];self.owner=None;self.camera_address=None;self.epoch_key=None
         self.cache_generation+=1
 
     def ranges(self):
@@ -163,11 +163,12 @@ class PoseFeed:
                 (a["rows"],4),(a["models"],4),(a["view"],4),(a["current_camera"],4),
                 (a["view_height"],4),(a["center_y"],4),(a["view_width"],4),(a["mirror_enabled"],4)]
         result += [(a[name],4)for name in s2_sky_state.LINKS]
+        result.append((self.layout.link(ANIMATION_CLOCK, 4), 4))
         if self.camera_address is not None:
             result += [(self.camera_address,24),(a["scene"],(max(int(item["id"].split(":")[1]) for item in self.cars)+1)*28)]
             if self.owner is not None and self.owner+0xAE8<=RAM_SIZE:
                 result += [(self.owner+0xAE4,4)]
-            result += [(item["guest_address"],36) for item in self.cars]
+            result.extend(live_parts.ranges(self.cars, self.car_layout))
         result += original_draw_distance.ranges(self.layout,'screamer2')
         return result
 
@@ -258,6 +259,7 @@ class PoseFeed:
             self.invalidate()
         value["original_draw_distance"]=original_draw_distance.distance(self.layout,data,'screamer2')
         value["cache_generation"]=self.cache_generation
+        value["animation_clock"] = struct.unpack("<I", data[self.layout.link(ANIMATION_CLOCK, 4)])[0] & 0xffff
         value["sky"]=s2_sky_state.state(self.layout,data)
         value["mirror_enabled"]=bool(struct.unpack("<I",data[a["mirror_enabled"]])[0])
         if phase!="race" or epoch_key!=self.epoch_key or owner!=self.owner:
@@ -286,6 +288,11 @@ class PoseFeed:
                 raise NotReady("Car model changed; cached scene retired")
             item=dict(original);item["position"]=list(struct.unpack_from("<3i",raw,8));item["angles"]=[v%2048 for v in struct.unpack_from("<3i",raw,20)]
             item["rotation"]=rotation(item["angles"]);item["flags"]=flags
+            try:
+                live_parts.apply_live_fields(item, raw, table, self.car_layout)
+            except ValueError as error:
+                self.invalidate()
+                raise NotReady("Car part data changed; cached scene retired") from error
             value["instances"].append(item)
         return value
 
@@ -315,6 +322,7 @@ class PoseFeed:
         actual_key=tuple(memory.rd32(memory.link(LINK["track"]+offset,4)) for offset in (4,8,12,0))
         actual_key += (memory.rd32(memory.link(LINK["rows"],4)),memory.rd32(memory.link(LINK["models"],4)))
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
+        self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
 
@@ -416,6 +424,7 @@ class Session:
                "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"race_flags":pose.get("flags"),
                "read_only":self.read_only,"profile":"screamer2-3dfx-v1",
                "race_state":pose.get("race_state"),"player_telemetry":None,"timing":pose.get("timing"),
+               "animation_clock":pose.get("animation_clock", 0),
                "original_draw_distance":pose.get("original_draw_distance"),"camera":pose.get("camera"),"instances":pose.get("instances",[]),"pose_sequence":self.pose_sequence,"assets_ready":ready,
                "camera_mode":pose.get("camera_mode"),
                "cache_generation":pose.get("cache_generation"),
