@@ -69,6 +69,15 @@ class PublicPackagingTests(unittest.TestCase):
         self.assertIn('Screamer Rally.app', strings)
         self.assertNotIn('Screamer Rally Metal.app', strings)
 
+    def test_importable_bundles_include_session_cache_next_to_engine_launcher(self):
+        for game in builder.GAMES:
+            resources = self.base / game
+            resources.mkdir()
+            builder.runtime_sources(resources, game)
+            folder = 'Tools' if game == 'screamer' else 'Execution'
+            self.assertEqual((resources / 'Live' / folder / 'session_cache.py').read_bytes(),
+                             (builder.ROOT / 'Tools/Execution/session_cache.py').read_bytes())
+
     def test_authored_placeholder_is_allowed(self):
         report = verifier.verify_public(self.app)
         self.assertFalse(report['original_game_payloads_found'])

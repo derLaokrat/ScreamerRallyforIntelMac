@@ -208,6 +208,8 @@ def runtime_sources(resources, game):
     live = resources / 'Live'
     if game in ('screamer', 'screamer2'):
         copy_source_tree(ROOT / 'Games' / game / 'Runtime', live)
+        tools = 'Tools' if game == 'screamer' else 'Execution'
+        shutil.copy2(ROOT / 'Tools/Execution/session_cache.py', live / tools)
     else:
         live.mkdir()
         shutil.copy2(ROOT / 'Session.py', live / 'Session.py')
@@ -255,6 +257,7 @@ def source_proof():
               ROOT / 'NativePreview/Sources/FrameMetrics.hpp',
               ROOT / 'NativePreview/Sources/World.metal', ROOT / 'Launcher/Launcher.m',
               ROOT / 'Launcher/FirstLaunchImport.inc', Path(__file__).resolve(),
+              ROOT / 'Tools/Execution/session_cache.py',
               ROOT / 'Tools/Packaging/macos_deployment.py',
               ROOT / 'Tools/Packaging/bundle_runtime.py', ROOT / 'Tools/Packaging/verify_public.py',
               ROOT / 'Tools/Packaging/bundle_selection.py', ROOT / 'Games/build_game.py',

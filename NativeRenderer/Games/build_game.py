@@ -58,6 +58,8 @@ def main():
     # Runtime is a reviewed source-only tree; game/capture/build data live elsewhere.
     shutil.copytree(game_source / 'Runtime', resources / 'Live',
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'test_*.py'))
+    tools = 'Tools' if args.game == 'screamer' else 'Execution'
+    shutil.copy2(root / 'Tools/Execution/session_cache.py', resources / 'Live' / tools)
     shutil.copytree(root / 'Conditions', resources / 'Live/Conditions',
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'test_*.py'))
     shutil.copytree(args.game_root, resources / 'game')

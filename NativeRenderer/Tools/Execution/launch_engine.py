@@ -190,6 +190,8 @@ def main():
     data.mkdir(parents=True, exist_ok=True)
     lock = (data / '.running.lock').open('a+b')
     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    from session_cache import prune_sessions
+    prune_sessions(run, data, 'screamerrally')
     if not owner_path.exists():
         atomic_json(owner_path, {'application': OWNER, 'schema_version': 1,
                                 'source_sha256': profile.EXPECTED_SHA, 'created_utc': utc()})

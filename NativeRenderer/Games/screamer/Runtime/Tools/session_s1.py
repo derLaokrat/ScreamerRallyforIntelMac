@@ -41,6 +41,10 @@ def main():
         if record.get('application')!='Screamer1MetalExperimental' or record.get('profile_sha256')!=EXE_SHA256:raise ValueError('Data folder ownership/profile mismatch')
     a.data_dir.mkdir(parents=True,exist_ok=True);a.session_dir.mkdir(parents=True,exist_ok=True)
     lock=(a.data_dir/'.running.lock').open('a+b');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    # Private and importable bundles include the shared cache policy.
+    if Path(__file__).with_name('session_cache.py').is_file():
+        from session_cache import prune_sessions
+        prune_sessions(a.session_dir, a.data_dir, 'screamer')
     if not owner.exists():publish(owner,{'application':'Screamer1MetalExperimental','profile_sha256':EXE_SHA256})
     game=a.data_dir/'Game'
     if not game.exists():
