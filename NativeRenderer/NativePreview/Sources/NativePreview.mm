@@ -598,7 +598,8 @@ struct State {
     id<MTLTexture> framebufferTexture=nil;
     NSString *framebufferEpoch=nil;
     NSString *loadedWorldScene,*loadedCarsScene,*loadedAssetsEpoch;
-    double lastAssetAttempt=0;
+    NSArray<NSString *> *requestedAssets;
+    double retryAssetsAfter=0;
     float3 center={0,0,0}; float radius=1,distance=1,yaw=0.5f,pitch=0.85f;
     bool animate=true,followReplay=true;
     double started=nowSeconds(),lastTitle=0;
@@ -933,11 +934,16 @@ struct State {
 - (void)updateFramebuffer:(const LiveFrame &)frame {
     State &s=*state;NSString *epoch=[NSString stringWithUTF8String:frame.epoch.c_str()];
     if(!frame.framePath||(frame.frameSequence==s.framebufferSeq&&[epoch isEqual:s.framebufferEpoch]))return;
-    s.framebufferSeq=frame.frameSequence;s.framebufferEpoch=epoch;
+    // A ring file can still be incomplete on first read. Mark the revision
+    // as consumed only after the replacement texture has been filled.
+    auto publish=[&](id<MTLTexture> texture){
+        s.framebufferTexture=texture;s.framebufferSeq=frame.frameSequence;s.framebufferEpoch=epoch;
+    };
     try{
         if([frame.frameFormat isEqual:@"png"]){
             NSError *error=nil;id<MTLTexture> texture=[[[MTKTextureLoader alloc] initWithDevice:s.device] newTextureWithContentsOfURL:[NSURL fileURLWithPath:frame.framePath] options:@{MTKTextureLoaderOptionSRGB:@NO,MTKTextureLoaderOptionGenerateMipmaps:@NO} error:&error];
-            if(texture)s.framebufferTexture=texture;return;
+            if(!texture)throw std::runtime_error("Incomplete PNG framebuffer");
+            publish(texture);return;
         }
         NSUInteger width=frame.frameWidth,height=frame.frameHeight;
         if(!width||!height||width>4096||height>4096)throw std::runtime_error("Invalid framebuffer dimensions");
@@ -956,25 +962,51 @@ struct State {
         }
         MTLPixelFormat format=bgra?MTLPixelFormatBGRA8Unorm:MTLPixelFormatRGBA8Unorm;
         auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:width height:height mipmapped:NO];descriptor.storageMode=MTLStorageModeShared;
-        id<MTLTexture> texture=[s.device newTextureWithDescriptor:descriptor];[texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:pixels bytesPerRow:row];s.framebufferTexture=texture;
+        id<MTLTexture> texture=[s.device newTextureWithDescriptor:descriptor];
+        if(!texture)throw std::runtime_error("Failed to allocate framebuffer");
+        [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:pixels bytesPerRow:row];
+        publish(texture);
     }catch(const std::exception &){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;}
 }
 - (void)requestLiveAssets:(const LiveFrame &)frame {
-    State &s=*state;if(frame.worldScene.empty()||s.liveAssetLoading)return;
+    State &s=*state;
+    // Record every selection, including a return to the already loaded bank.
+    // Main-thread completions may install only the still-requested identity.
+    if(frame.worldScene.empty()){s.requestedAssets=nil;return;}
     NSString *world=[NSString stringWithUTF8String:frame.worldScene.c_str()],*cars=frame.carsScene.empty()?nil:[NSString stringWithUTF8String:frame.carsScene.c_str()];
     NSString *assetsEpoch=[NSString stringWithUTF8String:frame.assetsEpoch.c_str()];
+    NSArray *key=@[@(frame.epoch.c_str()),assetsEpoch,world,cars?:@""];
+    if(![s.requestedAssets isEqual:key]){
+        s.requestedAssets=key;
+        s.retryAssetsAfter=0;
+    }
+    if(s.liveAssetLoading||nowSeconds()<s.retryAssetsAfter)return;
     if([world isEqual:s.loadedWorldScene]&&((!cars&&!s.loadedCarsScene)||[cars isEqual:s.loadedCarsScene])&&((!assetsEpoch.length&&!s.loadedAssetsEpoch.length)||[assetsEpoch isEqual:s.loadedAssetsEpoch]))return;
-    if(![NSFileManager.defaultManager fileExistsAtPath:world]||nowSeconds()-s.lastAssetAttempt<1)return;s.liveAssetLoading=true;s.lastAssetAttempt=nowSeconds();
+    if(![NSFileManager.defaultManager fileExistsAtPath:world])return;
+    s.liveAssetLoading=true;
     NSString *shader=s.shaderPath;__weak PreviewRenderer *weakSelf=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
         try{
             PreviewRenderer *replacement=[[PreviewRenderer alloc] initWithScene:world shader:shader replay:nil cars:cars report:nil];
-            dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(!r)return;State &target=*r->state;State &source=*replacement->state;
+            dispatch_async(dispatch_get_main_queue(),^{
+                PreviewRenderer *r=weakSelf;if(!r)return;
+                State &target=*r->state;
+                target.liveAssetLoading=false;
+                if(![target.requestedAssets isEqual:key])return;
+                State &source=*replacement->state;
                 target.vertexBuffer=source.vertexBuffer;target.indexBuffer=source.indexBuffer;target.normalBuffer=source.normalBuffer;target.reflectionTriangles=source.reflectionTriangles;target.textures=source.textures;target.batches=source.batches;target.cars=source.cars;
                 target.worldClock=source.worldClock;target.carClock=source.carClock;
                 target.independentParts=source.independentParts;target.articulatedCars=source.articulatedCars;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
-                target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;target.liveAssetLoading=false;});
-        }catch(const std::exception &){dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(r)r->state->liveAssetLoading=false;});}
+                target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;
+            });
+        }catch(const std::exception &){
+            dispatch_async(dispatch_get_main_queue(),^{
+                PreviewRenderer *r=weakSelf;if(!r)return;
+                State &target=*r->state;
+                target.liveAssetLoading=false;
+                if([target.requestedAssets isEqual:key])target.retryAssetsAfter=nowSeconds()+1;
+            });
+        }
     }});
 }
 - (void)updateOverlays:(const LiveFrame &)frame {
@@ -1037,7 +1069,7 @@ struct State {
         // Keep interpolation on that source clock while the GPU changes resources.
         for(const auto &frame:liveFrames)if(frame.hasCamera&&nativeMode(frame.mode)&&frame.mode==latest.mode&&frame.worldScene==originalWorld)liveSamples.push_back(frame.pose);
         s.projection=latest.projection;if(s.liveAge>.75&&s.inputFocused)[self releaseInput];
-    }else {s.liveNative=false;s.liveAssetsReady=false;}
+    }else {s.liveNative=false;s.liveAssetsReady=false;s.requestedAssets=nil;}
     const auto &samples=s.livePath?liveSamples:s.replay;
     double elapsed=s.fixedTime>=0 ? s.fixedTime : nowSeconds()-s.started;
     size_t sampleA=0,sampleB=0;float replayAlpha=0;double at=0;

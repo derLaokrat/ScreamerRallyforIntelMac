@@ -113,6 +113,41 @@ int main(int argc,const char **argv){@autoreleasepool{try{
     check([images[0] isEqual:images[[names indexOfObject:@"restored-day"]]]&&[images[0] isEqual:images.lastObject],"Returning to Day did not restore the identical original rendered image");
     if(source.night.available)check(![images[0] isEqual:images[[names indexOfObject:@"night"]]],"Original Night assets did not change the rendered image");
     if(!source.fog.available)check([images[0] isEqual:images[[names indexOfObject:@"fog"]]],"Unsupported Fog fabricated a visual effect");
+    // Finish a now-obsolete worker after the user has returned to the
+    // loaded scene. No later request should be required to repair the view.
+    LiveFrame day=frameWithOriginalFog(frameWithOriginalNight(source,false),
+                                       source.fog.available&&source.fog.originalFog);
+    LiveFrame obsolete=frameWithOriginalNight(source,source.night.available);
+    obsolete.assetsEpoch+="-obsolete";
+    auto vertices=s.vertexBuffer;
+    [renderer requestLiveAssets:obsolete];
+    check(s.liveAssetLoading,"Missing asynchronous weather request");
+    [renderer requestLiveAssets:day];
+    double deadline=nowSeconds()+20;
+    while(s.liveAssetLoading&&nowSeconds()<deadline)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    check(!s.liveAssetLoading&&s.vertexBuffer==vertices&&s.retryAssetsAfter==0,
+          "Superseded weather selection replaced or blocked the loaded bank");
+
+    // A failed PNG or raw read must retry even if the bridge is paused and
+    // never advances the sequence. Keep displaying the last complete frame.
+    LiveFrame pending=source;
+    pending.frameWidth=1;pending.frameHeight=1;pending.frameStride=4;
+    for(NSString *format in @[@"bgra8",@"png"]){
+        pending.frameFormat=format;pending.frameSequence=++source.frameSequence;
+        pending.framePath=[output stringByAppendingPathComponent:[@"delayed." stringByAppendingString:format]];
+        auto oldTexture=s.framebufferTexture;
+        [renderer updateFramebuffer:pending];
+        check(s.framebufferSeq!=pending.frameSequence&&s.framebufferTexture==oldTexture,
+              "Incomplete framebuffer consumed the sequence");
+        NSData *payload=[format isEqual:@"png"]?
+            [NSData dataWithContentsOfFile:[output stringByAppendingPathComponent:@"day.png"]]:
+            [NSData dataWithBytes:&marker length:4];
+        check([payload writeToFile:pending.framePath atomically:YES],"Cannot create delayed frame");
+        [renderer updateFramebuffer:pending];
+        check(s.framebufferSeq==pending.frameSequence&&s.framebufferTexture!=oldTexture,
+              "Same-sequence framebuffer retry failed");
+    }
     check(s.gpuErrors==0,"GPU errors were recorded");
     NSDictionary *report=@{@"passed":@YES,@"modes":results,@"day_restored_identically":@YES,@"game_execution":@NO,@"input_or_memory_writes":@NO,@"render_width":@1280,@"render_height":@720};
     NSData *json=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];

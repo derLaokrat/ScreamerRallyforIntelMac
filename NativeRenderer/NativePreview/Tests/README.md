@@ -52,3 +52,9 @@ xcrun clang++ -std=c++17 -fobjc-arc -O2 -Wall -Wextra -Werror \
 ```
 
 Set `FIXTURE` to the absolute path of a private race state with readable assets. Keep fixtures and generated images out of Git. These offscreen tests do not start a game, drive a race or measure displayed frame rates.
+
+### Live rendering cadence
+
+`LivePacing.mm` measures GPU-completed native frames from an existing, isolated race. Build it with the same `PREVIEW_SOURCE_FILE` and frameworks as `OriginalConditionsIntegration.mm`. Supply the active session's `state.json`, `World.metal` and a fresh, private report path. The probe reads the live bridge, waits up to eight seconds for the native view, then targets 1,800 frames at 2560×1440 over 30 seconds. A run with fallback frames or GPU errors fails. Check `native_completions_hz` and `completion_p95_ms` in the output for pacing. Displayed FPS requires visible macOS drawable presentations.
+
+The probe sends no game input. A separate test controller can read the temporary readiness fields from `<report>.ready` to maintain the Screamer HUD lease. Keep reports, captures, and session files outside the tracked source tree.
