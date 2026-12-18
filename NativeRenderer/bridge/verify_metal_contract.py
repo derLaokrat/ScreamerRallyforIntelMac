@@ -50,7 +50,12 @@ def main():
     declaration = re.search(r"struct Projection\s*\{[^}]+\};", source).group(0)
     pose_declaration = source[source.index("struct LocalPart {"):source.index("struct CarInstance {")]
     projection = function(source, "static float4x4 replayProjection(")
-    pose_matrix = function(source, "static float4x4 poseMatrix(")
+    motion = args.source.with_name("Motion.inc").read_text()
+    helpers = ["template<class T> static float forwardTravel(", "static float wrapAngle(",
+               "static float3 wheelAngles(", "static simd::quatf wheelOrientation(",
+               "static float4x4 partMatrix("]
+    pose_matrix = "\n".join([function(motion, signature) for signature in helpers] +
+                            [function(source, "static float4x4 poseMatrix(")])
     harness = r'''
 #include <simd/simd.h>
 #include <algorithm>
@@ -58,6 +63,7 @@ def main():
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <optional>
 using simd::float2;
 using simd::float3; using simd::float4; using simd::float4x4;
 DECLARATION
@@ -123,6 +129,15 @@ int main() {
         simd::float3x3 r={(float3)model.columns[0].xyz,(float3)model.columns[1].xyz,(float3)model.columns[2].xyz};
         near(simd_determinant(r),1);
     }
+    // A 4.4-radian axle step must not wrap backwards. Put the chassis
+    // on the +X heading with a nonzero wheel offset in its local frame.
+    auto chassis=simd_quaternion(heading(-512));
+    auto spin=simd_quaternion(4.4f,(float3){1,0,0});
+    a.wheel=IndependentWheel{{{0,0,0},chassis},{{0,10,20},simd_quaternion(heading(0)),true,.01f}};
+    b.wheel=IndependentWheel{{{440,0,0},chassis},{{0,10,20},spin,true}};
+    auto axle=poseMatrix(a,b,.5f);
+    near(axle.columns[3].x,200,.0001);near(axle.columns[3].y,10);
+    near(axle.columns[1].x,-sin(2.2));near(axle.columns[1].y,cos(2.2));
     std::cout<<std::setprecision(10)<<"{\"numeric_checks\":"<<checks<<",\"projection_and_camera_checks\":"<<cameraChecks
              <<",\"car_model_checks\":"<<(checks-cameraChecks)<<",\"failures\":"<<failed<<",\"max_absolute_error\":"<<worst<<"}\n";
     return failed ? 1 : 0;
@@ -136,7 +151,7 @@ int main() {
         if compile_result.returncode:
             raise RuntimeError(compile_result.stderr)
         completed = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
-    report = {"result": "passed", "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+    report = {"result": "passed", "motion_sha256": hashlib.sha256(motion.encode()).hexdigest(), "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
               "shader_sha256": hashlib.sha256(shader.encode()).hexdigest(), **json.loads(completed.stdout),
               "checks": ["Actual viewer replayProjection function compiled verbatim",
                          "Projection matches independent bridge formula at4:3,16:9,21:9 and near/intermediate/far depths",
@@ -144,6 +159,7 @@ int main() {
                          "Final viewer row-X flip equals bridge view-Y/view-Z flip for Metal right-handed view",
                          "Quaternion wrap2040->8 midpoint is identity rather than a full-turn spin",
                          "Actual viewer poseMatrix helper preserves proper car rotation, translation, endpoints and midpoint",
+                         "Independent wheel rotation follows the fast forward arc in the chassis frame",
                          "Shader applies root-local-to-world model before subtracting eye once and projecting"],
               "scope": "math-only source contract review; no app/UI/emulator launch; reference main-race projection only"}
     args.report.write_text(json.dumps(report, indent=2) + "\n")
