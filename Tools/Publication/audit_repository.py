@@ -13,7 +13,7 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 ALLOWED_ROOTS = {"NativeRenderer", "Tools", "wrappers", "checkpoints", ".github", "docs"}
 ALLOWED_ROOT_FILES = {"README.md", "LICENSE", "LICENSING.md", ".gitignore", "SOURCE-MANIFEST.json"}
 TEXT_SUFFIXES = {".py", ".m", ".mm", ".metal", ".md", ".json", ".plist", ".patch",
-                 ".txt", ".rs", ".conf", ".inc", ".glsl", ".yml", ".yaml"}
+                 ".txt", ".rs", ".cpp", ".hpp", ".conf", ".inc", ".glsl", ".yml", ".yaml"}
 BLOCKED_COMPONENTS = {"Archives", "Captures", "Extracted", "EngineBuild", "__pycache__",
                       "dist", "rebuild", "backups", "recovery", ".git"}
 SECRET_PATTERNS = {
