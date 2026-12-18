@@ -291,6 +291,15 @@ static float4x4 mirrorProjection(const Projection &p,float farZ) {
     return projection;
 }
 
+// Reflecting X reverses projected winding for every world-space triangle.
+// The source's exceptions for double-sided geometry apply to both views.
+static MTLWinding worldWinding(bool rear) {
+    return rear?MTLWindingCounterClockwise:MTLWindingClockwise;
+}
+static MTLCullMode worldCullMode(bool cullBackFaces,bool doubleSided) {
+    return cullBackFaces&&!doubleSided?MTLCullModeBack:MTLCullModeNone;
+}
+
 static float hudLeft(const HudRect &rect,float scale,float sourceWidth,float width) {
     if(rect.anchor=="right")return width-(sourceWidth-rect.x)*scale;
     if(rect.anchor=="center")return width*.5f+(rect.x-sourceWidth*.5f)*scale;
@@ -1153,7 +1162,9 @@ struct State {
                 background(horizon,viewHeight-horizon,(float4){0,0,1,1},(float4){latest.skyGround.x,latest.skyGround.y,latest.skyGround.z,1},nil);if(!rear)s.skyActive=true;
             }else {float3 flat=s.liveNative&&latest.hasSky?latest.skyFlat:(float3){.26f,.42f,.58f};background(0,viewHeight,(float4){0,0,1,1},(float4){flat.x,flat.y,flat.z,1},nil);}
         }
-        [e setRenderPipelineState:s.pipeline];[e setDepthStencilState:s.depthState];[e setFrontFacingWinding:MTLWindingClockwise];[e setCullMode:!rear&&s.cullBackFaces?MTLCullModeBack:MTLCullModeNone];
+        [e setRenderPipelineState:s.pipeline];[e setDepthStencilState:s.depthState];
+        [e setFrontFacingWinding:worldWinding(rear)];
+        [e setCullMode:worldCullMode(s.cullBackFaces,false)];
         if(!rear)s.reflectionDraws=0;
         [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
         auto batchModel=[&](const Batch &b)->float4x4{
@@ -1174,7 +1185,7 @@ struct State {
             uniforms.model=batchModel(b);
             // Source-authored zero/folded-normal exceptions retain their previous
             // two-sided rendering without disabling culling for the rest of a material.
-            [e setCullMode:!rear&&s.cullBackFaces&&!b.doubleSided?MTLCullModeBack:MTLCullModeNone];
+            [e setCullMode:worldCullMode(s.cullBackFaces,b.doubleSided)];
             [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];[e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];

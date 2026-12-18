@@ -26,6 +26,7 @@ int main(int argc,const char **argv){@autoreleasepool{try{
     const uint32_t marker=0xffff00ff;
     if(testMirror){
         s.liveSceneOnly=false;
+        source.cullBackFaces=true;
         source.hudLayers.clear();
         source.hud={{161,34,320,84,"center"}};
         auto guest=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:640 height:480 mipmapped:NO];

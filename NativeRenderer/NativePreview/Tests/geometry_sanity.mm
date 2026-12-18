@@ -50,6 +50,22 @@ int main() {
     near(screenX(mirror,(float4){128,0,-512,1},640),255);
     near(screenY(mirror,(float4){0,0,-512,1},70),45);
     near(screenY(mirror,(float4){0,128,-512,1},70),13);
+    // A clockwise triangle in screen coordinates reverses winding when
+    // viewed through the original X-flipped rear projector.
+    auto projectedWinding=[](float4x4 p){
+        float4 a={0,0,-512,1},b={128,0,-512,1},c={0,-64,-512,1};
+        auto dx=[&](float4 v){return screenX(p,v,640)-screenX(p,a,640);};
+        auto dy=[&](float4 v){return screenY(p,v,70)-screenY(p,a,70);};
+        double area=dx(b)*dy(c)-dx(c)*dy(b);
+        assert(std::fabs(area)>1);
+        return area>0?MTLWindingClockwise:MTLWindingCounterClockwise;
+    };
+    auto frontGrid=replayProjection(mirrorGrid,640.f/70.f,40000);
+    assert(projectedWinding(frontGrid)==worldWinding(false));
+    assert(projectedWinding(mirror)==worldWinding(true));
+    assert(worldCullMode(true,false)==MTLCullModeBack);
+    assert(worldCullMode(true,true)==MTLCullModeNone);
+    assert(worldCullMode(false,false)==MTLCullModeNone);
     assert(isRearView({161,34,320,84,"center"}));
     assert(!isRearView({0,0,320,84,"center"}));
     near(hudLeft({161,34,320,84,"center"},1.5,640,1280),401.5);
