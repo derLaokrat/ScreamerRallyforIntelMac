@@ -87,13 +87,23 @@ Source-only tests cover import validation, failure cleanup and publication guard
 
 ## Tests without original game data
 
-These synthetic tests run without starting a game; CI runs them on Linux with Python 3.12:
+CI runs the publication and packaging checks, three game adapters, physics timing guards, replay and rendering tests on Linux with Python 3.12. Run them from the repository root without original game data.
 
 ```sh
+python3 NativeRenderer/run_regressions.py
+c++ -std=c++17 -O2 NativeRenderer/NativePreview/Tests/FrameMetrics.cpp -o /tmp/screamer-timing
+/tmp/screamer-timing
 python3 -m unittest discover -s Tools/Publication/tests -v
 python3 -m unittest discover -s NativeRenderer/Importer -p 'test_*.py' -v
 python3 -m unittest discover -s NativeRenderer/Tools/Packaging -p 'test_public*.py' -v
 python3 Tools/Publication/audit_repository.py --history --report /tmp/screamer-source-audit.json
+```
+
+The macOS CI job cross-compiles the production frontend for ARM64 on an Intel Mac and verifies projection, car and wheel motion, geometry and support directories. These headless tests check code and math. They do not measure displayed FPS or require a Metal device.
+
+```sh
+python3 NativeRenderer/bridge/verify_metal_contract.py --report /tmp/screamer-contract.json
+python3 NativeRenderer/NativePreview/Tests/check_geometry.py
 ```
 
 The audit checks current source and reachable history for non-source payloads, known credential patterns and personal paths. It assists review; it does not determine copyright permissions. [Publication instructions](docs/PUBLISHING.md) explain sanitized source exports and binary-distribution requirements.

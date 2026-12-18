@@ -6,10 +6,10 @@ jobs:
   source-only:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Test publication gates without game assets
@@ -22,3 +22,48 @@ jobs:
         run: python3 Tools/Publication/audit_repository.py --history --report /tmp/source-audit.json
       - name: Validate a game-data-free source snapshot
         run: python3 Tools/Publication/export_source.py --output /tmp/ScreamerTrilogy-source.tar.gz
+  gameplay:
+    name: Gameplay timing, rendering and cache regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test all three live adapters with synthetic inputs
+        run: python3 NativeRenderer/run_regressions.py
+      - name: Check long-session frame timing and sample bounds
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/FrameMetrics.cpp -o "$RUNNER_TEMP/frame-metrics"
+          "$RUNNER_TEMP/frame-metrics"
+
+  native-math:
+    name: macOS projection, car motion and native geometry
+    # Run CPU checks on a hosted Intel Mac and build the shipping ARM64 target.
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Cross-compile the Apple Silicon frontend
+        run: |
+          xcrun clang++ -std=c++17 -arch arm64 -fobjc-arc -mmacosx-version-min=12.0 \
+            -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Sources/NativePreview.mm \
+            -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+            -o "$RUNNER_TEMP/preview-arm64"
+          test "$(lipo -archs "$RUNNER_TEMP/preview-arm64")" = arm64
+      - name: Check camera projection, chassis and wheel transforms
+        run: python3 NativeRenderer/bridge/verify_metal_contract.py --report "$RUNNER_TEMP/contract.json"
+      - name: Compile and check the production frontend without a window
+        run: python3 NativeRenderer/NativePreview/Tests/check_geometry.py
+      - name: Check game save locations and isolated support directories
+        run: |
+          xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=12.0 \
+            "-DPREVIEW_SOURCE_FILE=\"$PWD/NativeRenderer/NativePreview/Sources/NativePreview.mm\"" \
+            NativeRenderer/NativePreview/Tests/SupportDirectoryRegression.mm \
+            -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+            -o "$RUNNER_TEMP/support-directories"
+          "$RUNNER_TEMP/support-directories"

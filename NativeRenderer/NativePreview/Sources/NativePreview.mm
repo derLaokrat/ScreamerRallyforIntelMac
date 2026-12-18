@@ -187,7 +187,7 @@ static Pose poseFromJSON(NSDictionary *j) {
     for(NSDictionary *p in parts){
         if(![p isKindOfClass:NSDictionary.class])throw std::runtime_error("Invalid car part");
         int slot=integerField(p[@"slot"],0,64);
-        LocalPart part{vector3(p[@"position"]),objectOrientation(p),[p[@"wheel"] boolValue]};
+        LocalPart part{vector3(p[@"position"]),objectOrientation(p),[p[@"wheel"] boolValue] != NO};
         if(!pose.parts.emplace(slot,part).second)throw std::runtime_error("Duplicate part slot");
     }
     return pose;
