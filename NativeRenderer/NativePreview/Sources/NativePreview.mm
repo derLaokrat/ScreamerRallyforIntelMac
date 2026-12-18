@@ -30,6 +30,9 @@ struct LocalPart {
     bool wheel=false;
     float spinRate=0; // signed radians per unit of forward travel
 };
+struct IndependentWheel {
+    LocalPart chassis,axle;
+};
 struct Pose {
     uint32_t model;
     float3 position;
@@ -40,6 +43,7 @@ struct Pose {
     std::map<int,LocalPart> parts={};
     bool billboard=false;
     float3 angles={0,0,0};
+    std::optional<IndependentWheel> wheel={};
 };
 struct CarInstance { std::string id; Pose captured; bool effect=false; };
 enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multiply };
@@ -162,6 +166,14 @@ static Pose poseFromJSON(NSDictionary *j) {
     if(phaseValue){double value=[phaseValue isKindOfClass:NSNumber.class]?[phaseValue doubleValue]:-1;
         if(!std::isfinite(value)||value<0||value>65535||floor(value)!=value)throw std::runtime_error("Invalid original reflection phase");phase=(uint32_t)value;}
     Pose pose{(uint32_t)model,vector3(j[@"position"]),objectOrientation(j),scroll,phase};
+    if(NSDictionary *root=j[@"wheel_root"]){
+        if(![root isKindOfClass:NSDictionary.class]||![j[@"wheel"] isEqual:@YES])
+            throw std::runtime_error("Invalid independent wheel chassis");
+        LocalPart chassis{vector3(root[@"position"]),objectOrientation(root)};
+        auto inverse=simd_conjugate(chassis.rotation);
+        pose.wheel=IndependentWheel{chassis,{simd_act(inverse,pose.position-chassis.position),
+                                            simd_mul(inverse,pose.rotation),true}};
+    }
     if(j[@"billboard_angles"]){
         pose.angles=vector3(j[@"billboard_angles"]);
         for(int k=0;k<3;k++)if(pose.angles[k]<0||pose.angles[k]>2047||floorf(pose.angles[k])!=pose.angles[k])
@@ -179,12 +191,17 @@ static Pose poseFromJSON(NSDictionary *j) {
     }
     return pose;
 }
+#include "Motion.inc"
 static float4x4 poseMatrix(const Pose &a,const Pose &b,float alpha) {
+    if(a.wheel&&b.wheel&&alpha>0&&alpha<1){
+        const auto &from=*a.wheel,&to=*b.wheel;
+        return partMatrix(from.chassis,to.chassis,alpha,0)*
+               partMatrix(from.axle,to.axle,alpha,forwardTravel(from.chassis,to.chassis));
+    }
     auto rotation=simd_slerp(a.rotation,b.rotation,std::clamp(alpha,0.f,1.f));
     float4x4 matrix=simd_matrix4x4(rotation);float3 p=simd_mix(a.position,b.position,alpha);
     matrix.columns[3]=(float4){p.x,p.y,p.z,1};return matrix;
 }
-#include "Motion.inc"
 static NSDictionary *jsonFile(NSString *path) {
     NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if(!attributes||[attributes fileSize]>64*1024*1024)throw std::runtime_error("Missing or oversized JSON input");
@@ -1078,7 +1095,8 @@ struct State {
                 next=last==to.end()?nullptr:&last->second;
                 // Effect slots are a pool. An emission can live for a single
                 // sample. Hold its actual pose until the engine disables it.
-                if(car.effect){
+                // Screamer also presents smoke/shadows as independent slots.
+                if(car.effect||s.independentParts){
                     if(replayAlpha<1&&!next)next=previous;
                     if(replayAlpha>=1&&!previous)previous=next;
                 }

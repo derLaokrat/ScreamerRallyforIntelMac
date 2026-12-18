@@ -133,6 +133,34 @@ int main() {
             spin+=step;
         }
     }
+    // S1 sends an independent world pose per wheel. Face the chassis down
+    // +X so estimating travel along the rotating wheel's Z axis would fail.
+    auto s1=[](float x,float spin,float steer){
+        auto yaw=simd_quaternion(-float(M_PI_2),(float3){0,1,0});
+        auto world=simd_matrix3x3(simd_mul(yaw,wheelOrientation((float3){steer,0,spin})));
+        NSMutableArray *matrix=[NSMutableArray array];
+        for(int r=0;r<3;r++)for(int c=0;c<3;c++)[matrix addObject:@(world.columns[c][r])];
+        return poseFromJSON(@{@"model":@229,@"wheel":@YES,@"position":@[@(x),@10,@30],
+          @"rotation":matrix,@"wheel_root":@{@"position":@[@(x),@0,@0],
+          @"rotation":@[@0,@0,@-1,@0,@1,@0,@1,@0,@0]}});
+    };
+    for(float direction:{1.f,-1.f}){
+        CameraSample left{},right{};
+        left.cars["list:1:part:3"]=s1(0,0,.1f);
+        right.t=.03;
+        right.cars["list:1:part:3"]=s1(40*direction,.4f*direction,.1f);
+        learnWheelRates(left,right);
+        auto &before=right.cars.begin()->second;
+        near(before.wheel->axle.spinRate,.01f);
+        auto after=s1(480*direction,4.8f*direction,.2f);
+        auto halfway=poseMatrix(before,after,.5f);
+        auto expected=s1(260*direction,2.6f*direction,.15f);
+        near(simd_distance(halfway.columns[3].xyz,expected.position),0);
+        near(simd_distance(halfway.columns[1].xyz,simd_matrix3x3(expected.rotation).columns[1]),0);
+        auto locked=s1(480*direction,.4f*direction,.1f);
+        near(simd_distance(poseMatrix(before,locked,.5f).columns[1].xyz,
+                           simd_matrix3x3(before.rotation).columns[1]),0);
+    }
     auto frames=textureFrames(@[@0,@3,@2,@1],4,7);
     assert(animationTexture(frames,-1,0x5000)==10);
     assert(animationTexture(frames,0x28000,0)==9);

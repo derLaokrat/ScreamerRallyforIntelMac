@@ -16,7 +16,7 @@ static float4x4 billboardRotation(float3 angles,simd::float3x3 camera) {
     return simd_matrix4x4(simd_mul(simd_mul(y,x),z));
 }
 
-static float forwardTravel(const Pose &a,const Pose &b) {
+template<class T> static float forwardTravel(const T &a,const T &b) {
     return -simd_dot(b.position-a.position,simd_matrix3x3(b.rotation).columns[2]);
 }
 
@@ -38,27 +38,33 @@ static simd::quatf wheelOrientation(float3 v) {
                     simd_quaternion(v.z,(float3){1,0,0}));
 }
 
+static void learnWheelRate(const LocalPart &old,LocalPart &part,float travel) {
+    part.spinRate=old.spinRate;
+    float angle=wrapAngle(wheelAngles(part.rotation).z-wheelAngles(old.rotation).z);
+    // A fast turn can wrap to a small angle of the opposite sign.
+    // Learn only while both observed and predicted steps are unambiguous.
+    constexpr float maxStep=2*M_PI/3;
+    if(fabsf(travel)<20||fabsf(angle)<M_PI/12||fabsf(angle)>maxStep||
+       fabsf(travel*part.spinRate)>maxStep)return;
+    float measured=angle/travel;
+    part.spinRate=part.spinRate==0?measured:.8f*part.spinRate+.2f*measured;
+}
+
 static void learnWheelRates(const CameraSample &prev,CameraSample &next) {
     if(next.t-prev.t>.1||next.t<prev.t)return;
     for(auto &[id,b]:next.cars){
-        if(b.parts.empty())continue;
+        if(b.parts.empty()&&!b.wheel)continue;
         auto it=prev.cars.find(id);
         if(it==prev.cars.end()||it->second.model!=b.model)continue;
         const Pose &a=it->second;
-        float travel=forwardTravel(a,b);
         if(simd_distance(a.position,b.position)>4000.f)continue;
+        if(a.wheel&&b.wheel){
+            learnWheelRate(a.wheel->axle,b.wheel->axle,forwardTravel(a.wheel->chassis,b.wheel->chassis));
+        }
+        float travel=forwardTravel(a,b);
         for(auto &[slot,part]:b.parts){
             auto old=a.parts.find(slot);
-            if(!part.wheel||old==a.parts.end()||!old->second.wheel)continue;
-            part.spinRate=old->second.spinRate;
-            float angle=wrapAngle(wheelAngles(part.rotation).z-wheelAngles(old->second.rotation).z);
-            // A fast turn can wrap to a small angle of the opposite sign.
-            // Learn only while both observed and predicted steps are unambiguous.
-            constexpr float maxStep=2*M_PI/3;
-            if(fabsf(travel)<20||fabsf(angle)<M_PI/12||fabsf(angle)>maxStep||
-               fabsf(travel*part.spinRate)>maxStep)continue;
-            float measured=angle/travel;
-            part.spinRate=part.spinRate==0?measured:.8f*part.spinRate+.2f*measured;
+            if(part.wheel&&old!=a.parts.end()&&old->second.wheel)learnWheelRate(old->second,part,travel);
         }
     }
 }

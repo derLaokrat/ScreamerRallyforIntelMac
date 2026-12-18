@@ -97,7 +97,7 @@ def part_pose(ram,actor,slot,camera_angles=None):
     root=rotation(root_angles);part=rotation(angles)
     combined=[[sum(root[row][k]*part[k][col] for k in range(3)) for col in range(3)] for row in range(3)]
     phase=u32(ram,actor['guest_address']+0x3c)
-    return {'id':actor['id']+f':part:{slot}','model':actor['model'],'name':actor['id']+f':part:{slot}',
+    pose={'id':actor['id']+f':part:{slot}','model':actor['model'],'name':actor['id']+f':part:{slot}',
         'position':transform(root,actor['position'],position),'rotation':[v for row in combined for v in row],
         'angles':list(angles),'original_root':actor['id'],'part_slot':slot,
         'wheel':slot in actor.get('wheel_slots',()),
@@ -106,6 +106,11 @@ def part_pose(ram,actor,slot,camera_angles=None):
         # Non-reflective actors may leave this field unused. The original A0
         # material binding separately validates real reflection phases.
         'reflection_phase':phase if phase<65536 else 0}
+    if pose['wheel']:
+        # The renderer needs the chassis frame to separate axle spin from
+        # chassis yaw. Retain the combined world pose for older readers.
+        pose['wheel_root']={'position':actor['position'],'rotation':sum(root,[])}
+    return pose
 
 
 class DynamicScene(Scene):
