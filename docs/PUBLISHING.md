@@ -68,6 +68,6 @@ python3 NativeRenderer/Tools/Packaging/build_public.py \
   --output /path/to/fresh-public-build
 ```
 
-The default builds all three game-data-free apps at version **0.4.0 / build 13**. The builder inspects bundled Mach-O deployment targets and declares the highest required macOS version for every app/helper. Current local candidates require **macOS 27.2**; older macOS support needs a compatible rebuild of DOSBox, Python and the dependency closure. It does not require original game data as a build input. The public apps must be inventoried separately from the complete private working copies; keep the latter for recovery.
+The default builds all three game-data-free apps at version **0.4.0 / build 13**. The minimum for every public app and helper is **macOS 27.2**. The builder checks bundled Mach-O deployment targets and raises the minimum when a dependency requires a newer macOS version. It does not require original game data as a build input. The public apps must be inventoried separately from the complete private working copies; keep the latter for recovery.
 
 See the import tool's `--help` and public packager's `--help` for their implemented options and current limitations. Do not label a binary release ready until import, launch, signing, corresponding-source packaging and the final no-game-data inventory have passed for that exact artifact. Notarization/Developer ID distribution remains a separate release step.

@@ -62,8 +62,8 @@ Redistributors must retain and comply with DOSBox's GPL license and source
 obligations, Python's license, and the licenses of bundled dependencies.
 The helper writes no game data or engine binaries into the source tree.
 
-Public and private builds derive the outer app's minimum macOS version from
-the ARM64 load commands of all bundled binaries before signing. A private
-build preserves the existing signature and deployment target of the embedded
-Classic app. For an older target, rebuild the engine, Python and any newer
-libraries against that target, then package and verify on the older system.
+Public and private builds require macOS 27.2 or later. Before signing,
+the packager checks the ARM64 load commands of all bundled binaries and
+raises the app’s minimum if any binary requires a newer release. The
+per-binary report preserves each binary’s actual deployment target. Private
+builds preserve the existing signature of the embedded Classic app.
