@@ -150,12 +150,18 @@ def interpolate_sample(a, b, t):
             # captures; this is only a root-transform proof for stable IDs.
             continue
         current = copy.deepcopy(item)
+        if "animation" in previous:
+            current["animation"] = previous["animation"]
         current["position"] = [(1-alpha)*x + alpha*y for x, y in zip(previous["position"], item["position"])]
         current["angles"] = shortest_angles(previous["angles"], item["angles"], alpha)
         current["rotation"] = rotation(current["angles"])
         instances.append(current)
+    source = {"bracket_times": [a["t"], b["t"]], "alpha": alpha}
+    # Hold discrete state until the next captured tick, including clock wrap.
+    if "animation_clock" in a.get("source", {}):
+        source["animation_clock"] = a["source"]["animation_clock"]
     return {"t": t, "captured": False, "camera": camera, "instances": instances,
-            "source": {"bracket_times": [a["t"], b["t"]], "alpha": alpha}}
+            "source": source}
 
 
 def build_replay(snapshots, resample_hz=None):

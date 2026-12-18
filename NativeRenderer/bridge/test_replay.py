@@ -67,6 +67,7 @@ class ReplayTests(unittest.TestCase):
         middle = replay["samples"][3]
         self.assertAlmostEqual(middle["t"], .05)
         self.assertFalse(middle["captured"])
+        self.assertEqual([s["source"]["animation_clock"] for s in replay["samples"]], [1000]*6+[1100])
         self.assertAlmostEqual(middle["camera"]["origin"][0], 110)
         self.assertAlmostEqual(middle["camera"]["angles"][1], 0)
         self.assertAlmostEqual(middle["instances"][0]["position"][0], 550)

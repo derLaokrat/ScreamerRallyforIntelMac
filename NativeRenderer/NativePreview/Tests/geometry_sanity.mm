@@ -72,6 +72,21 @@ int main() {
     assert(animationTexture(frames,-1,0x5000)==10);
     assert(animationTexture(frames,0x28000,0)==9);
     assert(animationTexture(frames,0,0)==7);
+    auto recorded=recordedClocks(@[@{@"t":@1,@"source":@{@"animation_clock":@4294967295}}]);
+    auto between=@{@"source":@{@"bracket_times":@[@1,@2]}};
+    assert(replayClock(between,recorded)==65535);
+    assert(!replayClock(between,{}));
+    assert(replayClock(@{@"source":@{@"animation_clock":@0}},recorded)==0);
+    for(id invalid in @[@-1,@1.5,@4294967296,@"0",@YES]){
+        bool bad=false;
+        try{readAnimationClock(@{@"animation_clock":invalid});}catch(const std::runtime_error &){bad=true;}
+        assert(bad);
+    }
+    Batch animated{0,3,4,0};
+    animated.animationTextures=frames;
+    assert(animatedTextureOrDefault(animated,-1,std::nullopt)==4);
+    assert(animatedTextureOrDefault(animated,-1,0)==7);
+    assert(animatedTextureOrDefault(animated,0x28000,std::nullopt)==9);
     Projection original;
     auto narrow=replayProjection(original,4.f/3.f,100000);
     auto wide=replayProjection(original,16.f/9.f,100000);
