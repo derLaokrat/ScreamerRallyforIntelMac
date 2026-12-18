@@ -27,6 +27,7 @@ sys.dont_write_bytecode=True
 
 from asset_jobs import AssetJobs, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
+from live_mirror import LiveMirror
 import original_draw_distance
 import s2_sky_state
 from s2_sky_assets import export_sky
@@ -144,6 +145,7 @@ class PoseFeed:
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
         self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
+        self.mirror=None
         self.epoch_key=None
         self.cache_generation=0
         self.last_clocks=None
@@ -155,6 +157,7 @@ class PoseFeed:
     def invalidate(self):
         """Retire every cached guest pointer before attempting a new capture."""
         self.effects=None;self.car_layout={};self.cars=[];self.owner=None;self.camera_address=None;self.epoch_key=None
+        self.mirror=None
         self.cache_generation+=1
 
     def ranges(self):
@@ -172,6 +175,8 @@ class PoseFeed:
             result.extend(live_parts.ranges(self.cars, self.car_layout))
             if self.effects is not None:
                 result.extend(self.effects.ranges())
+            if self.mirror is not None:
+                result.extend(self.mirror.ranges())
         result += original_draw_distance.ranges(self.layout,'screamer2')
         return result
 
@@ -252,7 +257,7 @@ class PoseFeed:
                "guest_tick":pending,"real_clock":real_clock,"simulation_clock":simulation_clock,
                "frame_clock_bits":clocks.hex(),
                "consistency":"atomic-cpu-step-at-frame-wait" if self.api.native_batch else "before-after-wait-and-clock-guard",
-               "camera":None,"instances":[]}
+               "camera":None,"instances":[],"hidden_instance_ids":[]}
         value["player_telemetry"]=None
         raw_step=struct.unpack("<f",data[a["raw_step"]])[0]
         step=struct.unpack("<f",data[a["step"]])[0]
@@ -303,6 +308,8 @@ class PoseFeed:
             except EffectsSceneChanged as error:
                 self.invalidate()
                 raise NotReady("Effect slots changed during scene transition") from error
+        if self.mirror is not None:
+            self.mirror.update(value, data)
         return value
 
     def capture_race(self,value):
@@ -333,6 +340,7 @@ class PoseFeed:
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
         self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
         self.effects = LiveEffects(memory, "screamer2")
+        self.mirror = LiveMirror(memory, "screamer2", owner, cars, self.effects)
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
 
@@ -437,7 +445,8 @@ class Session:
                "cull_back_faces":True,
                "animation_clock":pose.get("animation_clock", 0),
                "original_draw_distance":pose.get("original_draw_distance"),"camera":pose.get("camera"),"instances":pose.get("instances",[]),"pose_sequence":self.pose_sequence,"assets_ready":ready,
-               "camera_mode":pose.get("camera_mode"),
+               "camera_mode":pose.get("camera_mode"),"mirror_camera":pose.get("mirror_camera"),
+               "hidden_instance_ids":pose.get("hidden_instance_ids",[]),
                "cache_generation":pose.get("cache_generation"),
                "assets":assets,"framebuffer":self.frame,"sky":pose.get("sky"),"sky_error":self.sky_error,
                "track_id":pose.get("track_id"),"scene_epoch":self.race_epoch,"guest_tick":pose.get("guest_tick"),
@@ -476,7 +485,8 @@ class Session:
     def retain_pose(self,pose):
         """A heartbeat cannot retimestamp the same completed simulation state."""
         old=self.last_pose or {}
-        keys=("frame_clock_bits","status","flags","scene_key","camera_owner","camera_mode","cache_generation")
+        keys=("frame_clock_bits","status","flags","scene_key","camera_owner","camera_mode","cache_generation",
+              "mirror_enabled","hidden_instance_ids","mirror_camera")
         changed=(any(pose.get(key)!=old.get(key) for key in keys)
                  or bool(pose.get("camera"))!=bool(old.get("camera")))
         if changed:

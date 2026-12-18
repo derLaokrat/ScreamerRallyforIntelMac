@@ -30,8 +30,25 @@ python3 NativeRenderer/NativePreview/Tests/check_conditions.py \
   --output /private/tmp/screamer-conditions-new-check
 ```
 
-The runner compiles the actual production frontend and shader. Authored synthetic geometry and one-pixel colors check unchanged original artwork and night skies, black night distance haze, the exact original 64-byte grey fog table and independent Glide lookup reference, camera-depth rather than radial fog, the original `BDF7` flat background expansion, alpha-key discard, preserved source alpha, and the original alpha/ONE–SRC_COLOR/2×source×destination glow equations. Modulated light cones retain the original fog exemption. Framebuffer and HUD fragments remain byte-identical across presets. CPU checks cover Day-bank selection for Fog, missing/incomplete tables, unchanged source clock/identity and finite uniforms. Menu probes cover ⌘1/2/3, unsupported Night/Fog availability and unchanged game-input/session state. Actual frontend CLI runs reject unknown conditions and preserve untinted near-field artwork.
+The runner compiles the actual production frontend and shader. Authored synthetic geometry and one-pixel colors check unchanged original artwork and night skies, black night distance haze, the exact original 64-byte grey fog table and independent Glide lookup reference, camera-depth rather than radial fog, the original `BDF7` flat background expansion, alpha-key discard, preserved source alpha, and the original alpha/ONE–SRC_COLOR/2×source×destination glow equations. Modulated light cones retain the original fog exemption. Framebuffer and HUD fragments remain byte-identical across presets. CPU checks cover Day-bank selection for Fog, missing/incomplete tables, unchanged source clock/identity and finite uniforms. Menu probes cover ⌘1/2/3, unsupported Night/Fog availability and unchanged game-input/session state. The CLI tests reject unknown conditions. GPU probes check the 27,000 and 35,000 black haze endpoints and equal haze for off-axis points at the same camera depth.
 
 `OriginalConditionsIntegration.mm` additionally exercises the production asynchronous asset loader with a private `screamer-live/v1` fixture containing baseline assets and `assets.condition_variants`. It renders Day → Night (when available) → Day → Fog → Day at 1280×720, checks every captured instance/model identity, verifies Fog's disabled sky and preserved world-distance policy, and requires restored Day images to match byte-for-byte. Unsupported Fog must render the identical original image. It injects immutable captured poses directly into the frontend; it never starts a game, advances physics or publishes input. Fixtures and rendered original assets belong outside version control. An asset-load snapshot can precede the first camera/car placement: use a later recorded pose from the same verified asset epoch and document that provenance when preparing a visual fixture.
 
-No original game files, game process, save data or guest input are used. Generated images are synthetic probes, not gameplay captures. This checks rendering and switching contracts, not player-race visuals or frame-rate guarantees.
+For S2 and Rally fixtures with Fog, the integration probe supplies a controlled rear camera and a distinctive guest framebuffer color. It checks that weather changes replace only the centered 320 × 84 mirror, and that the original crop returns with the starting conditions. This isolates viewport compositing from guest camera acquisition, which is covered separately in `bridge/test_live_mirror.py`.
+
+## Private car motion check
+
+`CarMotionRegression.mm` takes a private S2 or Rally live fixture with articulated cars. It renders each side of every car and changes one wheel at a time. The test requires visible changes near that axle and no pixel changes elsewhere. It holds the body, other parts and texture selectors fixed.
+
+```sh
+src="$PWD/NativeRenderer/NativePreview"
+out="$PWD/NativeRenderer/build-car-check"
+mkdir -p "$out"
+xcrun clang++ -std=c++17 -fobjc-arc -O2 -Wall -Wextra -Werror \
+  "-DPREVIEW_SOURCE_FILE=\"$src/Sources/NativePreview.mm\"" \
+  -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+  "$src/Tests/CarMotionRegression.mm" -o "$out/check"
+"$out/check" "$FIXTURE" "$src/Sources/World.metal"
+```
+
+Set `FIXTURE` to the absolute path of a private race state with readable assets. Keep fixtures and generated images out of Git. These offscreen tests do not start a game, drive a race or measure displayed frame rates.

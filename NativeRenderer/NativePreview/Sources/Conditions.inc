@@ -11,10 +11,10 @@
 struct ConditionsUniforms {
     simd::float4 weights;  // night haze, original fog, reserved, Glide W scale
     simd::float4 fogColor;
-    simd::float4 nightFog; // near distance, inverse span, reserved, reserved
+    simd::float4 nightTable[16]; // Black haze uses a separate endpoint.
     simd::float4 fogTable[16]; // Original 64-byte Glide table, normalized for Metal.
 };
-static_assert(sizeof(ConditionsUniforms)==304,"Conditions uniform layout must match Metal");
+static_assert(sizeof(ConditionsUniforms)==544,"Conditions uniform layout must match Metal");
 
 namespace Conditions {
 enum class Preset { Day, Night, Fog };
@@ -59,26 +59,32 @@ struct Transition {
         target=preset;previous=weights(preset);started=0;
     }
 };
-inline std::array<uint8_t,64> originalFogTable() {
-    // Original 3dfx table generator (Rally 5527A / S2 56CA6), far=-25000.
+inline std::array<uint8_t,64> originalFogTable(int distance=25000,bool black=false) {
+    // Original 3dfx table generator (Rally 5527A / S2 56CA6), camera-space endpoint.
     // The first 35 slots are zero; near is cached by the game but unused.
+    // Only black haze extends the signed endpoint by half, truncated.
+    distance=std::clamp(distance,129,10000000);
+    float far=-float(distance+(black?distance/2:0));
     std::array<uint8_t,64> table{};
     for(int index=3;index<32;index++){
-        float depth=-800.f*(index-3),far=-25000.f;
+        float depth=-800.f*(index-3);
         if(depth<far)depth=far-1;
-        table[32+index]=static_cast<uint8_t>(255.0*std::sin(static_cast<double>(depth/far)*1.570796327));
+        table[32+index]=static_cast<uint8_t>(255.0*std::sin(static_cast<double>(depth)/far*1.570796327));
     }
     return table;
 }
-inline ConditionsUniforms makeUniforms(simd::float2 blend,float /*referenceDistance*/,float nightNear=6000.f,float nightFar=35000.f,
+inline ConditionsUniforms makeUniforms(simd::float2 blend,int nightFar=35000,
         const std::array<uint8_t,64> &table=originalFogTable(),simd::float3 fogColor={184.f/255,184.f/255,184.f/255},float wScale=1.f) {
     for(int index=0;index<2;index++)blend[index]=std::isfinite(blend[index])?std::clamp(blend[index],0.f,1.f):0.f;
     float total=blend.x+blend.y;if(total>1)blend/=total;
-    if(!std::isfinite(nightNear)||!std::isfinite(nightFar)||nightNear<0||nightFar<=nightNear){nightNear=6000;nightFar=35000;}
+    auto night=originalFogTable(nightFar,true);
     if(!std::isfinite(wScale)||wScale<=0||wScale>1024)wScale=1;
     ConditionsUniforms result={(simd::float4){blend.x,blend.y,0,wScale},
-            (simd::float4){fogColor.x,fogColor.y,fogColor.z,0},(simd::float4){nightNear,1.f/(nightFar-nightNear),0,0},{}};
-    for(int index=0;index<64;index++)result.fogTable[index/4][index%4]=table[index]/255.f;
+            (simd::float4){fogColor.x,fogColor.y,fogColor.z,0},{},{}};
+    for(int index=0;index<64;index++){
+        result.fogTable[index/4][index%4]=table[index]/255.f;
+        result.nightTable[index/4][index%4]=night[index]/255.f;
+    }
     return result;
 }
 } // namespace Conditions

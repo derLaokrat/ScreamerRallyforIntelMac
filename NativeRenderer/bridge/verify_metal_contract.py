@@ -39,7 +39,9 @@ def main():
                 "rotation.columns[col].x=-rr.columns[col].x",
                 "rotation.columns[col].y=rr.columns[col].y",
                 "rotation.columns[col].z=rr.columns[col].z",
-                "proper.columns[col][row]=-[v floatValue]", "frame.pose={frame.sampleAt,vector3(camera[@\"position\"]),proper,{}}"]
+                "proper.columns[col][row]=-[v floatValue]", "ViewCamera{true,vector3(camera[@\"position\"]),proper,",
+                "auto main=readCamera(camera)", "frame.pose={frame.sampleAt,main.eye,main.rotation,{}}",
+                "projection.columns[0].x*=-1", "if(rear)projection=mirrorProjection(latest.pose.rear.projection,farPlane)"]
     if any(fragment not in source for fragment in required):
         raise ValueError("Viewer camera integration changed; review before rerunning this source contract check")
     model_shader = "(u.localToWorld * float4(v.position, 1.0)).xyz - u.eye.xyz"

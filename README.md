@@ -72,7 +72,11 @@ The public builder takes runtime/compiler inputs without original game files. It
 
 ## Current limitations and validation
 
-The Metal path remains experimental. Screamer 2 and Rally reflection mapping, wheel/part animation, smoke, shadows and some camera/effect combinations remain incomplete. Full-track drawing can reveal gaps in the original scenery. Split-screen and broader track/race transitions need further validation. Unsupported composition falls back to the original framebuffer.
+The upgraded renderer follows the original animation clocks for scenery and texture changes. Screamer 2 and Rally read each car's steering, wheel rotation, suspension and moving reflections from the game, including computer-controlled cars. Smoke, shadows, tyre marks and props follow the game's active object list. The first Screamer also restores destination shading on previously missing faces.
+
+In Screamer 2 and Rally, Night uses the original black Glide haze table for the current camera. When you switch weather, the rear-view mirror uses the game's separate rear camera. If that camera is unavailable, the mirror keeps the guest pixels, which can show the race's initial weather.
+
+Metal remains experimental. Very fast wheel motion can alias between samples. Older recordings or unreadable car archives can fall back to fixed part poses. Transparency, palette shading, split-screen and race transitions still need broader comparison with the originals. Full-track drawing can reveal gaps in the original scenery. Unsupported composition falls back to the original framebuffer.
 
 Source-only tests cover import validation, failure cleanup and publication guards. Local data-import, packaging, launch-option and offscreen checks do not establish complete player-race coverage or compatibility across Macs. Historical renderer measurements and their scope are documented in [renderer validation](NativeRenderer/README.md#verified-milestone-and-limitations) and [per-game coverage](NativeRenderer/Games/README.md).
 

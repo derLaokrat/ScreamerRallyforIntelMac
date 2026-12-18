@@ -44,6 +44,42 @@ int main() {
     bool rejected=false;
     try{placementFrames(@[@[]],budget);}catch(const std::runtime_error &){rejected=true;}
     assert(rejected);
+    Projection mirrorGrid{640,70,256,128,319,45,128};
+    auto mirror=mirrorProjection(mirrorGrid,40000);
+    near(screenX(mirror,(float4){0,0,-512,1},640),319);
+    near(screenX(mirror,(float4){128,0,-512,1},640),255);
+    near(screenY(mirror,(float4){0,0,-512,1},70),45);
+    near(screenY(mirror,(float4){0,128,-512,1},70),13);
+    // A clockwise triangle in screen coordinates reverses winding when
+    // viewed through the original X-flipped rear projector.
+    auto projectedWinding=[](float4x4 p){
+        float4 a={0,0,-512,1},b={128,0,-512,1},c={0,-64,-512,1};
+        auto dx=[&](float4 v){return screenX(p,v,640)-screenX(p,a,640);};
+        auto dy=[&](float4 v){return screenY(p,v,70)-screenY(p,a,70);};
+        double area=dx(b)*dy(c)-dx(c)*dy(b);
+        assert(std::fabs(area)>1);
+        return area>0?MTLWindingClockwise:MTLWindingCounterClockwise;
+    };
+    auto frontGrid=replayProjection(mirrorGrid,640.f/70.f,40000);
+    assert(projectedWinding(frontGrid)==worldWinding(false));
+    assert(projectedWinding(mirror)==worldWinding(true));
+    assert(worldCullMode(true,false)==MTLCullModeBack);
+    assert(worldCullMode(true,true)==MTLCullModeNone);
+    assert(worldCullMode(false,false)==MTLCullModeNone);
+    assert(isRearView({161,34,320,84,"center"}));
+    assert(!isRearView({0,0,320,84,"center"}));
+    near(hudLeft({161,34,320,84,"center"},1.5,640,1280),401.5);
+    NSDictionary *primary=@{@"position":@[@1,@2,@3],@"rotation":@[@-1,@0,@0,@0,@-1,@0,@0,@0,@-1],
+        @"projection":@{@"width":@640,@"height":@480,@"fx":@256,@"fy":@307.2,@"cx":@319,@"cy":@312,@"near":@128}};
+    NSDictionary *rearCamera=@{@"source_view":@"mirror",@"position":@[@4,@5,@6],@"rotation":@[@1,@0,@0,@0,@-1,@0,@0,@0,@1],
+        @"projection":@{@"width":@640,@"height":@70,@"fx":@256,@"fy":@128,@"cx":@319,@"cy":@45,@"near":@128},
+        @"hidden_instance_ids":@[@"scene:2",@"fx:3:0"]};
+    auto paired=liveFrameFromJSON(@{@"schema":@"screamer-live/v1",@"epoch":@"sample",@"seq":@1,
+        @"timestamp_monotonic":@1,@"mode":@"race",@"instances":@[],@"camera_mode":@2,@"camera":primary,
+        @"mirror_camera":rearCamera,@"hidden_instance_ids":@[@"scene:1"]},@"/tmp");
+    assert(paired.pose.rear.valid&&paired.cameraMode==2&&paired.pose.eye.x==1&&paired.pose.rear.eye.x==4);
+    assert(paired.projection.height==480&&paired.pose.rear.projection.height==70);
+    assert(paired.rearHidden.count("scene:2")&&paired.rearHidden.count("fx:3:0")&&!paired.hiddenInstanceIds.count("scene:2"));
     checkProjectionMath(); // Existing checks execute the actual source function.
     HudLayer hud{{1,2,16,8,"left"},@"a.bgra",@"bgra8",64};
     std::vector<HudLayer> previous{hud,hud},current=previous;

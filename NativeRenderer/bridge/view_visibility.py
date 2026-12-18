@@ -3,8 +3,8 @@
 
 The game temporarily hides scene entries followed+BF0 (body) and +BF8
 (shadow) in camera modes 2/5, then restores them before the frame wait.
-Body IDs and all the slots of each shadow come from the
-original index, never proximity or image classification.
+LiveMirror cross-checks both indices against the car pool and handles
+the independent rear camera.
 """
 import struct
 

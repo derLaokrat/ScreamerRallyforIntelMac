@@ -20,6 +20,27 @@ int main(int argc,const char **argv){@autoreleasepool{try{
     State &s=*renderer->state;s.livePath=fixture;s.liveSceneOnly=true;s.diagnosticCapture=true;
     s.framebufferTexture=s.whiteTexture;source.framePath=nil;source.frameSequence=0;
     s.framebufferSeq=0;source.hudComplete=true;source.diagnosticCapture=true;
+    // A synthetic rear camera and unmistakable guest crop exercise the real
+    // viewport, depth reset and HUD pass even for mirror-off recordings.
+    bool testMirror=source.fog.available&&source.skyKind!="s1";
+    const uint32_t marker=0xffff00ff;
+    if(testMirror){
+        s.liveSceneOnly=false;
+        source.cullBackFaces=true;
+        source.hudLayers.clear();
+        source.hud={{161,34,320,84,"center"}};
+        auto guest=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:640 height:480 mipmapped:NO];
+        guest.storageMode=MTLStorageModeShared;
+        s.framebufferTexture=[s.device newTextureWithDescriptor:guest];
+        std::vector<uint32_t> color(640*480,marker);
+        [s.framebufferTexture replaceRegion:MTLRegionMake2D(0,0,640,480) mipmapLevel:0 withBytes:color.data() bytesPerRow:640*4];
+        auto rear=source.pose.rotation;
+        for(int col=0;col<3;col++){
+            rear.columns[col].x*=-1;
+            rear.columns[col].z*=-1;
+        }
+        source.pose.rear={true,source.pose.eye,rear,{640,70,256,128,319,45,128}};
+    }
     auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1280 height:720 mipmapped:NO];
     descriptor.storageMode=MTLStorageModeShared;descriptor.usage=MTLTextureUsageRenderTarget;
     id<MTLTexture> target=[s.device newTextureWithDescriptor:descriptor];
@@ -45,6 +66,7 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         check(ready,"Original day/night live asset switch failed to become ready");
         size_t active=0,roots=0;
         for(const auto &car:s.cars){
+            if(source.hiddenInstanceIds.count(car.id))continue;
             if(!car.effect)roots++;
             else if(source.pose.cars.count(car.id))active++;
         }
@@ -59,9 +81,34 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         }
         NSMutableData *pixels=[NSMutableData dataWithLength:1280*720*4];
         [target getBytes:pixels.mutableBytes bytesPerRow:1280*4 fromRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0];[images addObject:pixels];
+        if(testMirror){
+            bool swap=(preset==Conditions::Preset::Night&&!source.night.originalNight)||
+                      (preset==Conditions::Preset::Fog&&!source.fog.originalFog);
+            check(s.mirrorActive==swap,"Wrong weather mirror path");
+            auto image=static_cast<const uint32_t *>(pixels.bytes);
+            size_t marked=0;
+            for(size_t y=52;y<176;y++)for(size_t x=403;x<880;x++)marked+=image[y*1280+x]==marker;
+            check(swap?marked<10:marked==124*477,"The original crop obscured the weather mirror or was not restored");
+            if(swap){
+                s.liveSceneOnly=true;
+                id<MTLCommandBuffer> reference=[renderer encodeTo:target drawable:nil];[reference waitUntilCompleted];
+                check(reference.status==MTLCommandBufferStatusCompleted,"Reference render failed");
+                std::vector<uint32_t> plain(1280*720);
+                [target getBytes:plain.data() bytesPerRow:1280*4 fromRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0];
+                size_t changed=0;
+                for(size_t i=0;i<plain.size();i++)if(image[i]!=plain[i]){
+                    check(i%1280>=401&&i%1280<=881&&i/1280>=51&&i/1280<177,"Mirror changed main viewport pixels");
+                    changed++;
+                }
+                check(changed>100,"Mirror did not draw a different camera");
+                s.liveSceneOnly=false;
+                id<MTLCommandBuffer> restored=[renderer encodeTo:target drawable:nil];[restored waitUntilCompleted];
+                check(restored.status==MTLCommandBufferStatusCompleted,"Mirror restore failed");
+            }
+        }
         savePNG(target,[output stringByAppendingPathComponent:[name stringByAppendingString:@".png"]]);
         NSUInteger glows=0,modulated=0;for(const Batch &batch:s.batches){glows+=batch.blend;modulated+=batch.blendMode==BlendMode::Modulate2x;}
-        [results addObject:@{@"preset":name,@"world_scene":s.loadedWorldScene,@"cars_scene":s.loadedCarsScene,@"triangles":@(s.triangles),@"textures":@(s.textures.count),@"visible_instances":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"glow_batches":@(glows),@"modulated_light_batches":@(modulated),@"sky_active":@(s.skyActive),@"original_fog_active":@(s.fogActive),@"far_plane":@(s.activeFarPlane)}];
+        [results addObject:@{@"preset":name,@"weather_mirror":@(s.mirrorActive),@"world_scene":s.loadedWorldScene,@"cars_scene":s.loadedCarsScene,@"triangles":@(s.triangles),@"textures":@(s.textures.count),@"visible_instances":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"glow_batches":@(glows),@"modulated_light_batches":@(modulated),@"sky_active":@(s.skyActive),@"original_fog_active":@(s.fogActive),@"far_plane":@(s.activeFarPlane)}];
     }
     check([images[0] isEqual:images[[names indexOfObject:@"restored-day"]]]&&[images[0] isEqual:images.lastObject],"Returning to Day did not restore the identical original rendered image");
     if(source.night.available)check(![images[0] isEqual:images[[names indexOfObject:@"night"]]],"Original Night assets did not change the rendered image");
