@@ -62,6 +62,20 @@ class ExactCoverage(unittest.TestCase):
     def test_mirror_uses_only_exact_verified_viewport(self):
         self.assertEqual(mirror_rectangle(True,0),[dict(x=322,y=28,width=318,height=84,anchor='right')])
         self.assertEqual(mirror_rectangle(False,0),[]);self.assertEqual(mirror_rectangle(True,1),[])
+    def test_layout_revision_changes_between_frame_reads(self):
+        raw=image([(10,10,(1,2,3,255)),(350,30,(4,5,6,255)),(600,50,(7,8,9,255))]+
+                  [(x,479,(0,0,0,255)) for x in range(640)])
+        with tempfile.TemporaryDirectory() as d:
+            p=HudPublisher(d)
+            meta=dict(width=640,height=480,stride=2560,sequence=91,complete=True)
+            first=p.publish(raw,meta,True,2)
+            second=p.publish(raw,meta,False,2)
+            self.assertEqual([len(x['layers']) for x in (first,second)],[2,4])
+            self.assertEqual(first['sequence'],second['sequence'])
+            self.assertNotEqual(first['layer_revision'],second['layer_revision'])
+            self.assertFalse({v['path'] for v in first['layers']} & {v['path'] for v in second['layers']})
+            self.assertIs(second,p.publish(raw,meta,False,2))
+
     def test_publisher_uses_complete_files_and_identity(self):
         with tempfile.TemporaryDirectory() as d:
             p=HudPublisher(d);raw=image([(600,430,(1,2,3,255))]);m=dict(width=640,height=480,stride=2560,sequence=4,complete=True)

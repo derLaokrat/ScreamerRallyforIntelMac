@@ -108,7 +108,7 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
 class HudPublisher:
     """Publish complete ring-buffer files before the state refers to them."""
     def __init__(self,directory):
-        self.directory=Path(directory);self.sequence=None;self.last=None
+        self.directory=Path(directory);self.sequence=None;self.last=None;self.revision=0
 
     def publish(self,data,metadata,mirror_enabled=False,camera_mode=None,edge_anchors=True):
         sequence=int(metadata['sequence'])
@@ -118,16 +118,19 @@ class HudPublisher:
         width,height,stride=(int(metadata[k]) for k in ('width','height','stride'))
         layers,analysis=split_overlay(data,width,height,stride,edge_anchors,mirror_enabled,camera_mode)
         self.directory.mkdir(parents=True,exist_ok=True)
+        # A view change can arrive between two framebuffer samples. Never
+        # overwrite the previous layout's files for that same sequence.
+        self.revision += 1
         result=[]
         for layer in layers:
             value=dict(layer);pixels=value.pop('pixels')
-            path=self.directory/f"hud-{value['anchor']}-{sequence%4}.bgra"
+            path=self.directory/f"hud-{value['anchor']}-{self.revision%4}.bgra"
             temp=path.with_name('.'+path.name+f'.{os.getpid()}.tmp')
             temp.write_bytes(pixels);os.replace(temp,path)
             value['path']=str(path);value['sequence']=sequence;result.append(value)
         mirror_anchor='center' if analysis['anchor_policy']=='center-safe-area' else 'right'
         hud=dict(schema='screamer-hud/v2',complete=complete,source_width=width,source_height=height,
-            format='bgra8-premultiplied',sequence=sequence,layers=result,
+            format='bgra8-premultiplied',sequence=sequence,layer_revision=self.revision,layers=result,
             rects=mirror_rectangle(mirror_enabled,camera_mode,mirror_anchor),
             verified_empty=not result,provenance='exact Voodoo LFB write coverage; final original framebuffer colors',
             analysis=analysis)
