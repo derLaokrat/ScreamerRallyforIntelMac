@@ -124,14 +124,21 @@ class PublicPackagingTests(unittest.TestCase):
         for name in ('GameLauncher', 'dosbox'):
             (macos / name).write_bytes(bytes.fromhex('cffaedfe') + b'authored-test')
         def otool(arguments, **unused):
-            version = '27.2' if Path(arguments[-1]).name == 'dosbox' else '12.0'
+            version = '27.10' if Path(arguments[-1]).name == 'dosbox' else '27.2'
             return mock.Mock(stdout='Load command 1\n cmd LC_BUILD_VERSION\n platform 1\n minos ' + version + '\n')
         with mock.patch.object(builder.subprocess, 'run', side_effect=otool):
             result = builder.minimum_macos(self.app)
-        self.assertEqual(result['minimum_macos'], '27.2')
+        self.assertEqual(result['minimum_macos'], '27.10')
         self.assertEqual(len(result['binaries']), 2)
 
-    def test_private_selection_declares_runtime_minimum_before_outer_signing(self):
+    def test_older_runtime_keeps_product_minimum_and_actual_binary_metadata(self):
+        (self.resources / 'native').write_bytes(bytes.fromhex('cffaedfe'))
+        with mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(stdout='    minos 27.0\n')):
+            result = builder.minimum_macos(self.app)
+        self.assertEqual(result['minimum_macos'], '27.2')
+        self.assertEqual(result['binaries'][0]['minimum_macos'], '27.0')
+
+    def test_private_selection_declares_product_minimum_before_outer_signing(self):
         info = self.app / 'Contents/Info.plist'
         info.write_bytes(plistlib.dumps({'CFBundleDisplayName': 'Screamer',
                                          'CFBundleIdentifier': 'local.test',
@@ -151,7 +158,7 @@ class PublicPackagingTests(unittest.TestCase):
         with mock.patch.object(selection, 'run'), mock.patch.object(
                 selection.subprocess, 'run', return_value=mock.Mock(stdout='    minos 26.4\n')):
             selection.bundle_selection(self.app, classic, 'screamer')
-        self.assertEqual(plistlib.loads(info.read_bytes())['LSMinimumSystemVersion'], '26.4')
+        self.assertEqual(plistlib.loads(info.read_bytes())['LSMinimumSystemVersion'], '27.2')
 
     def test_missing_deployment_information_fails_the_build(self):
         (self.resources / 'native').write_bytes(bytes.fromhex('cffaedfe'))
