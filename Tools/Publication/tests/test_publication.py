@@ -22,6 +22,22 @@ class PublicationTests(unittest.TestCase):
                 self.assertTrue(path_issues(path))
         self.assertIn("binary-content", content_issues(b"hello\0world"))
 
+    def test_cpp_sources_are_checked_as_text_including_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            header = root / "Tools/timing.hpp"
+            source = root / "Tools/timing.cpp"
+            header.write_text("#pragma once\n")
+            source.write_text('#include "timing.hpp"\n')
+            self.commit(root)
+            self.assertTrue(current_report(root)["passed"])
+            self.assertTrue(history_report(root)["passed"])
+            header.write_bytes(b"fixture\0data")
+            self.commit(root)
+            for report in (current_report(root), history_report(root)):
+                self.assertFalse(report["passed"])
+                self.assertIn("binary-content", report["findings"][0]["issues"])
+
     def test_text_can_still_contain_a_payload_or_secret(self):
         self.assertIn("embedded-payload-review-required", content_issues(('"' + 'A' * 2048 + '"').encode()))
         token = ("gh" + "p_" + "a" * 36).encode()
