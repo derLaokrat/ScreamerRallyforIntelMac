@@ -28,7 +28,12 @@ int main() {
     near(sprite.columns[1].y,1);
     near(sprite.columns[3].w,1);
     auto turned=billboardRotation((float3){0,512,0},matrix_identity_float3x3);
-    near(turned.columns[2].x,1);
+    near(turned.columns[2].x,-1);
+    // extract_track.rotation([0, -(0 - 256 + 1024), 2047]), column 2.
+    auto camera256=simd_matrix3x3(simd_quaternion(float(M_PI_4),(float3){0,1,0}));
+    auto oblique=billboardRotation((float3){0,0,0},camera256);
+    near(oblique.columns[2].x,sqrtf(.5f));
+    near(oblique.columns[2].z,-sqrtf(.5f));
     checkProjectionMath(); // Existing checks execute the actual source function.
     HudLayer hud{{1,2,16,8,"left"},@"a.bgra",@"bgra8",64};
     std::vector<HudLayer> previous{hud,hud},current=previous;

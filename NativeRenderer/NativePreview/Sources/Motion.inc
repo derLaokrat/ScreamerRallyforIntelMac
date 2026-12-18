@@ -8,7 +8,9 @@ static float4x4 billboardRotation(float3 angles,simd::float3x3 camera) {
     float pitch=asinf(std::clamp(-camera.columns[1].z,-1.f,1.f));
     float heading=atan2f(-camera.columns[0].z,camera.columns[2].z);
     float roll=atan2f(camera.columns[1].x,camera.columns[1].y);
-    auto y=simd_quaternion(heading-(angles.y+1024)*unit,(float3){0,1,0});
+    // The extractor uses Ry(-yaw) Rx(pitch) Rz(roll). Negate its
+    // view-relative sprite yaw when converting to a SIMD axis angle.
+    auto y=simd_quaternion((angles.y+1024)*unit-heading,(float3){0,1,0});
     auto x=simd_quaternion(angles.x*unit-pitch,(float3){1,0,0});
     auto z=simd_quaternion(2047*unit-roll,(float3){0,0,1});
     return simd_matrix4x4(simd_mul(simd_mul(y,x),z));
