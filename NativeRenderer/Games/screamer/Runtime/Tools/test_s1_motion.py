@@ -157,6 +157,8 @@ class ActorAnimation(unittest.TestCase):
         struct.pack_into('<6i',ram,0x48,512,128,0,10,20,30)
         pose=part_pose(ram,actor,0)
         self.assertTrue(pose['wheel'])
+        self.assertEqual(pose['wheel_root'],dict(position=[1,2,3],rotation=sum(rotation([0]*3),[])))
+        self.assertNotIn('wheel_root',part_pose(ram,dict(actor,wheel_slots=()),0))
         self.assertEqual(pose['animation'],-1)
         self.assertEqual(pose['position'],[11,22,33])
         self.assertEqual(pose['rotation'],sum(rotation([512,128,0]),[]))
