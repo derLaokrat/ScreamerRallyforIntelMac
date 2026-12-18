@@ -54,7 +54,7 @@ jobs:
             -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Sources/NativePreview.mm \
             -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
             -o "$RUNNER_TEMP/preview-arm64"
-          lipo -verify_arch arm64 "$RUNNER_TEMP/preview-arm64"
+          test "$(lipo -archs "$RUNNER_TEMP/preview-arm64")" = arm64
       - name: Check camera projection, chassis and wheel transforms
         run: python3 NativeRenderer/bridge/verify_metal_contract.py --report "$RUNNER_TEMP/contract.json"
       - name: Compile and check the production frontend without a window
