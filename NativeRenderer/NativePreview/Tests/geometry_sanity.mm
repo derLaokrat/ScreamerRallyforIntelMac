@@ -24,6 +24,13 @@ static double presentedPointAspect(double renderAspect,double drawableW,double d
 static void near(double a,double b,double epsilon=1e-3) {assert(std::isfinite(a)&&std::fabs(a-b)<epsilon);}
 int main() {
     checkProjectionMath(); // Existing checks execute the actual source function.
+    HudLayer hud{{1,2,16,8,"left"},@"a.bgra",@"bgra8",64};
+    std::vector<HudLayer> previous{hud,hud},current=previous;
+    assert(sameHudLayout(previous,current));
+    current[0].rect.width=8;
+    assert(!sameHudLayout(previous,current));
+    current={hud,hud,hud,hud};
+    assert(!sameHudLayout(previous,current)&&!sameHudLayout(current,previous));
     Projection original;
     auto narrow=replayProjection(original,4.f/3.f,100000);
     auto wide=replayProjection(original,16.f/9.f,100000);

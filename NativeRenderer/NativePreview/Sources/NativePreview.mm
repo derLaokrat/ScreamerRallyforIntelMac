@@ -31,6 +31,15 @@ struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<st
 struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312,nearZ=128; };
 struct HudRect {float x,y,width,height;std::string anchor;};
 struct HudLayer { HudRect rect;NSString *path=nil,*format=nil;NSUInteger stride=0; };
+static bool sameHudLayout(const std::vector<HudLayer> &a,const std::vector<HudLayer> &b) {
+    if(a.size()!=b.size())return false;
+    for(size_t i=0;i<a.size();++i) {
+        const auto &x=a[i],&y=b[i];
+        if(x.stride!=y.stride||![x.path isEqual:y.path]||x.rect.anchor!=y.rect.anchor||
+           x.rect.x!=y.rect.x||x.rect.y!=y.rect.y||x.rect.width!=y.rect.width||x.rect.height!=y.rect.height)return false;
+    }
+    return true;
+}
 struct NightAssets {
     bool known=false,available=false,originalNight=false,fogEnabled=true;
     std::string worldScene,carsScene,reason;
@@ -362,7 +371,8 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
             if(!value.path||![value.format isEqual:@"bgra8"]||value.stride<(NSUInteger)r.width*4||value.stride>65536)throw std::runtime_error("Invalid HUD layer pixels");
             frame.hudLayers.push_back(value);
         }
-        frame.hudSequence=hud[@"sequence"]?[hud[@"sequence"] unsignedLongLongValue]:frame.frameSequence;
+        NSNumber *revision=hud[@"layer_revision"]?:hud[@"sequence"];
+        frame.hudSequence=revision?[revision unsignedLongLongValue]:frame.frameSequence;
         bool anyOverlay=!frame.hud.empty()||!frame.hudLayers.empty();
         frame.hudComplete=[hud[@"complete"] boolValue]&&anyOverlay;
         frame.hudPrimaryValidated=[hud[@"primary_hud_validated"] boolValue]&&anyOverlay;
@@ -436,6 +446,7 @@ struct State {
     id<MTLTexture> widescreenTexture,skyTexture;
     NSString *loadedSkyPath=nil,*hudEpoch=nil;uint64_t loadedHudSequence=UINT64_MAX;
     NSMutableArray<id<MTLTexture>> *hudTextures;
+    std::vector<HudLayer> loadedHudLayout;
     bool hudLayersReady=false,skyActive=false;
     bool cullBackFaces=false,diagnosticCapture=false;
     bool render4K=false,widescreen=true,extendedDistance=true;float activeFarPlane=0;
@@ -704,9 +715,13 @@ struct State {
         if(s.liveFrames.empty()||s.liveFrames.back().epoch!=frame.epoch){s.liveFrames.clear();s.liveClockInitialized=false;}
         if(!s.liveClockInitialized){double difference=nowSeconds()-frame.publishedAt;s.liveClockOffset=fabs(difference)<5?0:difference;s.liveClockInitialized=true;}
         if(!s.liveFrames.empty()&&frame.sampleAt<s.liveFrames.back().sampleAt)throw std::runtime_error("Live sample time moved backwards");
+        // Never blend a bumper camera with a frame where its car was visible.
+        if(!s.liveFrames.empty()&&(frame.hiddenInstanceIds!=s.liveFrames.back().hiddenInstanceIds||
+                frame.assetsEpoch!=s.liveFrames.back().assetsEpoch||frame.mode!=s.liveFrames.back().mode))
+            s.liveFrames.clear();
         if(!s.liveFrames.empty()&&frame.sampleAt==s.liveFrames.back().sampleAt)s.liveFrames.back()=std::move(frame);
         else s.liveFrames.push_back(std::move(frame));
-        while(s.liveFrames.size()>64)s.liveFrames.pop_front();s.liveStates++;
+        while(s.liveFrames.size()>8)s.liveFrames.pop_front();s.liveStates++;
     }catch(const std::exception &){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;}
 }
 - (void)publishInput {
@@ -792,8 +807,11 @@ struct State {
         id<MTLTexture> texture=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:frame.skyPath] options:@{MTKTextureLoaderOptionSRGB:@NO} error:&error];
         if(texture){s.skyTexture=texture;s.loadedSkyPath=frame.skyPath;}
     }
-    if(frame.hudLayers.empty()){s.hudLayersReady=true;return;}
-    if(frame.hudSequence==s.loadedHudSequence&&[epoch isEqual:s.hudEpoch])return;
+    if(frame.hudLayers.empty()){
+        s.hudTextures=nil;s.loadedHudLayout.clear();s.hudLayersReady=true;return;
+    }
+    if(s.hudLayersReady&&frame.hudSequence==s.loadedHudSequence&&[epoch isEqual:s.hudEpoch]
+       &&s.hudTextures.count==frame.hudLayers.size()&&sameHudLayout(frame.hudLayers,s.loadedHudLayout))return;
     s.hudLayersReady=false;NSMutableArray<id<MTLTexture>> *textures=[NSMutableArray array];
     for(const auto &layer:frame.hudLayers){
         NSData *pixels=[NSData dataWithContentsOfFile:layer.path];NSUInteger width=(NSUInteger)layer.rect.width,height=(NSUInteger)layer.rect.height;
@@ -802,7 +820,7 @@ struct State {
         id<MTLTexture> texture=[s.device newTextureWithDescriptor:d];if(!texture)return;
         [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:pixels.bytes bytesPerRow:layer.stride];[textures addObject:texture];
     }
-    s.hudTextures=textures;s.loadedHudSequence=frame.hudSequence;s.hudEpoch=epoch;s.hudLayersReady=true;
+    s.hudTextures=textures;s.loadedHudLayout=frame.hudLayers;s.loadedHudSequence=frame.hudSequence;s.hudEpoch=epoch;s.hudLayersReady=true;
 }
 - (id<MTLCommandBuffer>)encodeTo:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable {
     State &s=*state;double cpu=nowSeconds();dispatch_semaphore_wait(s.inFlight,DISPATCH_TIME_FOREVER);
@@ -837,7 +855,7 @@ struct State {
         s.liveNotice=latest.rendererNotice.empty()?nil:[NSString stringWithUTF8String:latest.rendererNotice.c_str()];
         s.livePartialHud=!latest.hudComplete&&latest.hudPrimaryValidated&&s.allowPartialHud;
         s.cullBackFaces=latest.cullBackFaces;s.diagnosticCapture=latest.diagnosticCapture;
-        s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&(latest.hudComplete||s.livePartialHud||s.liveSceneOnly)&&s.hudLayersReady&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
+        s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&(latest.hudComplete||s.livePartialHud||s.liveSceneOnly)&&s.hudLayersReady&&s.hudTextures.count==latest.hudLayers.size()&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
         // Variant assets share the original track's camera and actor identities.
         // Keep interpolation on that source clock while the GPU changes resources.
         for(const auto &frame:liveFrames)if(frame.hasCamera&&nativeMode(frame.mode)&&frame.mode==latest.mode&&frame.worldScene==originalWorld)liveSamples.push_back(frame.pose);
