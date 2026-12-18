@@ -11,6 +11,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -56,7 +57,8 @@ struct ViewCamera {
     simd::float3x3 rotation=matrix_identity_float3x3;
     Projection projection;
 };
-struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; uint32_t animationClock=0; ViewCamera rear={}; };
+using AnimationClock=std::optional<uint16_t>;
+struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; AnimationClock animationClock={}; ViewCamera rear={}; };
 struct HudRect {float x,y,width,height;std::string anchor;};
 struct HudLayer { HudRect rect;NSString *path=nil,*format=nil;NSUInteger stride=0; };
 static bool sameHudLayout(const std::vector<HudLayer> &a,const std::vector<HudLayer> &b) {
@@ -547,6 +549,7 @@ struct State {
     bool nightKnown=false,nightAvailable=false,originalNight=false,nightActive=false;std::string nightReason;
     bool fogKnown=false,fogAvailable=false,originalFog=false,fogActive=false;std::string fogReason;
     std::vector<Batch> batches;
+    AnimationClock worldClock,carClock;
     std::vector<CameraSample> replay;
     std::vector<CarInstance> cars;
     uint64_t visibleEffects=0;
@@ -619,6 +622,7 @@ struct State {
     if (!s.device) throw std::runtime_error("No Metal device available");
     s.queue=[s.device newCommandQueue];
     NSDictionary *j=jsonFile(scene);NSString *base=scene.stringByDeletingLastPathComponent;
+    s.worldClock=readAnimationClock(j);
     s.sceneName=j[@"title"] ?: @"Screamer Rally track";
     id vertexInfo=j[@"vertices"],indexInfo=j[@"indices"];
     NSString *vertexName=[vertexInfo isKindOfClass:NSDictionary.class] ? vertexInfo[@"file"] : (vertexInfo ?: @"vertices.bin");
@@ -661,6 +665,7 @@ struct State {
     for(const Batch &b:s.batches)if(b.texture>=0 && b.texture>=(NSInteger)s.textures.count)throw std::runtime_error("Texture index out of bounds");
     if(cars){
         s.carsPath=cars;NSDictionary *cj=jsonFile(cars);s.independentParts=[cj[@"statistics"][@"dynamic_part_instances"] unsignedIntegerValue]>0;NSString *carBase=cars.stringByDeletingLastPathComponent;
+        s.carClock=readAnimationClock(cj);
         NSArray *instances=cj[@"dynamic_instances"];
         if(![instances isKindOfClass:NSArray.class]||instances.count<1||instances.count>256)throw std::runtime_error("Invalid car instance table");
         std::map<std::string,NSInteger> instanceIndices;
@@ -765,6 +770,7 @@ struct State {
         if (![r[@"schema"] isEqual:@"screamer-replay/v1"] || ![r[@"coordinates"] isEqual:@"game-x-left-y-up-z-back"])
             throw std::runtime_error("Unsupported replay coordinate contract");
         if(![r[@"samples"] isKindOfClass:NSArray.class]||[r[@"samples"] count]>100000)throw std::runtime_error("Invalid/oversized replay sample table");
+        const auto recorded=recordedClocks(r[@"captured_samples"]);
         for (NSDictionary *sample in r[@"samples"]) {
             if(![sample isKindOfClass:NSDictionary.class]||![sample[@"camera"] isKindOfClass:NSDictionary.class])throw std::runtime_error("Invalid replay sample/camera");
             if(![sample[@"t"] isKindOfClass:NSNumber.class])throw std::runtime_error("Replay time must be numeric");
@@ -791,6 +797,7 @@ struct State {
                 s.projection={values[0],values[1],values[2],values[3],values[4],values[5],values[6]};
             }
             CameraSample frame{t,vector3(c[@"position"]),rot,{}};
+            frame.animationClock=replayClock(sample,recorded);
             id poses=sample[@"instances"];
             if(poses&&![poses isKindOfClass:NSArray.class])throw std::runtime_error("Invalid replay instance table");
             if([poses count]>1024)throw std::runtime_error("Oversized replay instance table");
@@ -908,6 +915,7 @@ struct State {
             PreviewRenderer *replacement=[[PreviewRenderer alloc] initWithScene:world shader:shader replay:nil cars:cars report:nil];
             dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(!r)return;State &target=*r->state;State &source=*replacement->state;
                 target.vertexBuffer=source.vertexBuffer;target.indexBuffer=source.indexBuffer;target.normalBuffer=source.normalBuffer;target.reflectionTriangles=source.reflectionTriangles;target.textures=source.textures;target.batches=source.batches;target.cars=source.cars;
+                target.worldClock=source.worldClock;target.carClock=source.carClock;
                 target.independentParts=source.independentParts;target.articulatedCars=source.articulatedCars;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
                 target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;target.liveAssetLoading=false;});
         }catch(const std::exception &){dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(r)r->state->liveAssetLoading=false;});}
@@ -989,6 +997,11 @@ struct State {
     bool replaying=!samples.empty() && (s.livePath||s.followReplay);
     id<MTLCommandBuffer> cb=[s.queue commandBuffer];cb.label=@"Screamer frame";
     id<MTLRenderCommandEncoder> e=nil;
+    const AnimationClock sampleClock=samples.empty()?std::nullopt:samples[replayAlpha<1?sampleA:sampleB].animationClock;
+    // Standalone world and car exports can be opened independently.
+    // A recorded tick (including zero) takes precedence over both.
+    const AnimationClock worldClock=sampleClock?sampleClock:s.worldClock;
+    const AnimationClock carClock=sampleClock?sampleClock:s.carClock;
     auto renderView=[&](bool rear,MTLViewport viewport){
         float3 eye;float4x4 rotation;simd::float3x3 properCamera=matrix_identity_float3x3;
         if (replaying) {
@@ -1043,7 +1056,6 @@ struct State {
         std::vector<float4x4> carMatrices(s.cars.size(),matrix_identity_float4x4);std::vector<bool> carVisible(s.cars.size(),true);
         std::vector<int32_t> animations(s.cars.size(),-1);
         std::vector<std::map<int,float4x4>> partTransforms(s.cars.size());
-        uint32_t clock=samples.empty()?0:samples[replayAlpha<1?sampleA:sampleB].animationClock;
         if(!rear){s.visibleCars=0;s.visibleEffects=0;}
         const auto &hidden=rear?latest.rearHidden:latest.hiddenInstanceIds;
         for(size_t index=0;index<s.cars.size();index++){
@@ -1145,13 +1157,16 @@ struct State {
         if(!rear)s.reflectionDraws=0;
         [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
         auto batchModel=[&](const Batch &b)->float4x4{
-            if(b.instance<0)return placementAt(b.placements,clock);
+            if(b.instance<0)return placementAt(b.placements,worldClock.value_or(0));
             return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
         };
         auto drawBatch=[&](const Batch &b){
             if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
             NSInteger texture=reflectionTexture(b,b.instance>=0?carPhases[(size_t)b.instance]:0);
-            if(!b.animationTextures.empty())texture=animationTexture(b.animationTextures,b.instance<0?b.animation:animations.at(b.instance),clock);
+            if(!b.animationTextures.empty()){
+                if(b.instance<0)texture=animatedTextureOrDefault(b,b.animation,worldClock);
+                else texture=animatedTextureOrDefault(b,animations.at(b.instance),carClock);
+            }
             BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
             uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
             float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias,0};

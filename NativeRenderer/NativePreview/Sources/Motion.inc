@@ -80,6 +80,51 @@ static float4x4 partMatrix(const LocalPart &a,const LocalPart &b,float t,float t
     return model;
 }
 
+// Live frames and exported scenes use 16 bits. Replay sources hold the
+// original unsigned dword. Zero is a real tick, distinct from missing data.
+static AnimationClock readAnimationClock(NSDictionary *object) {
+    if(![object isKindOfClass:NSDictionary.class])return std::nullopt;
+    id value=object[@"animation_clock"];
+    if(!value)return std::nullopt;
+    if(![value isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID())
+        throw std::runtime_error("Invalid animation clock type");
+    double clock=[value doubleValue];
+    if(!std::isfinite(clock)||floor(clock)!=clock||clock<0||clock>UINT32_MAX)
+        throw std::runtime_error("Invalid animation clock range");
+    return static_cast<uint16_t>(static_cast<uint32_t>(clock));
+}
+
+// Older resampled replays omit the clock from generated frames but retain
+// the original bracket times and the full captured samples.
+static std::map<double,uint16_t> recordedClocks(NSArray *captures) {
+    std::map<double,uint16_t> clocks;
+    if(![captures isKindOfClass:NSArray.class])return clocks;
+    if(captures.count>100000)throw std::runtime_error("Oversized captured sample table");
+    for(NSDictionary *entry in captures){
+        if(![entry isKindOfClass:NSDictionary.class])continue;
+        auto clock=readAnimationClock(entry[@"source"]);
+        id time=entry[@"t"];
+        if(clock&&[time isKindOfClass:NSNumber.class]&&std::isfinite([time doubleValue]))
+            clocks.emplace([time doubleValue],*clock);
+    }
+    return clocks;
+}
+
+static AnimationClock replayClock(NSDictionary *sample,const std::map<double,uint16_t> &recorded) {
+    NSDictionary *source=sample[@"source"];
+    if(auto clock=readAnimationClock(source))return clock;
+    if(![source isKindOfClass:NSDictionary.class])return std::nullopt;
+    NSArray *bracket=source[@"bracket_times"];
+    if([bracket isKindOfClass:NSArray.class]&&bracket.count==2&&[bracket[0] isKindOfClass:NSNumber.class]){
+        double t=[bracket[0] doubleValue];
+        if(std::isfinite(t)){
+            auto it=recorded.find(t);
+            if(it!=recorded.end())return it->second;
+        }
+    }
+    return std::nullopt;
+}
+
 static std::vector<NSInteger> textureFrames(NSArray *values,NSUInteger count,NSInteger base) {
     if(!values)return {};
     if(![values isKindOfClass:NSArray.class]||!values.count||values.count>1024||!count)
@@ -92,6 +137,11 @@ static std::vector<NSInteger> textureFrames(NSArray *values,NSUInteger count,NSI
 static NSInteger animationTexture(const std::vector<NSInteger> &frames,int32_t animation,uint32_t clock) {
     uint32_t phase=animation<0?(clock&0x3fff):((animation&0x60000)?(animation&0xffff):animation)>>2;
     return frames.at((frames.size()*std::min(phase,0x3fffu))>>14);
+}
+
+static NSInteger animatedTextureOrDefault(const Batch &batch,int32_t selector,AnimationClock clock) {
+    if(selector<0&&!clock)return batch.texture;
+    return animationTexture(batch.animationTextures,selector,clock.value_or(0));
 }
 
 // Original world frames include reflected bases. Preserve the complete authored
