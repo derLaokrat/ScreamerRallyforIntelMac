@@ -52,6 +52,30 @@ int main() {
     near(simd_distance(partMatrix(b,fast,.5f,340).columns[1].xyz,simd_matrix3x3(wheel(3.5f)).columns[1]),0);
     near(simd_distance(partMatrix(b,b,.5f,340).columns[1].xyz,simd_matrix3x3(b.rotation).columns[1]),0);
     near(simd_distance(partMatrix(fast,b,.5f,-340).columns[1].xyz,simd_matrix3x3(wheel(3.5f)).columns[1]),0);
+    // A 4.4-radian step wraps to -1.88, inside the learning window.
+    // Repeated wraps must not retrain the axle to run backwards.
+    for(float direction:{1.f,-1.f}){
+        CameraSample last=next;
+        float spin=1.8f;
+        for(int tick=0;tick<10;tick++){
+            CameraSample current=last;
+            current.t+=.03;
+            float travel=direction*440.f;
+            float step=tick==8?0.f:direction*4.4f; // brake, then release
+            Pose &root=current.cars.at("scene:1");
+            root.position.z-=travel;
+            auto &part=root.parts.at(4);
+            part.rotation=wheel(spin+step);
+            learnWheelRates(last,current);
+            auto &before=last.cars.at("scene:1").parts.at(4);
+            auto halfway=partMatrix(before,part,.5f,travel);
+            auto expected=simd_matrix3x3(wheel(spin+step*.5f));
+            near(simd_distance(halfway.columns[1].xyz,expected.columns[1]),0);
+            near(part.spinRate,b.spinRate,.0001);
+            last=current;
+            spin+=step;
+        }
+    }
     auto frames=textureFrames(@[@0,@3,@2,@1],4,7);
     assert(animationTexture(frames,-1,0x5000)==10);
     assert(animationTexture(frames,0x28000,0)==9);
