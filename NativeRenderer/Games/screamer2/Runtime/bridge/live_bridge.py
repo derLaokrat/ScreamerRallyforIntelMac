@@ -26,6 +26,7 @@ import uuid
 sys.dont_write_bytecode=True
 
 from asset_jobs import AssetJobs, live_parts
+from live_effects import LiveEffects, EffectsSceneChanged
 import original_draw_distance
 import s2_sky_state
 from s2_sky_assets import export_sky
@@ -142,7 +143,7 @@ class PoseFeed:
         self.api,self.layout=api,layout
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
-        self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
+        self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
         self.epoch_key=None
         self.cache_generation=0
         self.last_clocks=None
@@ -153,7 +154,7 @@ class PoseFeed:
 
     def invalidate(self):
         """Retire every cached guest pointer before attempting a new capture."""
-        self.car_layout={};self.cars=[];self.owner=None;self.camera_address=None;self.epoch_key=None
+        self.effects=None;self.car_layout={};self.cars=[];self.owner=None;self.camera_address=None;self.epoch_key=None
         self.cache_generation+=1
 
     def ranges(self):
@@ -169,6 +170,8 @@ class PoseFeed:
             if self.owner is not None and self.owner+0xAE8<=RAM_SIZE:
                 result += [(self.owner+0xAE4,4)]
             result.extend(live_parts.ranges(self.cars, self.car_layout))
+            if self.effects is not None:
+                result.extend(self.effects.ranges())
         result += original_draw_distance.ranges(self.layout,'screamer2')
         return result
 
@@ -294,6 +297,12 @@ class PoseFeed:
                 self.invalidate()
                 raise NotReady("Car part data changed; cached scene retired") from error
             value["instances"].append(item)
+        if self.effects is not None:
+            try:
+                value["instances"].extend(self.effects.poses(data))
+            except EffectsSceneChanged as error:
+                self.invalidate()
+                raise NotReady("Effect slots changed during scene transition") from error
         return value
 
     def capture_race(self,value):
@@ -323,6 +332,7 @@ class PoseFeed:
         actual_key += (memory.rd32(memory.link(LINK["rows"],4)),memory.rd32(memory.link(LINK["models"],4)))
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
         self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
+        self.effects = LiveEffects(memory, "screamer2")
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
 

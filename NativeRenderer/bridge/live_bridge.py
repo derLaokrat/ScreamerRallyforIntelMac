@@ -26,6 +26,7 @@ import uuid
 sys.dont_write_bytecode=True
 
 from asset_jobs import AssetJobs, live_parts
+from live_effects import LiveEffects, EffectsSceneChanged
 import original_draw_distance
 import sky_state
 from hud_layers import HudPublisher
@@ -111,7 +112,7 @@ class PoseFeed:
         self.api,self.layout=api,layout
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
-        self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
+        self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
         self.visibility=ViewVisibility(RAM_SIZE)
         self.epoch_key=None
         self.cache_generation=0
@@ -123,7 +124,7 @@ class PoseFeed:
 
     def invalidate(self):
         """Drop resolved race pointers so the next read can acquire raw metadata."""
-        self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None;self.epoch_key=None
+        self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None;self.epoch_key=None
         self.visibility.reset()
         self.cache_generation+=1
 
@@ -136,6 +137,8 @@ class PoseFeed:
         if self.camera_address is not None:
             result += [(self.owner+0xAE4,4),(self.camera_address,24),(a["scene"],(max(int(item["id"].split(":")[1]) for item in self.cars)+1)*28)]
             result.extend(live_parts.ranges(self.cars, self.car_layout))
+            if self.effects is not None:
+                result.extend(self.effects.ranges())
             result += self.visibility.ranges(self.owner)
         result += sky_state.ranges(self.layout)
         result += original_draw_distance.ranges(self.layout,'screamerrally')
@@ -268,6 +271,12 @@ class PoseFeed:
                 self.invalidate()
                 raise NotReady("Car part data changed; cached scene retired") from error
             value["instances"].append(item)
+        if self.effects is not None:
+            try:
+                value["instances"].extend(self.effects.poses(data))
+            except EffectsSceneChanged as error:
+                self.invalidate()
+                raise NotReady("Effect slots changed during scene transition") from error
         try:
             value["hidden_instance_ids"]=self.visibility.hidden(value["camera_mode"],self.owner,data,table,self.cars)
         except VisibilitySceneChanged:
@@ -301,8 +310,9 @@ class PoseFeed:
         actual_key=tuple(memory.rd32(memory.link(LINK["track"]+offset,4)) for offset in (4,8,12,0))
         actual_key += (memory.rd32(memory.link(LINK["rows"],4)),memory.rd32(memory.link(LINK["models"],4)))
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
-        self.visibility.prime(memory,owner)
         self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
+        self.effects = LiveEffects(memory, "rally")
+        self.visibility.prime(memory, owner, self.effects.shadows)
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
 

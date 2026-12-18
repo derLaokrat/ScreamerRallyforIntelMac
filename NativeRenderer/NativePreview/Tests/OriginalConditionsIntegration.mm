@@ -43,7 +43,13 @@ int main(int argc,const char **argv){@autoreleasepool{try{
             ready=s.liveNative&&[s.loadedWorldScene isEqual:[NSString stringWithUTF8String:expected.worldScene.c_str()]]&&[s.loadedCarsScene isEqual:[NSString stringWithUTF8String:expected.carsScene.c_str()]];
         }while(!ready&&nowSeconds()<deadline);
         check(ready,"Original day/night live asset switch failed to become ready");
-        check(s.visibleCars==s.cars.size(),"Original night assets lost a captured car/part model identity");
+        size_t active=0,roots=0;
+        for(const auto &car:s.cars){
+            if(!car.effect)roots++;
+            else if(source.pose.cars.count(car.id))active++;
+        }
+        check(s.visibleCars==roots,"Original night assets lost a captured car/part model identity");
+        check(s.visibleEffects==active,"Active effect instance mismatch");
         check(!s.inputPath&&!s.sessionTask&&s.inputSeq==0,"Visual asset selection touched game input or a game session");
         check(s.projection.width==source.projection.width&&s.projection.height==source.projection.height,"Asset switch changed original projection source");
         if([name hasPrefix:@"fog"]){
@@ -55,7 +61,7 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         [target getBytes:pixels.mutableBytes bytesPerRow:1280*4 fromRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0];[images addObject:pixels];
         savePNG(target,[output stringByAppendingPathComponent:[name stringByAppendingString:@".png"]]);
         NSUInteger glows=0,modulated=0;for(const Batch &batch:s.batches){glows+=batch.blend;modulated+=batch.blendMode==BlendMode::Modulate2x;}
-        [results addObject:@{@"preset":name,@"world_scene":s.loadedWorldScene,@"cars_scene":s.loadedCarsScene,@"triangles":@(s.triangles),@"textures":@(s.textures.count),@"visible_instances":@(s.visibleCars),@"glow_batches":@(glows),@"modulated_light_batches":@(modulated),@"sky_active":@(s.skyActive),@"original_fog_active":@(s.fogActive),@"far_plane":@(s.activeFarPlane)}];
+        [results addObject:@{@"preset":name,@"world_scene":s.loadedWorldScene,@"cars_scene":s.loadedCarsScene,@"triangles":@(s.triangles),@"textures":@(s.textures.count),@"visible_instances":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"glow_batches":@(glows),@"modulated_light_batches":@(modulated),@"sky_active":@(s.skyActive),@"original_fog_active":@(s.fogActive),@"far_plane":@(s.activeFarPlane)}];
     }
     check([images[0] isEqual:images[[names indexOfObject:@"restored-day"]]]&&[images[0] isEqual:images.lastObject],"Returning to Day did not restore the identical original rendered image");
     if(source.night.available)check(![images[0] isEqual:images[[names indexOfObject:@"night"]]],"Original Night assets did not change the rendered image");

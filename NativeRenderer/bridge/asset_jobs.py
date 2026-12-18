@@ -193,7 +193,11 @@ def run_job(directory, extractor, game_root=None):
         from rally import prepare_live_cars
         capture = Snapshot.load(directory / "ram.bin", directory / "metadata.json")
         prepare_live_cars(directory, game_root, capture, game="rally")
-    export_conditions(directory, game_root)
+    variants = export_conditions(directory, game_root)
+    if game_root:
+        sys.path.insert(0, str(extractor))
+        from effect_meshes import append_effects
+        append_effects(directory, variants, "rally")
 
 
 if __name__ == "__main__":
