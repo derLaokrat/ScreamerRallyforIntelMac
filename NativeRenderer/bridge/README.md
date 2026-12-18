@@ -62,7 +62,13 @@ While assets are pending, in menus/loading/attract mode, or when a race pose is 
 
 Race mode is read from link address `0x1436dc`; the unrelated load/start/exit state at `0x13146c` is reported separately as `race_state`. During a real race, `player_telemetry` reports the original player record's raw gear, RPM, speed, position, velocity, smoothed simulation step and raw frame step. Speed remains in game units because the HUD's conversion has not been established; this metadata does not substitute invented speed units.
 
-The cached framebuffer uses a bounded four-file ring. Its source format/dimensions/stride are validated. An original-UI profile must explicitly mark its nonempty in-bounds cutouts complete. Without that validated profile, the frontend keeps the entire original image even when Metal assets are ready. Car meshes currently retain captured wheel/part placement; the live root transforms do not animate those parts.
+The cached framebuffer uses a bounded four-file ring. Its source format/dimensions/stride are validated. An original-UI profile must explicitly mark its nonempty in-bounds cutouts complete. Without that validated profile, the frontend keeps the entire original image even when Metal assets are ready. The bridge sends per-slot wheel and steering transforms, reflection state and active effects from completed guest frames.
+
+### Recording a replay
+
+Use `replay.py` with successive immutable snapshots from a single race. The Screamer 2 and Rally readers use the same part and active-effect readers as the live bridge. Rich recordings set `actor_timeline` to `captured_samples`. Metal brackets those source ticks independently from the camera stream in `samples`, so downsampling the camera preserves brief emissions and wheel timing. The camera stream retains root transforms for older viewers. A legacy root-only file uses the captured mesh placement for any missing parts.
+
+Rally's optional `capture_sparse.py` records the same fields from its bounded read-only ranges. Its reads can span game ticks. Use immutable snapshots when exact frame alignment matters.
 
 No recorded replay loops drive this service. Every pose comes from the running guest and every game key originates from current user input. The original three-tick guest pacing correction remains separate from renderer timing.
 

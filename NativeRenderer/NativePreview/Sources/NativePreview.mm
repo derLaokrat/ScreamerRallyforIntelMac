@@ -576,7 +576,7 @@ struct State {
     bool fogKnown=false,fogAvailable=false,originalFog=false,fogActive=false;std::string fogReason;
     std::vector<Batch> batches;
     AnimationClock worldClock,carClock;
-    std::vector<CameraSample> replay;
+    std::vector<CameraSample> replay,replayActors;
     std::vector<CarInstance> cars;
     uint64_t visibleEffects=0;
     uint64_t carTriangles=0,carPoseSamples=0,visibleCars=0,reflectionTriangles=0,reflectionDraws=0;bool independentParts=false,articulatedCars=false;
@@ -649,6 +649,8 @@ struct State {
     s.queue=[s.device newCommandQueue];
     NSDictionary *j=jsonFile(scene);NSString *base=scene.stringByDeletingLastPathComponent;
     s.worldClock=readAnimationClock(j);
+    // Exports that declare sidedness use the same per-face policy as live play.
+    s.cullBackFaces=[j[@"cull_back_faces"] boolValue];
     s.sceneName=j[@"title"] ?: @"Screamer Rally track";
     id vertexInfo=j[@"vertices"],indexInfo=j[@"indices"];
     NSString *vertexName=[vertexInfo isKindOfClass:NSDictionary.class] ? vertexInfo[@"file"] : (vertexInfo ?: @"vertices.bin");
@@ -668,6 +670,7 @@ struct State {
     s.center=(lo+hi)*0.5f;s.radius=std::max(simd_length(hi-lo)*0.5f,1.f);s.distance=s.radius*1.65f;
     size_t placementBudget=65536;
     for (NSDictionary *b in j[@"batches"]) {
+        if(!j[@"cull_back_faces"]&&b[@"double_sided"])s.cullBackFaces=true;
         uint64_t first=[b[@"first_index"] unsignedLongLongValue],count=[b[@"index_count"] unsignedLongLongValue];
         if (!count || count%3 || first>i.length/4 || count>i.length/4-first || first>UINT32_MAX || count>UINT32_MAX) throw std::runtime_error("Invalid draw batch");
         NSInteger texture=[b[@"texture"] isKindOfClass:NSNumber.class] ? [b[@"texture"] integerValue] : -1;
@@ -796,6 +799,19 @@ struct State {
         if (![r[@"schema"] isEqual:@"screamer-replay/v1"] || ![r[@"coordinates"] isEqual:@"game-x-left-y-up-z-back"])
             throw std::runtime_error("Unsupported replay coordinate contract");
         if(![r[@"samples"] isKindOfClass:NSArray.class]||[r[@"samples"] count]>100000)throw std::runtime_error("Invalid/oversized replay sample table");
+        bool separateActors=[r[@"actor_timeline"] isEqual:@"captured_samples"];
+        if(r[@"cull_back_faces"])s.cullBackFaces=[r[@"cull_back_faces"] boolValue];
+        auto readActors=[&](NSDictionary *sample,CameraSample &frame,const std::vector<CameraSample> &previousFrames){
+            id poses=sample[@"instances"];
+            if(poses&&![poses isKindOfClass:NSArray.class])throw std::runtime_error("Invalid replay instance table");
+            if([poses count]>1024)throw std::runtime_error("Oversized replay instance table");
+            for(NSDictionary *pose in poses){
+                if(![pose isKindOfClass:NSDictionary.class]||![pose[@"id"] isKindOfClass:NSString.class])throw std::runtime_error("Invalid replay instance");
+                std::string id=[pose[@"id"] UTF8String];if(frame.cars.count(id))throw std::runtime_error("Duplicate replay instance ID");
+                frame.cars.emplace(id,poseFromJSON(pose));s.carPoseSamples++;
+            }
+            if(!previousFrames.empty())learnWheelRates(previousFrames.back(),frame);
+        };
         const auto recorded=recordedClocks(r[@"captured_samples"]);
         for (NSDictionary *sample in r[@"samples"]) {
             if(![sample isKindOfClass:NSDictionary.class]||![sample[@"camera"] isKindOfClass:NSDictionary.class])throw std::runtime_error("Invalid replay sample/camera");
@@ -824,22 +840,36 @@ struct State {
             }
             CameraSample frame{t,vector3(c[@"position"]),rot,{}};
             frame.animationClock=replayClock(sample,recorded);
-            id poses=sample[@"instances"];
-            if(poses&&![poses isKindOfClass:NSArray.class])throw std::runtime_error("Invalid replay instance table");
-            if([poses count]>1024)throw std::runtime_error("Oversized replay instance table");
-            for(NSDictionary *pose in poses){
-                if(![pose isKindOfClass:NSDictionary.class]||![pose[@"id"] isKindOfClass:NSString.class])throw std::runtime_error("Invalid replay instance");
-                std::string id=[pose[@"id"] UTF8String];if(frame.cars.count(id))throw std::runtime_error("Duplicate replay instance ID");
-                frame.cars.emplace(id,poseFromJSON(pose));s.carPoseSamples++;
-            }
+            if(!separateActors)readActors(sample,frame,s.replay);
             s.replay.push_back(std::move(frame));previous=t;
         }
         if (s.replay.size()<2) throw std::runtime_error("Replay requires at least two camera samples");
+        if(separateActors){
+            NSArray *captured=r[@"captured_samples"];
+            if(![captured isKindOfClass:NSArray.class]||captured.count<2||captured.count>10000)
+                throw std::runtime_error("Invalid actor capture count");
+            double last=-1;
+            for(NSDictionary *sample in captured){
+                if(![sample isKindOfClass:NSDictionary.class]||![sample[@"t"] isKindOfClass:NSNumber.class]||
+                   ![sample[@"instances"] isKindOfClass:NSArray.class])
+                    throw std::runtime_error("Missing actor capture");
+                CameraSample frame{};
+                frame.t=[sample[@"t"] doubleValue];
+                if(!std::isfinite(frame.t)||frame.t<0||frame.t<=last)
+                    throw std::runtime_error("Invalid actor capture time");
+                last=frame.t;
+                frame.animationClock=replayClock(sample,recorded);
+                readActors(sample,frame,s.replayActors);
+                s.replayActors.push_back(std::move(frame));
+            }
+            if(s.replayActors.front().t!=s.replay.front().t||last!=s.replay.back().t)
+                throw std::runtime_error("Actor and camera capture intervals disagree");
+        }
     }
     return self;
 }
 - (void)startLive:(NSString *)path input:(NSString *)input {
-    State &s=*state;s.livePath=path;s.inputPath=input;s.followReplay=true;s.replay.clear();
+    State &s=*state;s.livePath=path;s.inputPath=input;s.followReplay=true;s.replay.clear();s.replayActors.clear();
     __weak PreviewRenderer *weakSelf=self;
     dispatch_queue_t queue=dispatch_queue_create("local.screamer.live-state-reader",DISPATCH_QUEUE_SERIAL);
     s.livePoller=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
@@ -1010,20 +1040,23 @@ struct State {
     }else {s.liveNative=false;s.liveAssetsReady=false;}
     const auto &samples=s.livePath?liveSamples:s.replay;
     double elapsed=s.fixedTime>=0 ? s.fixedTime : nowSeconds()-s.started;
-    size_t sampleA=0,sampleB=0;float replayAlpha=0;
+    size_t sampleA=0,sampleB=0;float replayAlpha=0;double at=0;
     if(!samples.empty()){
         double total=samples.back().t-samples.front().t;
-        double at=s.livePath?nowSeconds()-liveOffset-s.liveDelay:samples.front().t+(total>0?fmod(std::max(elapsed,0.0),total):0);
-        auto upper=std::upper_bound(samples.begin(),samples.end(),at,[](double t,const CameraSample &v){return t<v.t;});
-        sampleB=std::min((size_t)(upper-samples.begin()),samples.size()-1);sampleA=sampleB?sampleB-1:0;
-        double span=samples[sampleB].t-samples[sampleA].t;
-        replayAlpha=span<=0?0:std::clamp((float)((at-samples[sampleA].t)/span),0.f,1.f);
+        at=s.livePath?nowSeconds()-liveOffset-s.liveDelay:samples.front().t+(total>0?fmod(std::max(elapsed,0.0),total):0);
+        double span=sampleInterval(samples,at,sampleA,sampleB,replayAlpha);
         if(s.livePath&&(span>.1||simd_distance(samples[sampleA].eye,samples[sampleB].eye)>3000.f))replayAlpha=1;
     }
     bool replaying=!samples.empty() && (s.livePath||s.followReplay);
     id<MTLCommandBuffer> cb=[s.queue commandBuffer];cb.label=@"Screamer frame";
     id<MTLRenderCommandEncoder> e=nil;
-    const AnimationClock sampleClock=samples.empty()?std::nullopt:samples[replayAlpha<1?sampleA:sampleB].animationClock;
+    // A camera resample can entirely skip one effect emission. Bracket the
+    // original actor ticks independently, using the same playback timestamp.
+    const auto &actors=s.replayActors.empty()?samples:s.replayActors;
+    size_t actorA=sampleA,actorB=sampleB;
+    float actorAlpha=replayAlpha;
+    if(!s.replayActors.empty())sampleInterval(actors,at,actorA,actorB,actorAlpha);
+    const AnimationClock sampleClock=actors.empty()?std::nullopt:actors[actorAlpha<1?actorA:actorB].animationClock;
     // Standalone world and car exports can be opened independently.
     // A recorded tick (including zero) takes precedence over both.
     const AnimationClock worldClock=sampleClock?sampleClock:s.worldClock;
@@ -1089,7 +1122,7 @@ struct State {
             if((car.effect&&samples.empty())||(s.livePath&&hidden.count(car.id))){carVisible[index]=false;continue;}
             const Pose *previous=&car.captured,*next=&car.captured;
             if(!samples.empty()){
-                const auto &from=samples[sampleA].cars,&to=samples[sampleB].cars;
+                const auto &from=actors[actorA].cars,&to=actors[actorB].cars;
                 auto first=from.find(car.id),last=to.find(car.id);
                 previous=first==from.end()?nullptr:&first->second;
                 next=last==to.end()?nullptr:&last->second;
@@ -1097,15 +1130,15 @@ struct State {
                 // sample. Hold its actual pose until the engine disables it.
                 // Screamer also presents smoke/shadows as independent slots.
                 if(car.effect||s.independentParts){
-                    if(replayAlpha<1&&!next)next=previous;
-                    if(replayAlpha>=1&&!previous)previous=next;
+                    if(actorAlpha<1&&!next)next=previous;
+                    if(actorAlpha>=1&&!previous)previous=next;
                 }
                 if(!previous||!next||previous->model!=car.captured.model||next->model!=car.captured.model){
                     carVisible[index]=false;continue;
                 }
             }
             const Pose &a=*previous,&b=*next;
-            float t=simd_distance(a.position,b.position)>4000.f?1.f:replayAlpha;
+            float t=simd_distance(a.position,b.position)>4000.f?1.f:actorAlpha;
             carMatrices[index]=poseMatrix(a,b,t);
             carScrolls[index]=interpolatedReflectionScroll(a,b,t);
             carPhases[index]=t<1?a.reflectionPhase:b.reflectionPhase;
@@ -1385,7 +1418,10 @@ struct State {
     result[@"original_fog_available"]=@(s.fogAvailable);result[@"original_fog_active"]=@(s.fogActive);result[@"original_track_is_fog"]=@(s.originalFog);
     result[@"fog_lookup"]=@"original 64-entry Glide table indexed by camera W depth";
     if(!s.fogReason.empty())result[@"original_fog_notice"]=[NSString stringWithUTF8String:s.fogReason.c_str()];
-    if(s.articulatedCars)result[@"car_limitations"]=@"Original car part poses and reflection state. Transparency sorted per batch.";
+    if(s.articulatedCars&&(s.livePath||!s.replayActors.empty())){
+        result[@"car_pose_source"]=s.livePath?@"completed live actor ticks":@"captured actor ticks independent of camera resampling";
+        result[@"car_limitations"]=@"Original car part poses and reflection state. Transparency sorted per batch.";
+    }
     if(s.independentParts){result[@"dynamic_part_instances"]=@(s.cars.size());result[@"cars"]=NSNull.null;result[@"car_limitations"]=@"live independent actor-part transforms; authored A0 reflections and E0 glow/shadow masks; original palette effects use true-color alpha; texture frames use the original actor selector and clock";}
     result[@"window_content_width"]=@(s.windowContentWidth);result[@"window_content_height"]=@(s.windowContentHeight);
     result[@"view_frame_width"]=@(s.viewFrameSize.width);result[@"view_frame_height"]=@(s.viewFrameSize.height);

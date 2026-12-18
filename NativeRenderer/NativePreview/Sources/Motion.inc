@@ -187,3 +187,12 @@ static float4x4 placementAt(const std::vector<float4x4> &frames,uint32_t clock) 
     if(frames.empty())return matrix_identity_float4x4;
     return frames.at((frames.size()*(clock&0xffffu))>>16);
 }
+
+static double sampleInterval(const std::vector<CameraSample> &samples,double at,
+                             size_t &sampleA,size_t &sampleB,float &replayAlpha) {
+    auto upper=std::upper_bound(samples.begin(),samples.end(),at,[](double t,const CameraSample &v){return t<v.t;});
+    sampleB=std::min((size_t)(upper-samples.begin()),samples.size()-1);sampleA=sampleB?sampleB-1:0;
+    double span=samples[sampleB].t-samples[sampleA].t;
+    replayAlpha=span<=0?0:std::clamp((float)((at-samples[sampleA].t)/span),0.f,1.f);
+    return span;
+}

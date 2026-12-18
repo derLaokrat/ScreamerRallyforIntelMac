@@ -1,4 +1,4 @@
-"""Bounded read-only loopback capture of a main camera and six car root poses.
+"""Bounded read-only loopback capture of a main camera and car parts and active effects.
 
 Each GET range is atomic in DOSBox Staging, but the group of field reads is
 not a single atomic simulation snapshot. Acquisition windows are recorded.
@@ -19,7 +19,8 @@ import urllib.parse
 import urllib.request
 
 from guest_memory import Snapshot, SnapshotError
-from replay import (CAMERA_STRUCTURE_OFFSET, SCENE, SCENE_ENTRY_SIZE, VIEW_CAMERAS,
+from asset_jobs import live_parts
+from replay import (ANIMATION_CLOCK, ReplayMotion, with_motion, write_replay, CAMERA_STRUCTURE_OFFSET, SCENE, SCENE_ENTRY_SIZE, VIEW_CAMERAS,
                     camera_from_pose, interpolate_sample, read_camera, read_instances, rotation)
 
 
@@ -69,6 +70,9 @@ def capture(template, client, duration, rate):
     marker = template.bytes(marker_address, 13)
     if client.read(marker_address, 13) != marker:
         raise SnapshotError("Live relocated code marker differs from template; capture aborted")
+    # Some legacy sparse templates contain only the root table.
+    motion = ReplayMotion(template, 'rally', cars) if template.rd32(template.link(0x147390, 4)) else None
+    clock_address = template.link(ANIMATION_CLOCK, 4)
     samples, windows, missed = [], [], 0
     start = time.monotonic()
     next_due = start
@@ -95,7 +99,7 @@ def capture(template, client, duration, rate):
             pointer = template.translate_pointer(struct.unpack_from("<I", table, entry*SCENE_ENTRY_SIZE + 0xC)[0])
             if pointer != original["guest_address"]:
                 raise SnapshotError("Car instance address changed; take a new atomic template")
-            raw = client.read(pointer, 36)
+            raw = client.read(pointer, 0x40 + 32 * len(motion.layout[original["id"]]) if motion else 36)
             model, flags = struct.unpack_from("<2I", raw)
             if model != original["model"] or flags & 0x8000:
                 raise SnapshotError("Car model/billboard state changed during sparse capture")
@@ -105,7 +109,12 @@ def capture(template, client, duration, rate):
             item["rotation"] = rotation(item["angles"])
             item["flags"] = flags
             item["animation"] = struct.unpack_from("<i", raw, 32)[0]
+            if motion:
+                live_parts.apply_live_fields(item, raw, table, motion.layout)
             instances.append(item)
+        if motion:
+            instances.extend(motion.active_effects(client.read))
+        clock = struct.unpack("<I", client.read(clock_address, 4))[0]
         after = time.monotonic_ns()
         midpoint = (before + after) // 2
         if first_ns is None:
@@ -113,7 +122,7 @@ def capture(template, client, duration, rate):
         windows.append((after - before) / 1e6)
         samples.append({"t": (midpoint - first_ns) / 1e9, "captured": True,
                         "camera": pose, "instances": instances,
-                        "source": {"monotonic_ns": midpoint, "acquisition_start_ns": before,
+                        "source": {"animation_clock": clock, "monotonic_ns": midpoint, "acquisition_start_ns": before,
                                    "acquisition_end_ns": after, "atomic_whole_pose": False}})
         next_due += 1.0 / rate
         if next_due < time.monotonic():
@@ -163,9 +172,8 @@ def main():
               "template_ram_sha256": template.sha256, "capture_statistics": statistics,
               "captured_sample_count": len(captured), "sample_count": len(samples),
               "resample_hz": args.resample_hz, "captured_samples": captured, "samples": samples,
-              "scope": "read-only sparse loopback fields; ranges atomic individually, whole pose not atomic or synchronized to a guest simulation boundary; offline60Hz interpolation of captured root motion"}
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(replay, indent=2, allow_nan=False) + "\n")
+              "scope": "read-only sparse loopback fields; ranges atomic individually, whole pose not atomic or synchronized to a guest simulation boundary; original actor ticks with a resampled camera"}
+    write_replay(args.output, with_motion(replay))
     print(json.dumps(statistics, indent=2))
     print(args.output)
 
