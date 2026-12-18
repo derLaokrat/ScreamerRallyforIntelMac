@@ -2,6 +2,18 @@
 // The engine supplies absolute poses. Only the presentation between ticks is
 // reconstructed here. See Rick Barber's docs/re/native/dynamics.md for the
 // wheel-axis convention and the ambiguity above half a turn per sample.
+// 0x8000 sprite roots use the original 2048-unit view-relative angles.
+static float4x4 billboardRotation(float3 angles,simd::float3x3 camera) {
+    float unit=2.f*(float)M_PI/2048;
+    float pitch=asinf(std::clamp(-camera.columns[1].z,-1.f,1.f));
+    float heading=atan2f(-camera.columns[0].z,camera.columns[2].z);
+    float roll=atan2f(camera.columns[1].x,camera.columns[1].y);
+    auto y=simd_quaternion(heading-(angles.y+1024)*unit,(float3){0,1,0});
+    auto x=simd_quaternion(angles.x*unit-pitch,(float3){1,0,0});
+    auto z=simd_quaternion(2047*unit-roll,(float3){0,0,1});
+    return simd_matrix4x4(simd_mul(simd_mul(y,x),z));
+}
+
 static float forwardTravel(const Pose &a,const Pose &b) {
     return -simd_dot(b.position-a.position,simd_matrix3x3(b.rotation).columns[2]);
 }

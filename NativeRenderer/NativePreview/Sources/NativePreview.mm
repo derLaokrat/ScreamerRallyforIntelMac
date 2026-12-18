@@ -37,11 +37,14 @@ struct Pose {
     uint32_t reflectionPhase=0;
     int32_t animation=-1;
     std::map<int,LocalPart> parts={};
+    bool billboard=false;
+    float3 angles={0,0,0};
 };
-struct CarInstance { std::string id; Pose captured; };
+struct CarInstance { std::string id; Pose captured; bool effect=false; };
 enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multiply };
 struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque;
     int partSlot=-1;
+    float decalBias=0;
     std::vector<NSInteger> animationTextures={};
 };
 struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; uint32_t animationClock=0; };
@@ -147,6 +150,12 @@ static Pose poseFromJSON(NSDictionary *j) {
     if(phaseValue){double value=[phaseValue isKindOfClass:NSNumber.class]?[phaseValue doubleValue]:-1;
         if(!std::isfinite(value)||value<0||value>65535||floor(value)!=value)throw std::runtime_error("Invalid original reflection phase");phase=(uint32_t)value;}
     Pose pose{(uint32_t)model,vector3(j[@"position"]),objectOrientation(j),scroll,phase};
+    if(j[@"billboard_angles"]){
+        pose.angles=vector3(j[@"billboard_angles"]);
+        for(int k=0;k<3;k++)if(pose.angles[k]<0||pose.angles[k]>2047||floorf(pose.angles[k])!=pose.angles[k])
+            throw std::runtime_error("Invalid original billboard angle");
+        pose.billboard=true;
+    }
     if(j[@"animation"])pose.animation=integerField(j[@"animation"]);
     NSArray *parts=j[@"parts"]?:@[];
     if(![parts isKindOfClass:NSArray.class]||parts.count>65)throw std::runtime_error("Invalid car part table");
@@ -494,6 +503,7 @@ struct State {
     std::vector<Batch> batches;
     std::vector<CameraSample> replay;
     std::vector<CarInstance> cars;
+    uint64_t visibleEffects=0;
     uint64_t carTriangles=0,carPoseSamples=0,visibleCars=0,reflectionTriangles=0,reflectionDraws=0;bool independentParts=false,articulatedCars=false;
     NSString *carsPath;
     Projection projection;
@@ -603,11 +613,13 @@ struct State {
         NSArray *instances=cj[@"dynamic_instances"];
         if(![instances isKindOfClass:NSArray.class]||instances.count<1||instances.count>256)throw std::runtime_error("Invalid car instance table");
         std::map<std::string,NSInteger> instanceIndices;
-        for(NSDictionary *instance in instances){
+        NSArray *effects=cj[@"effect_instances"]?:@[];
+        if(![effects isKindOfClass:NSArray.class]||effects.count>384)throw std::runtime_error("Invalid effect pool");
+        for(NSDictionary *instance in [instances arrayByAddingObjectsFromArray:effects]){
             if(![instance isKindOfClass:NSDictionary.class]||![instance[@"id"] isKindOfClass:NSString.class])throw std::runtime_error("Invalid car instance ID");
             std::string id=[instance[@"id"] UTF8String];
             if(id.empty()||id.size()>128||instanceIndices.count(id))throw std::runtime_error("Duplicate/invalid car instance ID");
-            instanceIndices[id]=(NSInteger)s.cars.size();s.cars.push_back({id,poseFromJSON(instance)});
+            instanceIndices[id]=(NSInteger)s.cars.size();s.cars.push_back({id,poseFromJSON(instance),s.cars.size()>=instances.count});
         }
         NSData *cv=[NSData dataWithContentsOfFile:assetPath(carBase,cj[@"vertices"][@"file"])],*ci=[NSData dataWithContentsOfFile:assetPath(carBase,cj[@"indices"][@"file"])];
         if(!cv.length||cv.length%sizeof(Vertex)||!ci.length||ci.length%4||ci.length/4%3)throw std::runtime_error("Invalid car mesh buffer lengths");
@@ -644,6 +656,9 @@ struct State {
             s.batches.back().s1Reflection=s1ReflectionBatch(batch,cj);s.batches.back().doubleSided=[batch[@"double_sided"] boolValue];
             s.batches.back().blendMode=blendMode;
             auto &b=s.batches.back();
+            NSString *effect=batch[@"effect"];
+            if([effect isEqual:@"mark"]||[effect isEqual:@"shadow"])b.decalBias=16.f;
+            if(b.decalBias||[effect isEqual:@"smoke"]||s.cars.at(b.instance).captured.billboard)b.doubleSided=true;
             if(batch[@"part_slot"]){
                 b.partSlot=integerField(batch[@"part_slot"],0,64);
                 if(!s.cars.at(b.instance).captured.parts.count(b.partSlot))throw std::runtime_error("Missing original car part");
@@ -961,21 +976,37 @@ struct State {
     std::vector<int32_t> animations(s.cars.size(),-1);
     std::vector<std::map<int,float4x4>> partTransforms(s.cars.size());
     uint32_t clock=samples.empty()?0:samples[replayAlpha<1?sampleA:sampleB].animationClock;
-    s.visibleCars=0;
+    s.visibleCars=0;s.visibleEffects=0;
     for(size_t index=0;index<s.cars.size();index++){
         const auto &car=s.cars[index];
-        if(s.livePath&&latest.hiddenInstanceIds.count(car.id)){carVisible[index]=false;continue;}
-        if(samples.empty()){carMatrices[index]=poseMatrix(car.captured,car.captured,0);carScrolls[index]=car.captured.reflectionScroll;carPhases[index]=car.captured.reflectionPhase;}
-        else{
-            auto a=samples[sampleA].cars.find(car.id),b=samples[sampleB].cars.find(car.id);
-            if(a==samples[sampleA].cars.end()||b==samples[sampleB].cars.end()||a->second.model!=car.captured.model||b->second.model!=car.captured.model){carVisible[index]=false;continue;}
-            float alpha=simd_distance(a->second.position,b->second.position)>4000.f?1.f:replayAlpha;
-            carMatrices[index]=poseMatrix(a->second,b->second,alpha);carScrolls[index]=interpolatedReflectionScroll(a->second,b->second,alpha);carPhases[index]=alpha<1?a->second.reflectionPhase:b->second.reflectionPhase;
+        if((car.effect&&samples.empty())||(s.livePath&&latest.hiddenInstanceIds.count(car.id))){carVisible[index]=false;continue;}
+        const Pose *previous=&car.captured,*next=&car.captured;
+        if(!samples.empty()){
+            const auto &from=samples[sampleA].cars,&to=samples[sampleB].cars;
+            auto first=from.find(car.id),last=to.find(car.id);
+            previous=first==from.end()?nullptr:&first->second;
+            next=last==to.end()?nullptr:&last->second;
+            // Effect slots are a pool. An emission can live for a single
+            // sample. Hold its actual pose until the engine disables it.
+            if(car.effect){
+                if(replayAlpha<1&&!next)next=previous;
+                if(replayAlpha>=1&&!previous)previous=next;
+            }
+            if(!previous||!next||previous->model!=car.captured.model||next->model!=car.captured.model){
+                carVisible[index]=false;continue;
+            }
         }
-        const Pose &a=samples.empty()?car.captured:samples[sampleA].cars.at(car.id);
-        const Pose &b=samples.empty()?car.captured:samples[sampleB].cars.at(car.id);
+        const Pose &a=*previous,&b=*next;
         float t=simd_distance(a.position,b.position)>4000.f?1.f:replayAlpha;
-        animations[index]=(t<1?a:b).animation;
+        carMatrices[index]=poseMatrix(a,b,t);
+        carScrolls[index]=interpolatedReflectionScroll(a,b,t);
+        carPhases[index]=t<1?a.reflectionPhase:b.reflectionPhase;
+        const Pose &selected=t<1?a:b;
+        animations[index]=selected.animation;
+        if(selected.billboard){
+            auto orientation=billboardRotation(selected.angles,properCamera);
+            for(int col=0;col<3;col++)carMatrices[index].columns[col]=orientation.columns[col];
+        }
         for(const auto &[slot,bind]:car.captured.parts){
             const auto pa=a.parts.find(slot),pb=b.parts.find(slot);
             if(pa==a.parts.end()||pb==b.parts.end()){
@@ -984,7 +1015,10 @@ struct State {
                 partTransforms[index][slot]=carMatrices[index]*partMatrix(bind,bind,0,0);
             }else partTransforms[index][slot]=carMatrices[index]*partMatrix(pa->second,pb->second,t,forwardTravel(a,b));
         }
-        if(carVisible[index])s.visibleCars++;
+        if(carVisible[index]){
+            if(car.effect)s.visibleEffects++;
+            else s.visibleCars++;
+        }
     }
     MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
@@ -1037,22 +1071,24 @@ struct State {
         if(!b.animationTextures.empty())texture=animationTexture(b.animationTextures,animations.at(b.instance),clock);
         BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
         uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
-        float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,0,0};
+        float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias,0};
         if(b.s1Reflection)s.reflectionDraws++;
         uniforms.model=batchModel(b);
         // Source-authored zero/folded-normal exceptions retain their previous
         // two-sided rendering without disabling culling for the rest of a material.
         [e setCullMode:s.cullBackFaces&&!b.doubleSided?MTLCullModeBack:MTLCullModeNone];
-        [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];[e setDepthStencilState:b.blend?s.blendDepthState:s.depthState];
+        [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];[e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
         [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
         [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
         [e setFragmentSamplerState:b.s1Reflection?s.skySampler:s.sampler atIndex:0];
         [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
         [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:s.indexBuffer indexBufferOffset:(NSUInteger)b.first*4];
     };
-    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend)drawBatch(b);
+    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend&&!b.decalBias)drawBatch(b);
+    // Road overlays test against the opaque track, without occluding smoke.
+    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.decalBias)drawBatch(b);
     std::vector<const Batch *> transparent;
-    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.blend&&(b.instance<0||carVisible[(size_t)b.instance]))transparent.push_back(&b);
+    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.blend&&!b.decalBias&&(b.instance<0||carVisible[(size_t)b.instance]))transparent.push_back(&b);
     auto depth=[&](const Batch *b){float4 local={b->center.x,b->center.y,b->center.z,1};float3 world=(batchModel(*b)*local).xyz;float3 delta=world-eye;return simd_length_squared(delta);};
     std::sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
     for(const Batch *b:transparent)drawBatch(*b);
@@ -1192,7 +1228,7 @@ struct State {
     for (size_t i=1;i<times.size();i++) if (times[i]>times[i-1]) intervals.push_back((times[i]-times[i-1])*1000);
     double fps=times.size()>1 ? (times.size()-1)/(times.back()-times.front()) : 0;
     double gpu=0;for (double x:s.gpuMs)gpu+=x;if (!s.gpuMs.empty())gpu/=s.gpuMs.size();
-    NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(times.size()),@"presented_fps":@(fps),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(gpu),@"gpu_p95_ms":@(percentile(s.gpuMs,.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs,.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(s.cars.size()),@"visible_cars":@(s.visibleCars),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
+    NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(times.size()),@"presented_fps":@(fps),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(gpu),@"gpu_p95_ms":@(percentile(s.gpuMs,.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs,.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(std::count_if(s.cars.begin(),s.cars.end(),[](const auto &c){return !c.effect;})),@"visible_cars":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
     result[@"conditions_preset"]=[NSString stringWithUTF8String:Conditions::key(s.conditionsTransition.target)];
     result[@"conditions_night_weight"]=@(s.conditionsWeights.x);result[@"conditions_fog_weight"]=@(s.conditionsWeights.y);
     result[@"conditions_applied"]=@(s.conditionsApplied);result[@"conditions_physics"]=@"visual only; original clocks and handling unchanged";

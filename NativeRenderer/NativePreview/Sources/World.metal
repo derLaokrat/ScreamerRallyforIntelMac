@@ -43,6 +43,10 @@ vertex VertexOut worldVertex(VertexIn v [[stage_in]], constant Uniforms &u [[buf
     o.relativeWorld = (u.localToWorld * float4(v.position, 1.0)).xyz - u.eye.xyz;
     o.position = u.relativeWorldToClip * float4(o.relativeWorld, 1.0);
     o.viewDepth = o.position.w;
+    // Only adjust clip depth. UV projection and original W fog remain intact.
+    float pull = u.reflectionScroll.z;
+    if (pull > 0.0 && o.position.w > 128.0)
+        o.position.z -= min(o.position.z, pull * 128.0 / max(o.position.w - pull, 128.0));
     o.uv = v.uv;
     o.color = v.color;
     if (u.options.w > 0.5) {
