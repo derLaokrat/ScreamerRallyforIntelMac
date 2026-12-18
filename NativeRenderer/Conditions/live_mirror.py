@@ -29,8 +29,7 @@ class LiveMirror:
         self.count = len(cars)
         self.pool = memory.link(VIEW_CAMERAS + 12, self.stride * self.count)
         self.bodies = {int(car['id'].split(':')[1]): car['id'] for car in cars}
-        self.shadows = {fx.index: [fx.identifier(slot) for slot in fx.slots]
-                        for fx in effects.effects if fx.name == 'ashadow'}
+        self.shadows = effects.shadows
 
     def ranges(self):
         # Rally already batches the car records for telemetry and validates
@@ -62,7 +61,7 @@ class LiveMirror:
         if mode in (2, 5) or (self.s2 and mode == 6):
             followed = struct.unpack('<I', data[self.owner + FOLLOWED])[0]
             hidden = self._hidden(data, followed)
-            if not hidden or (not self.s2 and pose['hidden_instance_ids'] != hidden[:1]):
+            if not hidden or (not self.s2 and pose['hidden_instance_ids'] != hidden):
                 raise NotReady('Followed car or shadow changed during scene transition')
             pose['hidden_instance_ids'] = hidden
         pose['mirror_camera'] = None

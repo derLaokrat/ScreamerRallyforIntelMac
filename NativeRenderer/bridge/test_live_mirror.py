@@ -19,7 +19,7 @@ class RearCameraTests(unittest.TestCase):
         feed.camera_address = feed.owner + 0xa64
         feed.epoch_key = (2, 0, 2, 6, 0, 0)
         feed.cars = []
-        shadows = []
+        shadows = {}
         table = bytearray(4 * 28)
         pool = bytearray(data[feed.address['cars']])
         for i in (0, 1):
@@ -29,16 +29,16 @@ class RearCameraTests(unittest.TestCase):
             data[address] = struct.pack('<9I', 9, 1, 0, 0, 0, 0, 0, 0, 0)
             struct.pack_into('<8s4xII4xI', table, body * 28, b'auto1', address, address + 64, body)
             struct.pack_into('<I4xI', pool, i * 0xcc8 + 0xbf0, body, shadow)
-            shadows.append(SimpleNamespace(name='ashadow', index=shadow, slots=[0],
-                                           identifier=lambda slot, n=shadow: f'fx:{n}:{slot}'))
+            shadows[shadow] = [f'fx:{shadow}:0']
         memory = SimpleNamespace(link=feed.layout.link, pointer=lambda address: self.rear,
                                  readable=lambda address, size: address + size <= 16 * 1024**2)
         self.memory = memory
-        self.effects = SimpleNamespace(effects=shadows)
+        self.effects = SimpleNamespace(shadows=shadows)
+        feed.visibility.shadows = shadows
         feed.mirror = LiveMirror(memory, 'rally', feed.owner, feed.cars, self.effects)
         first = feed.visibility.followed = feed.address['cars']
         data[first] = pool
-        data[first + 0xbf0] = struct.pack('<I', 1)
+        data[first + 0xbf0] = struct.pack('<I4xI', 1, 0)
         data[feed.address['view']] = struct.pack('<I', feed.owner)
         data[feed.address['scene']] = table
         data[feed.address['mirror_enabled']] = struct.pack('<I', 1)
@@ -96,6 +96,11 @@ class RearCameraTests(unittest.TestCase):
 
     def test_changing_primary_shadow_cannot_hide_an_arbitrary_effect(self):
         struct.pack_into('<I', self.data[self.feed.address['cars']], 0xbf8, 999)
+        with self.assertRaises(NotReady):
+            self.feed.read()
+
+    def test_mismatched_but_valid_shadow_is_rejected(self):
+        self.data[self.feed.address['cars'] + 0xbf0] = struct.pack('<I4xI', 1, 2)
         with self.assertRaises(NotReady):
             self.feed.read()
 

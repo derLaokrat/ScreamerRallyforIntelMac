@@ -2,10 +2,9 @@
 """Original per-view own-car hide, from 349b8 -> 20cfc.
 
 The game temporarily hides scene entries followed+BF0 (body) and +BF8
-(shadow) in camera modes2/5, then restores them before the frame wait.
-This guard validates the body. LiveMirror also checks the shadow and
-the rear camera's independent followed car. Scene IDs come from the
-original index, never proximity or image classification.
+(shadow) in camera modes 2/5, then restores them before the frame wait.
+LiveMirror cross-checks both indices against the car pool and handles
+the independent rear camera.
 """
 import struct
 
@@ -26,21 +25,27 @@ class VisibilitySceneChanged(NotReady):
 class ViewVisibility:
     def __init__(self, ram_size):
         self.ram_size = ram_size
-        self.followed = None
+        self.reset()
 
     def reset(self):
         self.followed = None
+        self.shadows = {}
 
     def _record(self, pointer):
         return pointer if 0 < pointer <= self.ram_size - CAR_RECORD_SIZE else None
 
-    def prime(self, memory, owner):
+    @property
+    def index_span(self):
+        return 12 if self.shadows else 4  # BF0 through BF8 in one read
+
+    def prime(self, memory, owner, shadows):
+        self.shadows = shadows
         self.followed = self._record(memory.rd32(owner + FOLLOWED_OFFSET))
 
     def ranges(self, owner):
         result = [(owner + FOLLOWED_OFFSET, 4)]
         if self.followed is not None:
-            result.append((self.followed + BODY_INDEX_OFFSET, 4))
+            result.append((self.followed + BODY_INDEX_OFFSET, self.index_span))
         return result
 
     def hidden(self, mode, owner, data, table, cars):
@@ -57,9 +62,9 @@ class ViewVisibility:
         if followed is None:
             raise NotReady('Bumper view has no valid followed car record')
         raw = data.get(followed + BODY_INDEX_OFFSET)
-        if raw is None or len(raw) != 4:
+        if raw is None or len(raw) != self.index_span:
             raise NotReady('Followed car scene index was not in this atomic frame')
-        index = struct.unpack('<I', raw)[0]
+        index = struct.unpack_from('<I', raw)[0]
         identifier = f'scene:{index}'
         original = next((car for car in cars if car['id'] == identifier), None)
         offset = index * SCENE_ENTRY_SIZE
@@ -72,4 +77,9 @@ class ViewVisibility:
         if (not name.startswith(b'auto') or name != expected
                 or pointer != original['guest_address'] or slot == 0xFFFFFFFF):
             raise VisibilitySceneChanged('Followed body name/instance does not match the captured car')
-        return [identifier]
+        if not self.shadows:
+            return [identifier]
+        shadow = struct.unpack_from('<I', raw, 8)[0]
+        if shadow not in self.shadows:
+            raise VisibilitySceneChanged('Followed shadow is outside the captured effect roster')
+        return [identifier, *self.shadows[shadow]]

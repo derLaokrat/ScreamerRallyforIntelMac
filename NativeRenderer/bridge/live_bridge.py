@@ -317,9 +317,9 @@ class PoseFeed:
         actual_key=tuple(memory.rd32(memory.link(LINK["track"]+offset,4)) for offset in (4,8,12,0))
         actual_key += (memory.rd32(memory.link(LINK["rows"],4)),memory.rd32(memory.link(LINK["models"],4)))
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
-        self.visibility.prime(memory,owner)
         self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
         self.effects = LiveEffects(memory, "rally")
+        self.visibility.prime(memory, owner, self.effects.shadows)
         self.mirror = LiveMirror(memory, "rally", owner, cars, self.effects)
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
