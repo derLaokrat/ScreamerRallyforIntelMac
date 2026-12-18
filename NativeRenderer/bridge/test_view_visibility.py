@@ -33,6 +33,23 @@ class ViewVisibilityTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(view.hidden(mode,owner,data,table,cars),[])
 
+    def test_shadow_slots_use_the_same_followed_record_as_the_body(self):
+        view, owner, followed, data, table, cars = self.fixture()
+        view.shadows = {154: ['fx:154:0','fx:154:1'], 155: ['fx:155:0']}
+        self.assertIn((followed+BODY_INDEX_OFFSET,12),view.ranges(owner))
+        with self.assertRaises(NotReady):
+            view.hidden(2,owner,data,table,cars)  # only the body was sampled
+        data[followed+BODY_INDEX_OFFSET] = struct.pack('<I4xI',157,154)
+        for mode in (2,5):
+            self.assertEqual(view.hidden(mode,owner,data,table,cars),
+                             ['scene:157','fx:154:0','fx:154:1'])
+        self.assertEqual(view.hidden(4,owner,data,table,cars),[])
+        data[followed+BODY_INDEX_OFFSET] = struct.pack('<I4xI',157,999)
+        with self.assertRaises(VisibilitySceneChanged):
+            view.hidden(5,owner,data,table,cars)
+        view.reset()
+        self.assertEqual(view.shadows,{})
+
     def test_changed_pointer_requires_new_atomic_dependent_index(self):
         view, owner, followed, data, table, cars = self.fixture()
         fresh = followed+0xCC8
@@ -98,11 +115,12 @@ class FeedVisibilityTests(unittest.TestCase):
         feed.owner=owner;feed.camera_address=owner+0xA64
         feed.cars=[{'id':'scene:157','name':'auto1','guest_address':instance,'model':1590}]
         feed.visibility.followed=followed
+        feed.visibility.shadows={154:['fx:154:0']}
         feed.epoch_key=(2,0,2,6,0,0)
         a=feed.address;values[a['view']]=struct.pack('<I',owner)
         values[owner+0xAE4]=struct.pack('<I',2)
         values[owner+FOLLOWED_OFFSET]=struct.pack('<I',followed)
-        values[followed+BODY_INDEX_OFFSET]=struct.pack('<I',index)
+        values[followed+BODY_INDEX_OFFSET]=struct.pack('<I4xI',index,154)
         values[feed.camera_address]=bytes(24)
         table=bytearray((index+1)*28);table[index*28:index*28+8]=b'auto1\0\0\0'
         struct.pack_into('<I',table,index*28+12,instance)
@@ -113,7 +131,7 @@ class FeedVisibilityTests(unittest.TestCase):
             native_batch=True
             def batch(self,*args,**kwargs):return values,info
         feed.api=API()
-        self.assertEqual(feed.read()['hidden_instance_ids'],['scene:157'])
+        self.assertEqual(feed.read()['hidden_instance_ids'],['scene:157','fx:154:0'])
         values[owner+0xAE4]=struct.pack('<I',4)
         self.assertEqual(feed.read()['hidden_instance_ids'],[])
 
