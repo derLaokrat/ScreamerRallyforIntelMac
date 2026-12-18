@@ -505,6 +505,24 @@ class Session:
             self.capture_pending=True
         return changed
 
+    def read_pose(self):
+        # A 10 ms polling interval can repeatedly miss a short wait in the
+        # original 20 ms loop. Offset one additional atomic read only when
+        # two ticks have passed without a fresh pose. Never reuse old data
+        # as a new sample or bypass the original wait and scene guards.
+        misses = self.feed.not_ready
+        try:
+            return self.feed.read()
+        except NotReady:
+            previous = self.last_pose or {}
+            age = now_ns() - previous.get("sample_monotonic_ns", 0)
+            if (self.feed.not_ready == misses or not self.feed.api.native_batch
+                    or previous.get("status") != "race" or not previous.get("camera")
+                    or not 40_000_000 <= age < 140_000_000):
+                raise
+        time.sleep(.0035)
+        return self.feed.read()
+
     def handle_pose(self,pose,now):
         """Keep a scene capture pending across throttle skips and wait misses."""
         attract=bool(pose.get("flags",0)&0x80)
@@ -539,7 +557,7 @@ class Session:
                 try:
                     self.load_layout(now)
                     if self.feed:
-                        pose=self.feed.read()
+                        pose=self.read_pose()
                         self.handle_pose(pose,now)
                 except NotReady:
                     if self.feed and self.feed.cache_generation!=self.scene_generation:

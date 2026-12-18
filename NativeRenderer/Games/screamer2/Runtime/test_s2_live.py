@@ -14,6 +14,39 @@ SHA='e6c24c84650938f2baee5f4b571baa45bb09a93ba12dd24e3e1d2cefd9b6f3ec'
 def metadata():return {'executable_sha256':SHA,'ram_size':16*1024*1024,'physical_ram_base':0,'pointer_bias':0,
  'objects':[{'index':2,'link_base':0x20000,'physical_base':0x1e1000,'virtual_size':0xd0ae0},
             {'index':6,'link_base':0x130000,'physical_base':0x2b2000,'virtual_size':0x74ee0}]}
+class WaitRetryTests(unittest.TestCase):
+ def fixture(self,age,*,atomic=True,wait_miss=True):
+  session=Session.__new__(Session)
+  session.last_pose=dict(status='race',camera={'id':1},sample_monotonic_ns=1_000_000_000-age)
+  session.feed=SimpleNamespace(not_ready=0,api=SimpleNamespace(native_batch=atomic))
+  def attempt():
+   if wait_miss:session.feed.not_ready+=1
+   raise NotReady("outside wait")
+  session.feed.read=Mock(side_effect=attempt)
+  return session
+ @patch('live_bridge.now_ns',return_value=1_000_000_000)
+ @patch('live_bridge.time.sleep')
+ def test_one_fresh_atomic_read_after_two_missed_ticks(self,sleep,clock):
+  session=self.fixture(41_000_000)
+  miss=session.feed.read.side_effect
+  fresh={'sample_monotonic_ns':1_003_500_000}
+  def read():
+   if not session.feed.not_ready:miss()
+   return fresh
+  session.feed.read.side_effect=read
+  self.assertIs(session.read_pose(),fresh)
+  sleep.assert_called_once_with(.0035)
+  self.assertEqual(session.last_pose['sample_monotonic_ns'],959_000_000)
+ @patch('live_bridge.now_ns',return_value=1_000_000_000)
+ @patch('live_bridge.time.sleep')
+ def test_bounded_retry_keeps_pause_and_legacy_guards(self,sleep,clock):
+  for session,attempts in [(self.fixture(80_000_000),2),(self.fixture(15_000_000),1),
+                           (self.fixture(160_000_000),1),(self.fixture(80_000_000,atomic=False),1),
+                           (self.fixture(80_000_000,wait_miss=False),1)]:
+   with self.assertRaises(NotReady):session.read_pose()
+   self.assertEqual(session.feed.read.call_count,attempts)
+  sleep.assert_called_once_with(.0035)
+
 class Guards(unittest.TestCase):
  def fixture(self,caller=0x50c6d):
   layout=Layout(metadata());feed=PoseFeed(None,layout);a=feed.address
