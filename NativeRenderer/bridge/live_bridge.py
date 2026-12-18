@@ -25,7 +25,7 @@ import uuid
 
 sys.dont_write_bytecode=True
 
-from asset_jobs import AssetJobs
+from asset_jobs import AssetJobs, live_parts
 import original_draw_distance
 import sky_state
 from hud_layers import HudPublisher
@@ -35,7 +35,7 @@ from clock_shared import now_ns
 from guest_memory import Snapshot, SnapshotError, SUPPORTED_EXECUTABLES
 from input_lease import InputLease, KeyboardOutput
 from live_api import LiveAPI, NotReady
-from replay import (SCENE, VIEW_CAMERAS, CAMERA_STRUCTURE_OFFSET, camera_from_pose,
+from replay import (ANIMATION_CLOCK, SCENE, VIEW_CAMERAS, CAMERA_STRUCTURE_OFFSET, camera_from_pose,
                     read_instances, rotation)
 
 
@@ -111,7 +111,7 @@ class PoseFeed:
         self.api,self.layout=api,layout
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
-        self.cars=[];self.camera_address=None;self.owner=None
+        self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
         self.visibility=ViewVisibility(RAM_SIZE)
         self.epoch_key=None
         self.cache_generation=0
@@ -123,7 +123,7 @@ class PoseFeed:
 
     def invalidate(self):
         """Drop resolved race pointers so the next read can acquire raw metadata."""
-        self.cars=[];self.camera_address=None;self.owner=None;self.epoch_key=None
+        self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None;self.epoch_key=None
         self.visibility.reset()
         self.cache_generation+=1
 
@@ -132,9 +132,10 @@ class PoseFeed:
         result=[(a["helper"],13),(a["pending"],4),(a["clocks"],8),(a["track"],16),
                 (a["flags"],4),(a["mirror_enabled"],4),(a["race_state"],4),(a["player_index"],4),(a["cars"],8*CAR_SIZE),(a["step"],4),(a["raw_step"],4),
                 (a["rows"],4),(a["models"],4),(a["view"],4)]
+        result.append((self.layout.link(ANIMATION_CLOCK, 4), 4))
         if self.camera_address is not None:
             result += [(self.owner+0xAE4,4),(self.camera_address,24),(a["scene"],(max(int(item["id"].split(":")[1]) for item in self.cars)+1)*28)]
-            result += [(item["guest_address"],36) for item in self.cars]
+            result.extend(live_parts.ranges(self.cars, self.car_layout))
             result += self.visibility.ranges(self.owner)
         result += sky_state.ranges(self.layout)
         result += original_draw_distance.ranges(self.layout,'screamerrally')
@@ -220,6 +221,7 @@ class PoseFeed:
                "consistency":"atomic-cpu-step-at-frame-wait" if self.api.native_batch else "before-after-wait-and-clock-guard",
                "camera":None,"instances":[],"hidden_instance_ids":[]}
         player=struct.unpack("<I",data[a["player_index"]])[0]
+        value["animation_clock"] = struct.unpack("<I", data[self.layout.link(ANIMATION_CLOCK, 4)])[0] & 0xffff
         value["sky"]=sky_state.state(self.layout,data)
         value["original_draw_distance"]=original_draw_distance.distance(self.layout,data,'screamerrally')
         value["player_telemetry"]=None
@@ -260,6 +262,11 @@ class PoseFeed:
                 raise NotReady("Car model is changing")
             item=dict(original);item["position"]=list(struct.unpack_from("<3i",raw,8));item["angles"]=[v%2048 for v in struct.unpack_from("<3i",raw,20)]
             item["rotation"]=rotation(item["angles"]);item["flags"]=flags
+            try:
+                live_parts.apply_live_fields(item, raw, table, self.car_layout)
+            except ValueError as error:
+                self.invalidate()
+                raise NotReady("Car part data changed; cached scene retired") from error
             value["instances"].append(item)
         try:
             value["hidden_instance_ids"]=self.visibility.hidden(value["camera_mode"],self.owner,data,table,self.cars)
@@ -295,6 +302,7 @@ class PoseFeed:
         actual_key += (memory.rd32(memory.link(LINK["rows"],4)),memory.rd32(memory.link(LINK["models"],4)))
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
         self.visibility.prime(memory,owner)
+        self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
 
@@ -384,6 +392,7 @@ class Session:
                "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"race_flags":pose.get("flags"),
                "diagnostic_native_attract":self.diagnostic_native_attract,
                "race_state":pose.get("race_state"),"player_telemetry":pose.get("player_telemetry"),
+               "animation_clock":pose.get("animation_clock", 0),
                "original_draw_distance":pose.get("original_draw_distance"),"camera":pose.get("camera"),"instances":pose.get("instances",[]),"hidden_instance_ids":pose.get("hidden_instance_ids",[]),
                "pose_sequence":self.pose_sequence,"assets_ready":ready,
                "assets":assets,"framebuffer":self.frame,"sky":pose.get("sky"),"cull_back_faces":True,

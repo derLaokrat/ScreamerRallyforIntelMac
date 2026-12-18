@@ -9,6 +9,12 @@ import subprocess
 import sys
 import uuid
 
+_conditions = Path(__file__).resolve().parents[1] / 'Conditions'
+if not (_conditions / 'live_parts.py').is_file():  # Source checkout
+    _conditions = Path(__file__).resolve().parents[4] / 'Conditions'
+sys.path.insert(0, str(_conditions))
+import live_parts
+
 
 def validate_scene(path, ram_hash):
     value = json.loads(path.read_text())
@@ -106,8 +112,7 @@ def validate_conditions(directory, value, ram_hash, base_cars):
                     raise ValueError("Original condition assets must stay inside this captured race cache")
             validate_scene(Path(entry["world_scene"]), ram_hash)
             cars = validate_scene(Path(entry["cars_scene"]), ram_hash)
-            identity = lambda scene: [(item["id"], item["model"]) for item in scene.get("dynamic_instances", [])]
-            if identity(cars) != identity(base_cars):
+            if live_parts.identity(cars) != live_parts.identity(base_cars):
                 raise ValueError("Original condition car identities differ from the captured race")
             if condition == "fog":
                 fog = entry["glide_fog"]
@@ -175,6 +180,11 @@ def run_job(directory, extractor, game_root=None):
                     "--output",str(directory/"world")],check=True)
     subprocess.run([sys.executable,str(extractor/"extract_cars.py"),*common,
                     "--output",str(directory/"cars")],check=True)
+    if game_root:
+        from guest_memory import Snapshot
+        from rally import prepare_live_cars
+        capture = Snapshot.load(directory / "ram.bin", directory / "metadata.json")
+        prepare_live_cars(directory, game_root, capture, game="screamer2")
     export_conditions(directory, game_root)
 
 

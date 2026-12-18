@@ -23,11 +23,28 @@ using simd::float2; using simd::float3; using simd::float4; using simd::float4x4
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
-struct Pose { uint32_t model; float3 position; simd::quatf rotation;float2 reflectionScroll={0,0};uint32_t reflectionPhase=0; };
+struct LocalPart {
+    float3 position;
+    simd::quatf rotation;
+    bool wheel=false;
+    float spinRate=0; // signed radians per unit of forward travel
+};
+struct Pose {
+    uint32_t model;
+    float3 position;
+    simd::quatf rotation;
+    float2 reflectionScroll={0,0};
+    uint32_t reflectionPhase=0;
+    int32_t animation=-1;
+    std::map<int,LocalPart> parts={};
+};
 struct CarInstance { std::string id; Pose captured; };
 enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multiply };
-struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque; };
-struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; };
+struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque;
+    int partSlot=-1;
+    std::vector<NSInteger> animationTextures={};
+};
+struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; uint32_t animationClock=0; };
 struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312,nearZ=128; };
 struct HudRect {float x,y,width,height;std::string anchor;};
 struct HudLayer { HudRect rect;NSString *path=nil,*format=nil;NSUInteger stride=0; };
@@ -98,10 +115,13 @@ static float3 vector3(NSArray *a) {
     if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) throw std::runtime_error("Non-finite coordinate");
     return v;
 }
-static Pose poseFromJSON(NSDictionary *j) {
-    if(![j isKindOfClass:NSDictionary.class] || ![j[@"model"] isKindOfClass:NSNumber.class])throw std::runtime_error("Invalid car pose/model");
-    double model=[j[@"model"] doubleValue];
-    if(!std::isfinite(model)||model<0||model>4095||floor(model)!=model)throw std::runtime_error("Invalid car model index");
+static int32_t integerField(id value,int32_t minimum=INT32_MIN,int32_t maximum=INT32_MAX) {
+    if(![value isKindOfClass:NSNumber.class])throw std::runtime_error("Missing animation value");
+    double v=[value doubleValue];
+    if(!std::isfinite(v)||floor(v)!=v||v<minimum||v>maximum)throw std::runtime_error("Invalid animation value");
+    return (int32_t)v;
+}
+static simd::quatf objectOrientation(NSDictionary *j) {
     NSArray *values=j[@"rotation"];
     if(![values isKindOfClass:NSArray.class]||values.count!=9)throw std::runtime_error("Car rotation requires nine numbers");
     simd::float3x3 rotation;
@@ -112,6 +132,12 @@ static Pose poseFromJSON(NSDictionary *j) {
     auto identity=simd_transpose(rotation)*rotation;float error=0;
     for(int col=0;col<3;col++)for(int row=0;row<3;row++)error=std::max(error,fabsf(identity.columns[col][row]-(row==col?1.f:0.f)));
     if(error>.01f||fabsf(simd_determinant(rotation)-1)>.01f)throw std::runtime_error("Car rotation must be proper and orthogonal");
+    return simd_normalize(simd_quaternion(rotation));
+}
+static Pose poseFromJSON(NSDictionary *j) {
+    if(![j isKindOfClass:NSDictionary.class] || ![j[@"model"] isKindOfClass:NSNumber.class])throw std::runtime_error("Invalid car pose/model");
+    double model=[j[@"model"] doubleValue];
+    if(!std::isfinite(model)||model<0||model>4095||floor(model)!=model)throw std::runtime_error("Invalid car model index");
     float2 scroll={0,0};id scrollValues=j[@"reflection_scroll"];
     if(scrollValues){
         if(![scrollValues isKindOfClass:NSArray.class]||[scrollValues count]!=2)throw std::runtime_error("Invalid reflection scroll");
@@ -120,13 +146,24 @@ static Pose poseFromJSON(NSDictionary *j) {
     uint32_t phase=0;id phaseValue=j[@"reflection_phase"];
     if(phaseValue){double value=[phaseValue isKindOfClass:NSNumber.class]?[phaseValue doubleValue]:-1;
         if(!std::isfinite(value)||value<0||value>65535||floor(value)!=value)throw std::runtime_error("Invalid original reflection phase");phase=(uint32_t)value;}
-    return {(uint32_t)model,vector3(j[@"position"]),simd_normalize(simd_quaternion(rotation)),scroll,phase};
+    Pose pose{(uint32_t)model,vector3(j[@"position"]),objectOrientation(j),scroll,phase};
+    if(j[@"animation"])pose.animation=integerField(j[@"animation"]);
+    NSArray *parts=j[@"parts"]?:@[];
+    if(![parts isKindOfClass:NSArray.class]||parts.count>65)throw std::runtime_error("Invalid car part table");
+    for(NSDictionary *p in parts){
+        if(![p isKindOfClass:NSDictionary.class])throw std::runtime_error("Invalid car part");
+        int slot=integerField(p[@"slot"],0,64);
+        LocalPart part{vector3(p[@"position"]),objectOrientation(p),[p[@"wheel"] boolValue]};
+        if(!pose.parts.emplace(slot,part).second)throw std::runtime_error("Duplicate part slot");
+    }
+    return pose;
 }
 static float4x4 poseMatrix(const Pose &a,const Pose &b,float alpha) {
     auto rotation=simd_slerp(a.rotation,b.rotation,std::clamp(alpha,0.f,1.f));
     float4x4 matrix=simd_matrix4x4(rotation);float3 p=simd_mix(a.position,b.position,alpha);
     matrix.columns[3]=(float4){p.x,p.y,p.z,1};return matrix;
 }
+#include "Motion.inc"
 static NSDictionary *jsonFile(NSString *path) {
     NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if(!attributes||[attributes fileSize]>64*1024*1024)throw std::runtime_error("Missing or oversized JSON input");
@@ -390,6 +427,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         for(int col=0;col<3;col++)for(int row=0;row<3;row++)error=std::max(error,fabsf(identity.columns[col][row]-(row==col?1.f:0.f)));
         if(error>.01f||fabsf(simd_determinant(proper)-1)>.01f)throw std::runtime_error("Invalid live camera handedness");
         frame.pose={frame.sampleAt,vector3(camera[@"position"]),proper,{}};
+        if(j[@"animation_clock"])frame.pose.animationClock=integerField(j[@"animation_clock"],0,65535);
         NSDictionary *projection=camera[@"projection"];
         if(![projection isKindOfClass:NSDictionary.class])throw std::runtime_error("Missing live projection");
         NSArray *keys=@[@"width",@"height",@"fx",@"fy",@"cx",@"cy",@"near"];float p[7];
@@ -456,7 +494,7 @@ struct State {
     std::vector<Batch> batches;
     std::vector<CameraSample> replay;
     std::vector<CarInstance> cars;
-    uint64_t carTriangles=0,carPoseSamples=0,visibleCars=0,reflectionTriangles=0,reflectionDraws=0;bool independentParts=false;
+    uint64_t carTriangles=0,carPoseSamples=0,visibleCars=0,reflectionTriangles=0,reflectionDraws=0;bool independentParts=false,articulatedCars=false;
     NSString *carsPath;
     Projection projection;
     NSString *shaderPath,*livePath,*inputPath,*liveEpoch;
@@ -575,6 +613,7 @@ struct State {
         if(!cv.length||cv.length%sizeof(Vertex)||!ci.length||ci.length%4||ci.length/4%3)throw std::runtime_error("Invalid car mesh buffer lengths");
         uint64_t vertexBase=s.vertices,indexBase=i.length/4;
         if(vertexBase+cv.length/sizeof(Vertex)>UINT32_MAX)throw std::runtime_error("Combined mesh too large");
+        s.articulatedCars=std::any_of(s.cars.begin(),s.cars.end(),[](const auto &car){return !car.captured.parts.empty();});
         const Vertex *carVertices=(const Vertex *)cv.bytes;
         for(NSUInteger n=0;n<cv.length/sizeof(Vertex);n++)if(!std::isfinite(carVertices[n].x)||!std::isfinite(carVertices[n].y)||!std::isfinite(carVertices[n].z))throw std::runtime_error("Nonfinite car vertex");
         const uint32_t *carIndices=(const uint32_t *)ci.bytes;std::vector<uint32_t> adjusted;
@@ -604,6 +643,12 @@ struct State {
                 [batch[@"alpha_test"] boolValue]?.5f:0.f,blend,instanceIndices[name.UTF8String],(low+high)*.5f});
             s.batches.back().s1Reflection=s1ReflectionBatch(batch,cj);s.batches.back().doubleSided=[batch[@"double_sided"] boolValue];
             s.batches.back().blendMode=blendMode;
+            auto &b=s.batches.back();
+            if(batch[@"part_slot"]){
+                b.partSlot=integerField(batch[@"part_slot"],0,64);
+                if(!s.cars.at(b.instance).captured.parts.count(b.partSlot))throw std::runtime_error("Missing original car part");
+            }
+            b.animationTextures=textureFrames(batch[@"animation_textures"],[cj[@"textures"] count],textureBase);
             if(s.batches.back().s1Reflection)s.batches.back().reflectionTextures=reflectionTextures(batch,[cj[@"textures"] count],textureBase);
         }
     }
@@ -719,6 +764,7 @@ struct State {
         if(!s.liveFrames.empty()&&(frame.hiddenInstanceIds!=s.liveFrames.back().hiddenInstanceIds||
                 frame.assetsEpoch!=s.liveFrames.back().assetsEpoch||frame.mode!=s.liveFrames.back().mode))
             s.liveFrames.clear();
+        if(!s.liveFrames.empty())learnWheelRates(s.liveFrames.back().pose,frame.pose);
         if(!s.liveFrames.empty()&&frame.sampleAt==s.liveFrames.back().sampleAt)s.liveFrames.back()=std::move(frame);
         else s.liveFrames.push_back(std::move(frame));
         while(s.liveFrames.size()>8)s.liveFrames.pop_front();s.liveStates++;
@@ -795,7 +841,7 @@ struct State {
             PreviewRenderer *replacement=[[PreviewRenderer alloc] initWithScene:world shader:shader replay:nil cars:cars report:nil];
             dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(!r)return;State &target=*r->state;State &source=*replacement->state;
                 target.vertexBuffer=source.vertexBuffer;target.indexBuffer=source.indexBuffer;target.normalBuffer=source.normalBuffer;target.reflectionTriangles=source.reflectionTriangles;target.textures=source.textures;target.batches=source.batches;target.cars=source.cars;
-                target.independentParts=source.independentParts;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
+                target.independentParts=source.independentParts;target.articulatedCars=source.articulatedCars;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
                 target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;target.liveAssetLoading=false;});
         }catch(const std::exception &){dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakSelf;if(r)r->state->liveAssetLoading=false;});}
     }});
@@ -912,6 +958,9 @@ struct State {
     Uniforms uniforms={projection*rotation,(float4){eye.x,eye.y,eye.z,0},(float4){0,0,0,0},matrix_identity_float4x4,reflectionView,(float4){0,0,0,0},conditions};
     std::vector<float2> carScrolls(s.cars.size(),(float2){0,0});std::vector<uint32_t> carPhases(s.cars.size(),0);
     std::vector<float4x4> carMatrices(s.cars.size(),matrix_identity_float4x4);std::vector<bool> carVisible(s.cars.size(),true);
+    std::vector<int32_t> animations(s.cars.size(),-1);
+    std::vector<std::map<int,float4x4>> partTransforms(s.cars.size());
+    uint32_t clock=samples.empty()?0:samples[replayAlpha<1?sampleA:sampleB].animationClock;
     s.visibleCars=0;
     for(size_t index=0;index<s.cars.size();index++){
         const auto &car=s.cars[index];
@@ -923,7 +972,19 @@ struct State {
             float alpha=simd_distance(a->second.position,b->second.position)>4000.f?1.f:replayAlpha;
             carMatrices[index]=poseMatrix(a->second,b->second,alpha);carScrolls[index]=interpolatedReflectionScroll(a->second,b->second,alpha);carPhases[index]=alpha<1?a->second.reflectionPhase:b->second.reflectionPhase;
         }
-        s.visibleCars++;
+        const Pose &a=samples.empty()?car.captured:samples[sampleA].cars.at(car.id);
+        const Pose &b=samples.empty()?car.captured:samples[sampleB].cars.at(car.id);
+        float t=simd_distance(a.position,b.position)>4000.f?1.f:replayAlpha;
+        animations[index]=(t<1?a:b).animation;
+        for(const auto &[slot,bind]:car.captured.parts){
+            const auto pa=a.parts.find(slot),pb=b.parts.find(slot);
+            if(pa==a.parts.end()||pb==b.parts.end()){
+                // Older root-only recordings still have a valid captured placement.
+                if(!a.parts.empty()||!b.parts.empty()){carVisible[index]=false;break;}
+                partTransforms[index][slot]=carMatrices[index]*partMatrix(bind,bind,0,0);
+            }else partTransforms[index][slot]=carMatrices[index]*partMatrix(pa->second,pb->second,t,forwardTravel(a,b));
+        }
+        if(carVisible[index])s.visibleCars++;
     }
     MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
@@ -966,14 +1027,19 @@ struct State {
     [e setRenderPipelineState:s.pipeline];[e setDepthStencilState:s.depthState];[e setFrontFacingWinding:MTLWindingClockwise];[e setCullMode:s.cullBackFaces?MTLCullModeBack:MTLCullModeNone];
     s.reflectionDraws=0;
     [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
+    auto batchModel=[&](const Batch &b)->float4x4{
+        if(b.instance<0)return matrix_identity_float4x4;
+        return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
+    };
     auto drawBatch=[&](const Batch &b){
         if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
         NSInteger texture=reflectionTexture(b,b.instance>=0?carPhases[(size_t)b.instance]:0);
+        if(!b.animationTextures.empty())texture=animationTexture(b.animationTextures,animations.at(b.instance),clock);
         BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
         uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
         float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,0,0};
         if(b.s1Reflection)s.reflectionDraws++;
-        uniforms.model=b.instance>=0?carMatrices[(size_t)b.instance]:matrix_identity_float4x4;
+        uniforms.model=batchModel(b);
         // Source-authored zero/folded-normal exceptions retain their previous
         // two-sided rendering without disabling culling for the rest of a material.
         [e setCullMode:s.cullBackFaces&&!b.doubleSided?MTLCullModeBack:MTLCullModeNone];
@@ -987,7 +1053,7 @@ struct State {
     if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend)drawBatch(b);
     std::vector<const Batch *> transparent;
     if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.blend&&(b.instance<0||carVisible[(size_t)b.instance]))transparent.push_back(&b);
-    auto depth=[&](const Batch *b){float4 local={b->center.x,b->center.y,b->center.z,1};float3 world=b->instance>=0?(carMatrices[(size_t)b->instance]*local).xyz:b->center;float3 delta=world-eye;return simd_length_squared(delta);};
+    auto depth=[&](const Batch *b){float4 local={b->center.x,b->center.y,b->center.z,1};float3 world=(batchModel(*b)*local).xyz;float3 delta=world-eye;return simd_length_squared(delta);};
     std::sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
     for(const Batch *b:transparent)drawBatch(*b);
     if(s.livePath&&s.framebufferTexture){
@@ -1135,6 +1201,7 @@ struct State {
     result[@"original_fog_available"]=@(s.fogAvailable);result[@"original_fog_active"]=@(s.fogActive);result[@"original_track_is_fog"]=@(s.originalFog);
     result[@"fog_lookup"]=@"original 64-entry Glide table indexed by camera W depth";
     if(!s.fogReason.empty())result[@"original_fog_notice"]=[NSString stringWithUTF8String:s.fogReason.c_str()];
+    if(s.articulatedCars)result[@"car_limitations"]=@"Original car part poses and reflection state. Transparency sorted per batch.";
     if(s.independentParts){result[@"dynamic_part_instances"]=@(s.cars.size());result[@"cars"]=NSNull.null;result[@"car_limitations"]=@"live independent actor-part transforms; authored A0 reflections and E0 glow/shadow masks; original palette effects use true-color alpha; texture damage/animation frames frozen";}
     result[@"window_content_width"]=@(s.windowContentWidth);result[@"window_content_height"]=@(s.windowContentHeight);
     result[@"view_frame_width"]=@(s.viewFrameSize.width);result[@"view_frame_height"]=@(s.viewFrameSize.height);

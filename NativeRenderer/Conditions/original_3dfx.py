@@ -233,6 +233,19 @@ class RawAssets:
                                     'palette_offset':palette,'mode':mode,'blend_mode':'source_color' if mode==3 else 'alpha' if mode in (6,7) else 'opaque'}
         return self.materials[offset]
 
+    def animation_textures(self, material):
+        """Preserve repeated slots in original state tables, sharing decoded texels."""
+        env = material['mode'] == 5
+        source = self.environment.material(0) if env and self.environment else material
+        count = len(source['frames'])
+        if not count:
+            return []
+        require(count <= 256, 'Original car frame directory exceeds renderer bounds')
+        # The first 14-bit phase selecting this frame. Convert back to a
+        # 16-bit animation value before letting texture() resolve the offset.
+        phases = (((i * 16384 + count - 1) // count) << 2 for i in range(count))
+        return [self.texture(material, 0, p) if env else self.texture(material, p) for p in phases]
+
     def texture(self,material,animation=0,reflection_phase=0):
         if material['mode']==5 and self.environment is not None:
             texture=self.environment.texture(self.environment.material(0),animation,reflection_phase)

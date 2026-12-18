@@ -22,7 +22,7 @@ def main():
     app=a.output/'Screamer Rally.app';resources=app/'Contents/Resources'
     live=resources/'Live';live.mkdir()
     shutil.copy2(root/'Session.py',live/'Session.py')
-    for folder,source_folder in [('Execution','Tools/Execution'),('bridge','bridge'),('extractor','extractor')]:
+    for folder,source_folder in [('Execution','Tools/Execution'),('bridge','bridge'),('extractor','extractor'),('Conditions','Conditions')]:
         target=live/folder;target.mkdir()
         for source in (root/source_folder).iterdir():
             if source.is_file() and source.suffix in ('.py','.md'):

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The engine supplies absolute poses. Only the presentation between ticks is
+// reconstructed here. See Rick Barber's docs/re/native/dynamics.md for the
+// wheel-axis convention and the ambiguity above half a turn per sample.
+static float forwardTravel(const Pose &a,const Pose &b) {
+    return -simd_dot(b.position-a.position,simd_matrix3x3(b.rotation).columns[2]);
+}
+
+static float wrapAngle(float v) { return remainderf(v,2.f*(float)M_PI); }
+
+// Split the local X axle from rotation about it. Euler pitch in the original
+// representation can fold through 90 degrees even with fixed steering.
+static float3 wheelAngles(simd::quatf q) {
+    auto r=simd_matrix3x3(q);
+    float3 axle=r.columns[0],up=r.columns[1];
+    float steer=atan2f(axle.z,axle.x);
+    float3 tangent={-sinf(steer),0,cosf(steer)};
+    return {steer,atan2f(axle.y,hypotf(axle.x,axle.z)),
+            atan2f(simd_dot(up,tangent),simd_dot(up,simd_cross(tangent,axle)))};
+}
+static simd::quatf wheelOrientation(float3 v) {
+    return simd_mul(simd_mul(simd_quaternion(-v.x,(float3){0,1,0}),
+                             simd_quaternion(v.y,(float3){0,0,1})),
+                    simd_quaternion(v.z,(float3){1,0,0}));
+}
+
+static void learnWheelRates(const CameraSample &prev,CameraSample &next) {
+    if(next.t-prev.t>.1||next.t<prev.t)return;
+    for(auto &[id,b]:next.cars){
+        if(b.parts.empty())continue;
+        auto it=prev.cars.find(id);
+        if(it==prev.cars.end()||it->second.model!=b.model)continue;
+        const Pose &a=it->second;
+        float travel=forwardTravel(a,b);
+        if(simd_distance(a.position,b.position)>4000.f)continue;
+        for(auto &[slot,part]:b.parts){
+            auto old=a.parts.find(slot);
+            if(!part.wheel||old==a.parts.end()||!old->second.wheel)continue;
+            part.spinRate=old->second.spinRate;
+            float angle=wrapAngle(wheelAngles(part.rotation).z-wheelAngles(old->second.rotation).z);
+            if(fabsf(travel)<20||fabsf(angle)<M_PI/12||fabsf(angle)>2*M_PI/3)continue;
+            float measured=angle/travel;
+            part.spinRate=part.spinRate==0?measured:.8f*part.spinRate+.2f*measured;
+        }
+    }
+}
+
+static float4x4 partMatrix(const LocalPart &a,const LocalPart &b,float t,float travel) {
+    auto q=simd_slerp(a.rotation,b.rotation,t);
+    if(a.wheel&&b.wheel&&t>0&&t<1){
+        float3 from=wheelAngles(a.rotation),to=wheelAngles(b.rotation);
+        if(std::max(fabsf(from.y),fabsf(to.y))<M_PI/3){
+            float3 delta=to-from;
+            for(int i=0;i<3;i++)delta[i]=wrapAngle(delta[i]);
+            // Resolve fast spins with previous observed motion only. Locked
+            // wheels and very small deltas never get a synthetic extra turn.
+            if(a.spinRate!=0&&fabsf(delta.z)>M_PI_2){
+                float expected=travel*a.spinRate;
+                float other=delta.z-copysignf(2.f*(float)M_PI,delta.z);
+                if(fabsf(other-expected)<fabsf(delta.z-expected))delta.z=other;
+            }
+            q=wheelOrientation(from+t*delta);
+        }
+    }
+    float4x4 model=simd_matrix4x4(q);
+    float3 p=simd_mix(a.position,b.position,t);
+    model.columns[3]={p.x,p.y,p.z,1};
+    return model;
+}
+
+static std::vector<NSInteger> textureFrames(NSArray *values,NSUInteger count,NSInteger base) {
+    if(!values)return {};
+    if(![values isKindOfClass:NSArray.class]||!values.count||values.count>1024||!count)
+        throw std::runtime_error("Invalid animation texture list");
+    std::vector<NSInteger> frames;
+    for(id value in values)frames.push_back(base+integerField(value,0,(int32_t)count-1));
+    return frames;
+}
+
+static NSInteger animationTexture(const std::vector<NSInteger> &frames,int32_t animation,uint32_t clock) {
+    uint32_t phase=animation<0?(clock&0x3fff):((animation&0x60000)?(animation&0xffff):animation)>>2;
+    return frames.at((frames.size()*std::min(phase,0x3fffu))>>14);
+}

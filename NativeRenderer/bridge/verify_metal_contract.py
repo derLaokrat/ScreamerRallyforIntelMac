@@ -46,7 +46,7 @@ def main():
     if model_shader not in shader or "u.relativeWorldToClip * float4(o.relativeWorld, 1.0)" not in shader:
         raise ValueError("Viewer shader camera-relative contract changed")
     declaration = re.search(r"struct Projection\s*\{[^}]+\};", source).group(0)
-    pose_declaration = re.search(r"struct Pose\s*\{[^}]+\};", source).group(0)
+    pose_declaration = source[source.index("struct LocalPart {"):source.index("struct CarInstance {")]
     projection = function(source, "static float4x4 replayProjection(")
     pose_matrix = function(source, "static float4x4 poseMatrix(")
     harness = r'''
@@ -55,6 +55,8 @@ def main():
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <map>
+using simd::float2;
 using simd::float3; using simd::float4; using simd::float4x4;
 DECLARATION
 PROJECTION

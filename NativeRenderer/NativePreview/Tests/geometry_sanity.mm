@@ -31,6 +31,31 @@ int main() {
     assert(!sameHudLayout(previous,current));
     current={hud,hud,hud,hud};
     assert(!sameHudLayout(previous,current)&&!sameHudLayout(current,previous));
+    // Exercise a steering axle across the pitch singularity and a fast
+    // forward spin, then brake to a stop without inventing another turn.
+    auto wheel=[](float spin){return wheelOrientation((float3){.15f,.07f,spin});};
+    auto a=LocalPart{{1,2,3},wheel(1.4f),true};
+    auto b=LocalPart{{1,4,3},wheel(1.8f),true};
+    auto axle=simd_matrix3x3(a.rotation).columns[0];
+    auto m=partMatrix(a,b,.5f,0);
+    near(simd_distance(m.columns[0].xyz,axle),0);
+    near(m.columns[3].y,3);
+    CameraSample first{},next{};
+    first.cars["scene:1"]=Pose{4,{0,0,0},wheelOrientation((float3){0,0,0})};
+    first.cars["scene:1"].parts[4]=a;
+    next=first;next.t=.03;next.cars["scene:1"].position.z=-40;
+    next.cars["scene:1"].parts[4]=b;
+    learnWheelRates(first,next);
+    b=next.cars.at("scene:1").parts.at(4);
+    near(b.spinRate,.01,.0001);
+    LocalPart fast=b;fast.rotation=wheel(5.2f);
+    near(simd_distance(partMatrix(b,fast,.5f,340).columns[1].xyz,simd_matrix3x3(wheel(3.5f)).columns[1]),0);
+    near(simd_distance(partMatrix(b,b,.5f,340).columns[1].xyz,simd_matrix3x3(b.rotation).columns[1]),0);
+    near(simd_distance(partMatrix(fast,b,.5f,-340).columns[1].xyz,simd_matrix3x3(wheel(3.5f)).columns[1]),0);
+    auto frames=textureFrames(@[@0,@3,@2,@1],4,7);
+    assert(animationTexture(frames,-1,0x5000)==10);
+    assert(animationTexture(frames,0x28000,0)==9);
+    assert(animationTexture(frames,0,0)==7);
     Projection original;
     auto narrow=replayProjection(original,4.f/3.f,100000);
     auto wide=replayProjection(original,16.f/9.f,100000);

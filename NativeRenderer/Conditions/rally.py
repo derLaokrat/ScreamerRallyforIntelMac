@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Original Rally Night sky, cars, glass and authored light geometry.
+"""Original Rally sky and the shared S2/Rally car, glass and lighting exporter.
 
 Assets are decoded from an owned installation into the disposable race cache.
 The immutable capture supplies existing identities and captured part poses;
@@ -9,9 +9,11 @@ from array import array
 from collections import Counter
 import json
 import math
+import tempfile
 from pathlib import Path
 
-from original_3dfx import RawAssets, archive_entry, png, require, rgb565, rotation, sha, transform, unpack, write_array
+from live_parts import ROOT_SIZE, PART_SIZE, pose_fields
+from original_3dfx import RawAssets, archive_entry, png, require, rgb565, sha, unpack, write_array
 
 EXE_SHA256 = '9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'
 SCHEMA = 'screamer-original-conditions/v1'
@@ -46,6 +48,35 @@ def car_choices(capture, instances, game):
     return result
 
 
+def prepare_live_cars(directory, game_root, capture, *, game):
+    """Publish part-local meshes only after validating the full owned car bank.
+
+    The baseline extractor supplies the guest model/scene identities. Its
+    original capture remains playable if an optional archive cannot be read.
+    """
+    base = directory / 'cars'
+    track_link = 0x1435c0 if game == 'rally' else 0x151684
+    track = capture.rd32(capture.link(track_link, 4))
+    condition = capture.rd32(capture.link(track_link + 4, 4))
+    require(track <= 6, 'Unknown car environment track')
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        candidate = Path(staging) / 'live'
+        try:
+            export_night_cars(game_root, base / 'scene.json', candidate, game=game,
+                              track_id=track, capture=capture, condition=condition)
+        except (ValueError, OSError, KeyError, IndexError) as error:
+            print('Original articulated car bank unavailable:', error, flush=True)
+            return False
+        saved = Path(staging) / 'captured'
+        base.rename(saved)
+        try:
+            candidate.rename(base)
+        except OSError:
+            saved.rename(base)
+            raise
+    return True
+
+
 def export_night_cars(game_root, base_cars_path, output, *, game='rally', track_id, capture=None, car_records=None, condition=1):
     """Return an absolute scene.json path, preserving every live pose identity.
 
@@ -78,6 +109,7 @@ def export_night_cars(game_root, base_cars_path, output, *, game='rally', track_
     vertices, normals, indices = array('f'), array('f'), array('I')
     textures, batches, instances, counts = [], [], [], Counter()
     low, high = [math.inf] * 3, [-math.inf] * 3
+    clock = capture.rd32(capture.link(0x1473a0 if game == 'rally' else 0x154770, 4)) & 0xffff
     for car_index, root in enumerate(dynamic):
         original = originals[root['id']]
         model_choice, number = choices[root['id']]
@@ -91,47 +123,48 @@ def export_night_cars(game_root, base_cars_path, output, *, game='rally', track_
         assets = RawAssets(entries['3DX'], entries['MLB'], entries['HIC'], output / prefix,
                            single_model=True, env_mlb=env_mlb, env_hic=env_hic, special_colors=special_colors)
         model = assets.model()
-        animation = original.get('animation', 0)
-        if animation < 0:
-            clock = 0x1473a0 if game == 'rally' else 0x154770
-            animation = (capture.rd32(capture.link(clock, 4)) & 0x3fff) << 2
-        part_names, groups, material_values = [], {}, {}
+        address = original['parts_b'] - ROOT_SIZE
+        require(address == original['address'] and capture.rd32(address) == root['model'],
+                'Original car placement does not match captured model')
+        names = [None] * model['parts']
+        slot_parts = {}
+        groups, material_values = {}, {}
         for slot in range(model['parts']):
-            available = [(level, model['levels'][level][slot]) for level in range(3) if model['levels'][level][slot]]
-            if not available:
-                continue
-            _, offset = available[0]
-            part = assets.part(model, offset)
-            part_names.append(part['name'])
-            # The original hierarchy is retained; the pose is read from this
-            # immutable capture, never from a running guest or raw host pointer.
-            at = original['parts_b'] + slot * 0x20
-            matrix = rotation([capture.i32(at + 8 + axis * 4) for axis in range(3)])
-            position = [capture.i32(at + 0x14 + axis * 4) for axis in range(3)]
-            transformed = [transform(matrix, position, vertex) for vertex in part['vertices']]
+            offset = next((level[slot] for level in model['levels'] if level[slot]), None)
+            if offset:
+                slot_parts[slot] = assets.part(model, offset)
+                names[slot] = slot_parts[slot]['name']
+        require([name for name in names if name is not None] == original.get('part_names'),
+                'Original car part hierarchy differs from captured part poses')
+        if 'parts' in original:
+            require(list(slot_parts) == [part['slot'] for part in original['parts']],
+                    'Original car condition bank changes part slot numbers')
+        fields = pose_fields(capture.bytes(address, ROOT_SIZE + PART_SIZE * model['parts']), names)
+        animation = fields['animation']
+        if animation < 0:
+            animation = (clock & 0x3fff) << 2
+        for slot, part in slot_parts.items():
             for polygon in part['polygons']:
-                material = assets.material(polygon['material'])
+                source = polygon['material']
+                material = assets.material(source)
                 mode = material['mode']
-                texture = None if mode == 2 else assets.texture(material, animation, root.get('reflection_phase', 0))
-                require(mode == 2 or texture is not None, 'Original Night car material has no texture')
-                reflection_frames = []
                 if mode == 5:
-                    require(len(part['normals']) == len(part['vertices']), 'Original Night reflective car lacks authored normals')
-                    environment = assets.environment.material(0)
-                    require(environment['frames'], 'Original Night reflection texture is absent')
-                    for phase in range(len(environment['frames'])):
-                        reflection_frames.append(assets.texture(material, 0, (phase * 65536 + len(environment['frames']) - 1) // len(environment['frames'])))
-                key = (polygon['material'], texture, material['blend_mode'])
+                    require(len(part['normals']) == len(part['vertices']), 'Original reflective car lacks authored normals')
+                if source not in material_values:
+                    texture = None if mode == 2 else assets.texture(material, animation, fields['reflection_phase'])
+                    require(mode == 2 or texture is not None, 'Original car material has no texture')
+                    frames = assets.animation_textures(material) if mode != 2 else []
+                    material_values[source] = (material, texture, frames)
+                key = (slot, source)
                 groups.setdefault(key, array('I'))
-                material_values[key] = (material, reflection_frames)
                 first = len(vertices) // 9
                 require(first + len(polygon['indices']) <= MAX_VERTICES, 'Original Night car vertex budget exceeded')
                 color = [value / 255 for value in rgb565(polygon['color'])] + [1.] if mode == 2 else [1.] * 4
                 for index in polygon['indices']:
-                    point = transformed[index]
+                    point = list(part['vertices'][index])
                     require(all(math.isfinite(value) and abs(value) < 10000000 for value in point), 'Invalid original Night car vertex')
                     vertices.extend(point + [value / 256 for value in part['uv'][index]] + color)
-                    normal = transform(matrix, (0, 0, 0), part['normals'][index]) if mode == 5 else [0., 0., 0.]
+                    normal = part['normals'][index] if mode == 5 else [0., 0., 0.]
                     require(all(math.isfinite(value) and abs(value) <= 8 for value in normal), 'Invalid original Night car normal')
                     normals.extend(normal)
                     for axis in range(3):
@@ -139,28 +172,28 @@ def export_night_cars(game_root, base_cars_path, output, *, game='rally', track_
                 for corner in range(1, len(polygon['indices']) - 1):
                     groups[key].extend((first, first + corner, first + corner + 1))
                 counts[f'material_{material["type"]:#x}_polygons'] += 1
-        require(part_names == original.get('part_names'),
-                'Original Night car part hierarchy differs from captured part poses')
         texture_offset = len(textures)
         textures.extend({**texture, 'path': prefix + '/' + texture['path'],
                          **({'rgba_file': prefix + '/' + texture['rgba_file']} if texture.get('rgba_file') else {})}
                         for texture in assets.textures)
         batch_indices = []
-        for key, values in groups.items():
-            material, reflection_frames = material_values[key]
+        for (slot, source), values in groups.items():
+            material, texture, frames = material_values[source]
             mode = material['mode']
             batch = {'first_index': len(indices), 'index_count': len(values),
-                     'texture': texture_offset + key[1] if key[1] is not None else None,
+                     'texture': texture_offset + texture if texture is not None else None, 'part_slot': slot,
                      'instance_id': root['id'], 'mode': mode, 'alpha_test': mode in (1, 3),
-                     'blend': mode in (3, 6, 7), 'blend_mode': key[2],
+                     'blend': mode in (3, 6, 7), 'blend_mode': material['blend_mode'],
                      'source_material_type': material['type'], 'source_material_offset': material['offset']}
             if mode == 5:
-                batch.update(texgen='original-reflection', reflection_textures=[texture_offset + frame for frame in reflection_frames])
+                batch.update(texgen='original-reflection', reflection_textures=[texture_offset + frame for frame in frames])
+            elif len(frames) > 1:
+                batch['animation_textures'] = [texture_offset + frame for frame in frames]
             batch_indices.append(len(batches))
             batches.append(batch)
             indices.extend(values)
-        instances.append({**root, 'model': root['model'], 'part_names': part_names, 'batch_indices': batch_indices,
-                          'geometry_space': 'car-root local; captured per-part placement baked in'})
+        instances.append({**root, **fields, 'address': address, 'parts_b': original['parts_b'],
+                          'batch_indices': batch_indices, 'geometry_space': 'part-local'})
     require(indices and len(indices) % 3 == 0 and max(indices) < len(vertices) // 9, 'Invalid original Night car indices')
     for name, values in (('vertices.bin', vertices), ('indices.bin', indices), ('normals.bin', normals)):
         write_array(output / name, values)
@@ -173,11 +206,15 @@ def export_night_cars(game_root, base_cars_path, output, *, game='rally', track_
              'batches': batches, 'textures': textures, 'dynamic_instances': instances, 'instances': instances,
              'bounds': {'min': low, 'max': high},
              'statistics': {**counts, 'vertices': len(vertices) // 9, 'triangles': len(indices) // 3, 'car_instances': len(instances)},
-             'limitations': ['Captured per-part/wheel poses remain frozen; condition assets never change simulation.'],
+             'animation_clock': clock,
+             'coordinates': {**base['coordinates'], 'vertices': 'part-local, transformed by root and part_slot'},
+             'prototype': 'Original articulated car meshes, indexed by live scene root and guest part slot.',
+             'limitations': ['Requires the matching original live pose cohort for animation.'],
              'files_sha256': {name: sha((output / name).read_bytes()) for name in ('vertices.bin', 'indices.bin', 'normals.bin')}}
     # Base materials reference transient guest addresses; Night batches refer
     # directly to original source offsets and the explicit texture/blend data.
     scene.pop('materials', None)
+    scene.pop('texture_statistics', None)
     (output / 'scene.json').write_text(json.dumps(scene, indent=2) + '\n')
     return str((output / 'scene.json').resolve())
 
