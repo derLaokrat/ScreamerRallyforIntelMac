@@ -13,11 +13,12 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
-import re
 import shutil
 import struct
 import subprocess
 import sys
+
+from macos_deployment import minimum_macos
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = ROOT.parent
@@ -238,35 +239,6 @@ def filtered_engine_resources(source, destination):
 
 
 
-def minimum_macos(app):
-    """The app cannot claim support older than any private Mach-O dependency."""
-    magic = {bytes.fromhex(h) for h in ('cffaedfe', 'cefaedfe', 'feedfacf', 'feedface',
-                                     'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
-    requirements = []
-    for path in sorted(app.rglob('*')):
-        if path.is_symlink() or not path.is_file():
-            continue
-        with path.open('rb') as handle:
-            if handle.read(4) not in magic:
-                continue
-        result = subprocess.run(['otool', '-arch', 'arm64', '-l', str(path)],
-                                check=True, capture_output=True, text=True)
-        versions = re.findall(r'^\s*minos\s+([\d.]+)', result.stdout, re.M)
-        if not versions:
-            for block in result.stdout.split('Load command '):
-                if 'LC_VERSION_MIN_MACOSX' in block:
-                    versions += re.findall(r'^\s*version\s+([\d.]+)', block, re.M)
-        if not versions:
-            raise ValueError('No macOS deployment target in private Mach-O: ' + str(path.relative_to(app)))
-        minimum = max(versions, key=lambda version: tuple(map(int, version.split('.'))))
-        requirements.append({'path': str(path.relative_to(app)), 'minimum_macos': minimum})
-    if not requirements:
-        raise ValueError('No native code in public bundle')
-    minimum = max((r['minimum_macos'] for r in requirements),
-                  key=lambda version: tuple(map(int, version.split('.'))))
-    return {'minimum_macos': minimum, 'binaries': requirements}
-
-
 def declare_minimum_macos(app, minimum):
     for path in app.rglob('Info.plist'):
         if path.parent.name == 'Contents' and path.parent.parent.suffix == '.app':
@@ -283,6 +255,7 @@ def source_proof():
               ROOT / 'NativePreview/Sources/FrameMetrics.hpp',
               ROOT / 'NativePreview/Sources/World.metal', ROOT / 'Launcher/Launcher.m',
               ROOT / 'Launcher/FirstLaunchImport.inc', Path(__file__).resolve(),
+              ROOT / 'Tools/Packaging/macos_deployment.py',
               ROOT / 'Tools/Packaging/bundle_runtime.py', ROOT / 'Tools/Packaging/verify_public.py',
               ROOT / 'Tools/Packaging/bundle_selection.py', ROOT / 'Games/build_game.py',
               ROOT / 'build_playable.py', ROOT / 'THIRD_PARTY_NOTICES.md']

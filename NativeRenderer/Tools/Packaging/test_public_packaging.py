@@ -1,6 +1,8 @@
 """Public packaging must not accept old app payloads or captured scenes."""
 import importlib.util
 import json
+import plistlib
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,9 +18,10 @@ def load(name):
     return module
 
 
-builder = load('build_public')
-verifier = load('verify_public')
-selection = load('bundle_selection')
+with mock.patch.object(sys, 'path', [str(ROOT), *sys.path]):
+    builder = load('build_public')
+    verifier = load('verify_public')
+    selection = load('bundle_selection')
 
 
 class PublicPackagingTests(unittest.TestCase):
@@ -119,8 +122,35 @@ class PublicPackagingTests(unittest.TestCase):
         self.assertEqual(result['minimum_macos'], '27.2')
         self.assertEqual(len(result['binaries']), 2)
 
+    def test_private_selection_declares_runtime_minimum_before_outer_signing(self):
+        info = self.app / 'Contents/Info.plist'
+        info.write_bytes(plistlib.dumps({'CFBundleDisplayName': 'Screamer',
+                                         'CFBundleIdentifier': 'local.test',
+                                         'LSMinimumSystemVersion': '12.0'}))
+        classic = self.base / 'Classic.app'
+        resources = classic / 'Contents/Resources'
+        resources.mkdir(parents=True)
+        (classic / 'Contents/MacOS').mkdir()
+        (classic / 'Contents/MacOS/GameLauncher').touch()
+        (resources / 'SelectionBackground.png').touch()
+        (resources / 'game-profile.json').write_text(
+            json.dumps({'key': 'screamer', 'program': 'STARTH.EXE'}))
+        macos = self.app / 'Contents/MacOS'
+        macos.mkdir()
+        (macos / 'GameLauncher').touch()
+        (macos / 'dosbox').write_bytes(bytes.fromhex('cffaedfe'))
+        with mock.patch.object(selection, 'run'), mock.patch.object(
+                selection.subprocess, 'run', return_value=mock.Mock(stdout='    minos 26.4\n')):
+            selection.bundle_selection(self.app, classic, 'screamer')
+        self.assertEqual(plistlib.loads(info.read_bytes())['LSMinimumSystemVersion'], '26.4')
+
+    def test_missing_deployment_information_fails_the_build(self):
+        (self.resources / 'native').write_bytes(bytes.fromhex('cffaedfe'))
+        with mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(stdout='')):
+            with self.assertRaisesRegex(ValueError, 'No macOS deployment target'):
+                builder.minimum_macos(self.app)
+
     def test_minimum_macos_updates_nested_app_declarations(self):
-        import plistlib
         info = self.app / 'Contents/Info.plist'
         info.write_bytes(plistlib.dumps({'LSMinimumSystemVersion': '12.0'}))
         nested = self.resources / 'Classic/Game.app/Contents/Info.plist'
