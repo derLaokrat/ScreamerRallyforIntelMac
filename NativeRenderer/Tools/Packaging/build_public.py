@@ -280,6 +280,7 @@ def source_proof():
     inputs = [ROOT / 'NativePreview/Sources/NativePreview.mm',
               ROOT / 'NativePreview/Sources/Conditions.inc',
               ROOT / 'NativePreview/Sources/Motion.inc',
+              ROOT / 'NativePreview/Sources/FrameMetrics.hpp',
               ROOT / 'NativePreview/Sources/World.metal', ROOT / 'Launcher/Launcher.m',
               ROOT / 'Launcher/FirstLaunchImport.inc', Path(__file__).resolve(),
               ROOT / 'Tools/Packaging/bundle_runtime.py', ROOT / 'Tools/Packaging/verify_public.py',
