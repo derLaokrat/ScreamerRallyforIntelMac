@@ -61,3 +61,9 @@ packaged; the current bridge uses loopback HTTP only.
 Redistributors must retain and comply with DOSBox's GPL license and source
 obligations, Python's license, and the licenses of bundled dependencies.
 The helper writes no game data or engine binaries into the source tree.
+
+Public and private builds require macOS 27.2 or later. Before signing,
+the packager checks the ARM64 load commands of all bundled binaries and
+raises the app’s minimum if any binary requires a newer release. The
+per-binary report preserves each binary’s actual deployment target. Private
+builds preserve the existing signature of the embedded Classic app.

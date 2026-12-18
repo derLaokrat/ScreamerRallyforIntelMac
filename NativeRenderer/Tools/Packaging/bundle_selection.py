@@ -7,6 +7,8 @@ import plistlib
 import shutil
 import subprocess
 
+from macos_deployment import minimum_macos
+
 
 def run(*args):
     subprocess.run(list(map(str, args)), check=True)
@@ -70,7 +72,10 @@ def bundle_selection(app, classic_app, game, source=None, version="0.3.7", build
     (helper / 'Info.plist').write_bytes(plistlib.dumps(helper_info))
     for target in (executable, helper.parent):
         run('codesign', '--force', '--sign', '-', '--timestamp=none', target)
+    # The launcher targets macOS 12, but DOSBox, Python or a private dylib
+    # can require a newer OS. Leave the signed, embedded Classic app intact.
     info.update(CFBundleExecutable='GameLauncher',
+                LSMinimumSystemVersion=minimum_macos(app)['minimum_macos'],
                 CFBundleShortVersionString=version, CFBundleVersion=str(build_number))
     info_path.write_bytes(plistlib.dumps(info))
     # The former main executable was signed against the previous Info.plist.
