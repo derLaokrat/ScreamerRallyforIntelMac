@@ -11,8 +11,16 @@ import copy
 import json
 import math
 from pathlib import Path
+import sys
 
 from guest_memory import MemoryReadError, Snapshot, SnapshotError
+
+
+_conditions = Path(__file__).resolve().parents[1] / 'Conditions'
+if not (_conditions / 'replay_motion.py').is_file():  # S2 source checkout
+    _conditions = Path(__file__).resolve().parents[4] / 'Conditions'
+sys.path.insert(0, str(_conditions))
+from replay_motion import ReplayMotion, with_motion, write_replay
 
 
 CAMERA_POINTER = 0x81E0C
@@ -78,7 +86,7 @@ def read_camera(memory):
 
 
 def read_instances(memory):
-    """Sparse root poses with stable scene:<entry> IDs, not wheel/particle fidelity."""
+    """Resolve roots first so the live and offline readers share the same roster."""
     table = memory.link(SCENE, SCENE_ENTRY_SIZE)
     result, rejected = [], []
     terminated = False
@@ -114,6 +122,10 @@ def read_instances(memory):
 def read_sample(memory, first_monotonic_ns):
     camera = read_camera(memory)
     instances, rejected = read_instances(memory)
+    cars = [i for i in instances if i['name'].startswith('auto') and not i['billboard']]
+    if cars:
+        motion = ReplayMotion(memory, 'rally', cars)
+        instances = cars + motion.populate(cars, memory.bytes)
     clock = memory.rd32(memory.link(ANIMATION_CLOCK, 4))
     return {"t": (memory.monotonic_ns - first_monotonic_ns) / 1e9,
             "captured": True, "camera": camera, "instances": instances,
@@ -142,16 +154,16 @@ def interpolate_sample(a, b, t):
     camera = camera_from_pose(origin, shortest_angles(ca["angles"], cb["angles"], alpha))
     camera["source_view"] = "interpolated"
     older = {item["id"]: item for item in a["instances"]}
-    instances = []
+    # Discrete part state, effect enablement and reflection phase belong to
+    # the lower tick. Metal interpolates the full captured actor timeline.
+    instances = [copy.deepcopy(i) for i in a["instances"] if i["id"].startswith("fx:")]
     for item in b["instances"]:
+        if item["id"].startswith("fx:"):
+            continue
         previous = older.get(item["id"])
         if not previous or previous["model"] != item["model"] or item["billboard"]:
-            # New, replaced or camera-facing objects are omitted between
-            # captures; this is only a root-transform proof for stable IDs.
             continue
-        current = copy.deepcopy(item)
-        if "animation" in previous:
-            current["animation"] = previous["animation"]
+        current = copy.deepcopy(previous)
         current["position"] = [(1-alpha)*x + alpha*y for x, y in zip(previous["position"], item["position"])]
         current["angles"] = shortest_angles(previous["angles"], item["angles"], alpha)
         current["rotation"] = rotation(current["angles"])
@@ -202,13 +214,13 @@ def build_replay(snapshots, resample_hz=None):
         if output[-1]["t"] < samples[-1]["t"]:
             output.append(copy.deepcopy(samples[-1]))
         samples = output
-    return {"schema": "screamer-replay/v1", "coordinates": "game-x-left-y-up-z-back",
+    return with_motion({"schema": "screamer-replay/v1", "coordinates": "game-x-left-y-up-z-back",
             "rotation_layout": "row-major; camera world-to-view, instances local-to-world",
             "time_unit": "seconds", "executable_sha256": reference.executable_sha256,
             "captured_sample_count": len(captured_samples), "sample_count": len(samples),
             "resample_hz": resample_hz, "captured_samples": captured_samples,
-            "scope": "offline read-only pose interpolation; no live simulation-boundary synchronization, wheel/particle or billboard fidelity",
-            "samples": samples}
+            "scope": "offline interpolation of immutable guest poses and active scene slots",
+            "samples": samples})
 
 
 def main():
@@ -219,8 +231,7 @@ def main():
     args = parser.parse_args()
     snapshots = (Snapshot.load(ram, metadata) for ram, metadata in args.snapshot)
     replay = build_replay(snapshots, args.resample_hz)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(replay, indent=2, allow_nan=False) + "\n")
+    write_replay(args.output, replay)
     print(f"Wrote {replay['sample_count']} pose samples from {replay['captured_sample_count']} immutable captures: {args.output}")
 
 

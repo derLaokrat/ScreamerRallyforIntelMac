@@ -7,7 +7,7 @@ import unittest
 from capture_sparse import ReadOnlyClient, capture
 from guest_memory import Snapshot, SnapshotError
 from replay import SCENE
-from test_replay import fixture
+from test_replay import animated_fixture, fixture
 
 
 def car_fixture():
@@ -51,6 +51,14 @@ class SparseCaptureTests(unittest.TestCase):
             with self.subTest(address=address, size=size), self.assertRaises(SnapshotError):
                 client.read(address, size)
         self.assertEqual(client.request_count, 0)
+
+    def test_sparse_capture_reads_the_current_parts_and_enabled_effects(self):
+        memory = animated_fixture(100_000_000, True)
+        samples, _ = capture(memory, FakeClient(memory), .05, 60)
+        car, fx = samples[0]['instances']
+        self.assertTrue(car['parts'][0]['wheel'])
+        self.assertEqual(fx['id'], 'fx:1:0')
+        self.assertEqual(samples[0]['source']['animation_clock'], 100)
 
     def test_changed_code_marker_aborts_capture(self):
         memory = car_fixture()

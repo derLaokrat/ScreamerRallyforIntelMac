@@ -75,6 +75,28 @@ def check(folder, binary, shader):
     assert render(legacy, 1.5) == second_replay, 'Resampled replay lost its lower bracket clock'
     print('Standalone and replay car animation clocks passed.')
 
+    # The resampled camera skips both changes. Only the actor timeline has
+    # the wheel at its displaced position and the one-tick active slot.
+    part = dict(slot=2, position=[0, 0, 0], rotation=IDENTITY, wheel=True)
+    articulated = dict(car, parts=[part])
+    moved = dict(car, parts=[dict(part, position=[260, 0, 0])])
+    fx = dict(car, id='fx:1:0', position=[-220, 0, 100])
+    saved = cars.copy()
+    cars.update(dynamic_instances=[articulated], effect_instances=[fx],
+                batches=[dict(material, texture=0, part_slot=2, animation_textures=[0]),
+                         dict(material, texture=1, instance_id=fx['id'], animation_textures=[1])])
+    ticks = [dict(t=t, instances=items) for t, items in
+             [(0, [articulated]), (.5, [moved]), (1, [moved, fx]), (1.5, [moved]), (2, [articulated])]]
+    recording = dict(replay, samples=[samples[0],samples[-1]],
+                     captured_samples=ticks, actor_timeline='captured_samples')
+    resting, displaced = render(recording), render(recording, .5)
+    assert resting != displaced, 'The captured wheel slot was frozen'
+    assert render(recording, 1.25) != displaced, 'Missed a short-lived effect'
+    assert render(recording, 1.5) == displaced, 'A disabled effect remained visible'
+    cars.clear()
+    cars.update(saved)
+    print('Independent replay part and effect sampling passed.')
+
     # Use two deliberately different translations with the same texture.
     world.update(mesh('tile', 0))
     batch = world['batches'][0]

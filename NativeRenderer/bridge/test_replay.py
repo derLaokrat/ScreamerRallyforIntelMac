@@ -1,11 +1,14 @@
 """Pose/projection/interpolation tests using synthetic STRT3FX-shaped RAM."""
 
 import hashlib
+import json
+from pathlib import Path
+import tempfile
 import struct
 import unittest
 
 from guest_memory import MemoryReadError, Snapshot, SnapshotError
-from replay import build_replay, camera_from_pose, read_instances, rotation
+from replay import build_replay, camera_from_pose, read_instances, rotation, write_replay
 
 
 def fixture(timestamp, position=(100, 200, 300), angles=(0, 8, 0), car_x=500):
@@ -36,7 +39,45 @@ def fixture(timestamp, position=(100, 200, 300), angles=(0, 8, 0), car_x=500):
     return Snapshot(data, metadata)
 
 
+def animated_fixture(timestamp, enabled):
+    source = fixture(timestamp)
+    data = bytearray(source.data)
+    scene, car, fx, models = source.link(0x12F860), 0x310000, 0x320000, 0x330000
+    struct.pack_into("<I", data, source.link(0x147390), models)
+    struct.pack_into("<II", data, models + 4, 0x340000, 0x350000)
+    for model, name in [(0x340000, b"smoke"), (0x350000, b"flx")]:
+        struct.pack_into("<II", data, model + 0x14, 1, 0x200)
+        struct.pack_into("<16s", data, model + 0x268, name)
+    struct.pack_into("<II", data, scene - 1000, car, fx if enabled else fx | 0x40000000)
+    for slot, (name, addr) in enumerate([(b"auto1",car), (b"asmoke",fx)]):
+        struct.pack_into("<8s4xII4xI", data, scene+28*slot, name, addr, addr+64, slot)
+    struct.pack_into("<I", data, scene+56+24, 0xffffffff)
+    struct.pack_into("<3fI", data, car+0x30, 16., 0., -32., 1234)
+    struct.pack_into("<6i", data, car+0x48, 512 if enabled else 0, 0, 0, 10, 20, 30)
+    struct.pack_into("<II", data, fx, 1, 0x8000)
+    return Snapshot(data, dict(source.metadata, ram_sha256=hashlib.sha256(data).hexdigest()))
+
+
 class ReplayTests(unittest.TestCase):
+    def test_saved_motion_survives_camera_downsampling(self):
+        frames = (animated_fixture(i*30_000_000, i==1) for i in range(3))
+        replay = build_replay(frames, 10)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'clip.json'
+            write_replay(path, replay)
+            clip = json.loads(path.read_bytes())
+        self.assertEqual(clip['actor_timeline'], 'captured_samples')
+        self.assertEqual(len(clip['samples']), 2)
+        ticks = clip['captured_samples']
+        self.assertEqual([len(t['instances']) for t in ticks], [1,2,1])
+        car, smoke = ticks[1]['instances']
+        self.assertEqual(smoke['id'], 'fx:1:0')
+        self.assertEqual(smoke['billboard_angles'], [0,0,0])
+        self.assertEqual(car['reflection_phase'], 1234)
+        self.assertEqual(car['reflection_scroll'], [16/256,224/256])
+        self.assertTrue(car['parts'][0]['wheel'])
+        self.assertEqual(car['parts'][0]['rotation'], rotation([512,0,0]))
+
     def test_identity_camera_eye_and_world_to_view_axes(self):
         camera = camera_from_pose([100, 200, 300], [0, 0, 0])
         self.assertEqual(camera["position"], [100.0, 200.0, 428.0])
