@@ -48,7 +48,7 @@ static void checkTransitions(){
         requireTest(std::isfinite(values.x)&&std::isfinite(values.y),"Immediate preset is not finite");
     }
     for(float distance:{-1.f,0.f,std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN(),1000.f}){
-        ConditionsUniforms value=Conditions::makeUniforms((simd::float2){.8f,.8f},distance);
+        ConditionsUniforms value=Conditions::makeUniforms((simd::float2){.8f,.8f},35000,Conditions::originalFogTable(),(simd::float3){0,0,0},distance);
         for(int i=0;i<4;i++)requireTest(std::isfinite(value.weights[i])&&std::isfinite(value.fogColor[i]),"Uniform sanitization emitted nonfinite values");
         requireTest(value.weights.x>=0&&value.weights.y>=0&&value.weights.x+value.weights.y<=1.00001f&&value.weights.w>0,"Condition uniforms exceed supported range");
     }
@@ -156,13 +156,30 @@ static void checkAssetVariants(){
 int main(int argc,const char **argv){@autoreleasepool{try{
     requireTest(argc==3,"Usage: ConditionsRegression World.metal report.json");checkTransitions();checkAssetVariants();
     ConditionsProbe *probe=[[ConditionsProbe alloc]initWithShader:[NSString stringWithUTF8String:argv[1]]];
-    auto day=Conditions::makeUniforms((simd::float2){0,0},1000),night=Conditions::makeUniforms((simd::float2){1,0},1000),fog=Conditions::makeUniforms((simd::float2){0,1},1000);
+    auto day=Conditions::makeUniforms((simd::float2){0,0}),night=Conditions::makeUniforms((simd::float2){1,0}),fog=Conditions::makeUniforms((simd::float2){0,1});
     Pixel source{64,96,160,255};NSMutableArray *checks=[NSMutableArray array];
     auto world=[&](ConditionsUniforms conditions,float distance,Pixel pixel=Pixel{64,96,160,255},float cutoff=0.f,BOOL alpha=NO){return [probe render:@"worldFragment" conditions:conditions distance:distance color:pixel cutoff:cutoff sourceAlpha:alpha];};
     Pixel original=world(day,200),nightWorld=world(night,200),nearFog=world(fog,20),middleFog=world(fog,5000),farFog=world(fog,25000);
     requireTest(same(original,source)&&same(world(day,1000),source),"Day changed the original sampled world color");
     requireTest(same(nightWorld,source),"Night recolored authored near-field artwork");
-    requireTest(same(world(night,40000),Pixel{0,0,0,255}),"Original night distance haze did not reach black");
+    const uint8_t black[][28]={
+        {6,12,18,24,30,36,42,48,54,60,66,72,78,83,89,95,100,106,112,117,122,128,133,138,143,148,153,158},
+        {7,15,23,31,39,47,54,62,70,77,85,92,100,107,114,121,128,135,141,148,154,160,166,172,178,184,189,194}};
+    for(int far:{35000,27000}){
+        auto tint=Conditions::makeUniforms((simd::float2){1,0},far);
+        std::array<uint8_t,64> reference{};
+        std::copy_n(black[far==27000],28,reference.begin()+36);
+        requireTest(Conditions::originalFogTable(far,true)==reference,"Night haze table differs from the original black endpoint");
+        for(float depth:{200.f,2500.f,5000.f,25000.f,40000.f,52428.f}){
+            float scale=1-referenceFog(depth,reference);
+            Pixel expected{(uint8_t)lround(source.r*scale),(uint8_t)lround(source.g*scale),(uint8_t)lround(source.b*scale),255};
+            Pixel center=world(tint,depth);
+            requireTest(separation(center,expected)<=2,"Metal Night haze differs from the original Glide table");
+            probe.lateralOffset=50000;
+            requireTest(same(center,world(tint,depth)),"Night haze changed at the same axial depth");
+            probe.lateralOffset=0;
+        }
+    }
     Pixel fogColor{(uint8_t)lround(fog.fogColor.x*255),(uint8_t)lround(fog.fogColor.y*255),(uint8_t)lround(fog.fogColor.z*255),255};
     requireTest(same(nearFog,original),"Fog hid the near-field race view");
     requireTest(separation(middleFog,fogColor)<separation(nearFog,fogColor)&&separation(farFog,fogColor)<separation(middleFog,fogColor),"Fog did not increase monotonically with geometry distance");

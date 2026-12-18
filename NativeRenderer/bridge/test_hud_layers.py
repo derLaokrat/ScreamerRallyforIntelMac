@@ -38,10 +38,17 @@ class ExactCoverage(unittest.TestCase):
         layers,info=split_overlay(raw)
         self.assertEqual([v['anchor'] for v in layers],['center'])
         self.assertEqual(recover(layers)[0],raw);self.assertEqual(info['unmapped_pixels'],1)
-    def test_conflicting_progress_mirror_pixels_do_not_duplicate(self):
-        raw=image([(350,30,(100,200,30,255)),(600,50,(40,50,60,255))])
+    def test_conflicting_position_mirror_pixels_do_not_duplicate(self):
+        raw=image([(460,50,(100,200,30,255)),(600,50,(40,50,60,255))])
         layers,info=split_overlay(raw,mirror_enabled=True,camera_mode=0)
         self.assertEqual(info['anchor_policy'],'center-safe-area')
+        self.assertEqual(info['conflicting_anchor_pixels'],1)
+        self.assertEqual(recover(layers)[0],raw)
+    def test_progress_and_rear_view_share_center_without_reanchoring_position(self):
+        raw=image([(350,35,(100,200,30,255)),(161,117,(30,40,50,255)),(600,50,(40,50,60,255))])
+        layers,info=split_overlay(raw,mirror_enabled=True,camera_mode=2)
+        self.assertEqual(info['anchor_policy'],'verified-edge-regions')
+        self.assertEqual({v['anchor'] for v in layers},{'center','right'})
         self.assertEqual(recover(layers)[0],raw)
     def test_wrong_dimensions_and_partial_buffers_are_rejected(self):
         for w,h,data in [(640,480,b''),(1280,720,bytes(1280*720*4))]:
@@ -60,16 +67,18 @@ class ExactCoverage(unittest.TestCase):
             p=HudPublisher(d);raw=image([(600,430,(1,2,3,255))]);m=dict(width=640,height=480,stride=2560,sequence=4)
             self.assertFalse(p.publish(raw,m)['complete'])
     def test_mirror_uses_only_exact_verified_viewport(self):
-        self.assertEqual(mirror_rectangle(True,0),[dict(x=322,y=28,width=318,height=84,anchor='right')])
+        self.assertEqual(mirror_rectangle(True,0),[dict(x=161,y=34,width=320,height=84,anchor='center')])
         self.assertEqual(mirror_rectangle(False,0),[]);self.assertEqual(mirror_rectangle(True,1),[])
     def test_layout_revision_changes_between_frame_reads(self):
-        raw=image([(10,10,(1,2,3,255)),(350,30,(4,5,6,255)),(600,50,(7,8,9,255))]+
+        raw=image([(10,10,(1,2,3,255)),(350,30,(4,5,6,255)),(460,50,(7,8,9,255))]+
                   [(x,479,(0,0,0,255)) for x in range(640)])
         with tempfile.TemporaryDirectory() as d:
             p=HudPublisher(d)
             meta=dict(width=640,height=480,stride=2560,sequence=91,complete=True)
             first=p.publish(raw,meta,True,2)
             second=p.publish(raw,meta,False,2)
+            self.assertEqual(first['rects'],mirror_rectangle(True,2))
+            self.assertEqual(second['rects'],[])
             self.assertEqual([len(x['layers']) for x in (first,second)],[2,4])
             self.assertEqual(first['sequence'],second['sequence'])
             self.assertNotEqual(first['layer_revision'],second['layer_revision'])

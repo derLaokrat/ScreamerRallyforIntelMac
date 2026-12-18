@@ -49,8 +49,14 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     std::vector<float4x4> placements={};
     std::vector<NSInteger> animationTextures={};
 };
-struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; uint32_t animationClock=0; };
 struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312,nearZ=128; };
+struct ViewCamera {
+    bool valid=false;
+    float3 eye={0,0,0};
+    simd::float3x3 rotation=matrix_identity_float3x3;
+    Projection projection;
+};
+struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; uint32_t animationClock=0; ViewCamera rear={}; };
 struct HudRect {float x,y,width,height;std::string anchor;};
 struct HudLayer { HudRect rect;NSString *path=nil,*format=nil;NSUInteger stride=0; };
 static bool sameHudLayout(const std::vector<HudLayer> &a,const std::vector<HudLayer> &b) {
@@ -86,6 +92,8 @@ struct LiveFrame {
     std::vector<HudLayer> hudLayers;uint64_t hudSequence=0;
     NSString *skyPath=nil;std::string skyKind="rally";float skyCenterY=260,skyViewLastY=400;bool skyEnabled=false;float3 skyGround={0,0,0},skyFlat={0,0,0};
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
+    std::set<std::string> rearHidden;
+    int cameraMode=-1;
     NightAssets night;
     FogAssets fog;
 };
@@ -272,6 +280,25 @@ static float4x4 replayProjection(const Projection &p,float aspect,float farZ) {
     float z=farZ/(p.nearZ-farZ);
     return (float4x4){(float4){sx,0,0,0},(float4){0,sy,0,0},(float4){-ox,-oy,z,-1},(float4){0,0,z*p.nearZ,0}};
 }
+
+// The original rear view negates camera X before applying the principal
+// point. Its 640 by 70 grid is mapped into the HUD after projection.
+static float4x4 mirrorProjection(const Projection &p,float farZ) {
+    auto projection=replayProjection(p,p.width/p.height,farZ);
+    projection.columns[0].x*=-1;
+    return projection;
+}
+
+static float hudLeft(const HudRect &rect,float scale,float sourceWidth,float width) {
+    if(rect.anchor=="right")return width-(sourceWidth-rect.x)*scale;
+    if(rect.anchor=="center")return width*.5f+(rect.x-sourceWidth*.5f)*scale;
+    if(rect.anchor=="stretch")return 0;
+    return rect.x*scale;
+}
+
+static bool isRearView(const HudRect &r) {
+    return r.anchor=="center"&&r.x==161&&r.y==34&&r.width==320&&r.height==84;
+}
 static void checkProjectionMath() {
     Projection p;
     auto close=[](float a,float b){if(!std::isfinite(a)||fabsf(a-b)>.0001f)throw std::runtime_error("Projection reference check failed");};
@@ -385,10 +412,14 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
             }
         }
     }
+    if([j[@"camera_mode"] isKindOfClass:NSNumber.class])frame.cameraMode=[j[@"camera_mode"] intValue];
     frame.cullBackFaces=[j[@"cull_back_faces"] boolValue];frame.diagnosticCapture=[j[@"diagnostic_capture_replay"] boolValue];
-    NSArray *hidden=j[@"hidden_instance_ids"]?:@[];
-    if(![hidden isKindOfClass:NSArray.class]||hidden.count>32)throw std::runtime_error("Invalid hidden instance table");
-    for(id value in hidden){if(![value isKindOfClass:NSString.class]||[value length]>128)throw std::runtime_error("Invalid hidden instance ID");frame.hiddenInstanceIds.insert([value UTF8String]);}
+    auto readHidden=[](NSDictionary *view,std::set<std::string> &ids){
+        NSArray *hidden=view[@"hidden_instance_ids"]?:@[];
+        if(![hidden isKindOfClass:NSArray.class]||hidden.count>32)throw std::runtime_error("Invalid hidden instance table");
+        for(id value in hidden){if(![value isKindOfClass:NSString.class]||[value length]>128)throw std::runtime_error("Invalid hidden instance ID");ids.insert([value UTF8String]);}
+    };
+    readHidden(j,frame.hiddenInstanceIds);
     NSDictionary *fb=j[@"framebuffer"];
     if([fb isKindOfClass:NSDictionary.class]){
         frame.framePath=resolved(fb[@"path"]);frame.frameFormat=fb[@"format"]?:@"png";
@@ -427,26 +458,39 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
     }
     NSDictionary *camera=j[@"camera"];
     if(nativeMode(frame.mode)&&[camera isKindOfClass:NSDictionary.class]){
-        NSArray *matrix=camera[@"rotation"];
-        if(![matrix isKindOfClass:NSArray.class]||matrix.count!=9)throw std::runtime_error("Invalid live camera rotation");
-        simd::float3x3 proper;
-        for(int col=0;col<3;col++)for(int row=0;row<3;row++){
-            id v=matrix[row*3+col];if(![v isKindOfClass:NSNumber.class]||!std::isfinite([v floatValue]))throw std::runtime_error("Invalid live camera component");
-            proper.columns[col][row]=-[v floatValue];
-        }
-        auto identity=simd_transpose(proper)*proper;float error=0;
-        for(int col=0;col<3;col++)for(int row=0;row<3;row++)error=std::max(error,fabsf(identity.columns[col][row]-(row==col?1.f:0.f)));
-        if(error>.01f||fabsf(simd_determinant(proper)-1)>.01f)throw std::runtime_error("Invalid live camera handedness");
-        frame.pose={frame.sampleAt,vector3(camera[@"position"]),proper,{}};
+        auto readCamera=[](NSDictionary *camera){
+            NSArray *matrix=camera[@"rotation"];
+            if(![matrix isKindOfClass:NSArray.class]||matrix.count!=9)throw std::runtime_error("Invalid live camera rotation");
+            simd::float3x3 proper;
+            for(int col=0;col<3;col++)for(int row=0;row<3;row++){
+                id v=matrix[row*3+col];if(![v isKindOfClass:NSNumber.class]||!std::isfinite([v floatValue]))throw std::runtime_error("Invalid live camera component");
+                proper.columns[col][row]=-[v floatValue];
+            }
+            auto identity=simd_transpose(proper)*proper;float error=0;
+            for(int col=0;col<3;col++)for(int row=0;row<3;row++)error=std::max(error,fabsf(identity.columns[col][row]-(row==col?1.f:0.f)));
+            if(error>.01f||fabsf(simd_determinant(proper)-1)>.01f)throw std::runtime_error("Invalid live camera handedness");
+            NSDictionary *projection=camera[@"projection"];
+            if(![projection isKindOfClass:NSDictionary.class])throw std::runtime_error("Missing live projection");
+            NSArray *keys=@[@"width",@"height",@"fx",@"fy",@"cx",@"cy",@"near"];float p[7];
+            for(int n=0;n<7;n++){id v=projection[keys[n]];if(![v isKindOfClass:NSNumber.class]||!std::isfinite([v floatValue]))throw std::runtime_error("Invalid live projection component");p[n]=[v floatValue];}
+            if(p[0]<=0||p[1]<=0||p[2]<=0||p[3]<=0||p[6]<=0)throw std::runtime_error("Invalid live projection scale");
+            return ViewCamera{true,vector3(camera[@"position"]),proper,{p[0],p[1],p[2],p[3],p[4],p[5],p[6]}};
+        };
+        auto main=readCamera(camera);
+        frame.pose={frame.sampleAt,main.eye,main.rotation,{}};
+        frame.projection=main.projection;frame.hasCamera=true;
         if(j[@"animation_clock"])frame.pose.animationClock=integerField(j[@"animation_clock"],0,65535);
-        NSDictionary *projection=camera[@"projection"];
-        if(![projection isKindOfClass:NSDictionary.class])throw std::runtime_error("Missing live projection");
-        NSArray *keys=@[@"width",@"height",@"fx",@"fy",@"cx",@"cy",@"near"];float p[7];
-        for(int n=0;n<7;n++){id v=projection[keys[n]];if(![v isKindOfClass:NSNumber.class]||!std::isfinite([v floatValue]))throw std::runtime_error("Invalid live projection component");p[n]=[v floatValue];}
-        if(p[0]<=0||p[1]<=0||p[2]<=0||p[3]<=0||p[6]<=0)throw std::runtime_error("Invalid live projection scale");
-        frame.projection={p[0],p[1],p[2],p[3],p[4],p[5],p[6]};frame.hasCamera=true;
+        NSDictionary *mirror=j[@"mirror_camera"];
+        if([mirror isKindOfClass:NSDictionary.class]&&[mirror[@"source_view"] isEqual:@"mirror"]){
+            auto rear=readCamera(mirror);
+            const Projection &p=rear.projection;
+            if(p.width==640&&p.height==70&&p.nearZ==128&&p.fx==256&&p.fy==128&&p.cx==319&&p.cy==45){
+                readHidden(mirror,frame.rearHidden);
+                frame.pose.rear=rear;
+            }
+        }
         id distance=camera[@"original_draw_distance"];
-        if([distance isKindOfClass:NSNumber.class]&&std::isfinite([distance floatValue])&&[distance floatValue]>p[6]&&[distance floatValue]<=10000000)frame.originalDrawDistance=[distance floatValue];
+        if([distance isKindOfClass:NSNumber.class]&&std::isfinite([distance floatValue])&&[distance floatValue]>frame.projection.nearZ&&[distance floatValue]<=10000000)frame.originalDrawDistance=[distance floatValue];
         NSArray *instances=j[@"instances"];
         if(![instances isKindOfClass:NSArray.class]||instances.count>1024)throw std::runtime_error("Invalid live instance table");
         for(NSDictionary *pose in instances){
@@ -496,7 +540,7 @@ struct State {
     NSString *loadedSkyPath=nil,*hudEpoch=nil;uint64_t loadedHudSequence=UINT64_MAX;
     NSMutableArray<id<MTLTexture>> *hudTextures;
     std::vector<HudLayer> loadedHudLayout;
-    bool hudLayersReady=false,skyActive=false;
+    bool hudLayersReady=false,skyActive=false,mirrorActive=false;
     bool cullBackFaces=false,diagnosticCapture=false;
     bool render4K=false,widescreen=true,extendedDistance=true;float activeFarPlane=0;
     Conditions::Transition conditionsTransition;float2 conditionsWeights={0,0};bool conditionsApplied=false;
@@ -784,6 +828,7 @@ struct State {
         if(!s.liveFrames.empty()&&frame.sampleAt<s.liveFrames.back().sampleAt)throw std::runtime_error("Live sample time moved backwards");
         // Never blend a bumper camera with a frame where its car was visible.
         if(!s.liveFrames.empty()&&(frame.hiddenInstanceIds!=s.liveFrames.back().hiddenInstanceIds||
+                frame.rearHidden!=s.liveFrames.back().rearHidden||frame.cameraMode!=s.liveFrames.back().cameraMode||
                 frame.assetsEpoch!=s.liveFrames.back().assetsEpoch||frame.mode!=s.liveFrames.back().mode))
             s.liveFrames.clear();
         if(!s.liveFrames.empty())learnWheelRates(s.liveFrames.back().pose,frame.pose);
@@ -930,7 +975,6 @@ struct State {
         s.projection=latest.projection;if(s.liveAge>.75&&s.inputFocused)[self releaseInput];
     }else {s.liveNative=false;s.liveAssetsReady=false;}
     const auto &samples=s.livePath?liveSamples:s.replay;
-    float3 eye;float4x4 rotation;simd::float3x3 properCamera=matrix_identity_float3x3;
     double elapsed=s.fixedTime>=0 ? s.fixedTime : nowSeconds()-s.started;
     size_t sampleA=0,sampleB=0;float replayAlpha=0;
     if(!samples.empty()){
@@ -943,162 +987,215 @@ struct State {
         if(s.livePath&&(span>.1||simd_distance(samples[sampleA].eye,samples[sampleB].eye)>3000.f))replayAlpha=1;
     }
     bool replaying=!samples.empty() && (s.livePath||s.followReplay);
-    if (replaying) {
-        eye=simd_mix(samples[sampleA].eye,samples[sampleB].eye,replayAlpha);
-        simd::float3x3 rr=simd_matrix3x3(simd_slerp(simd_quaternion(samples[sampleA].rotation),simd_quaternion(samples[sampleB].rotation),replayAlpha));
-        properCamera=rr;
-        // Replay rotations include a handedness flip (-Rc^T). Interpolate Rc^T, then restore the view conversion.
-        rotation=matrix_identity_float4x4;
-        for (int col=0;col<3;col++) {rotation.columns[col].x=-rr.columns[col].x;rotation.columns[col].y=rr.columns[col].y;rotation.columns[col].z=rr.columns[col].z;}
-    } else {
-        float yaw=s.yaw+(s.animate ? (float)elapsed*0.07f : 0);
-        eye=s.center+s.distance*(float3){cosf(s.pitch)*sinf(yaw),sinf(s.pitch),cosf(s.pitch)*cosf(yaw)};
-        rotation=orbitRotation(eye,s.center);
-    }
-    float farPlane=s.radius*12.f;
-    if(replaying&&!s.extendedDistance&&latest.originalDrawDistance>0)farPlane=latest.originalDrawDistance+128.f;
-    s.activeFarPlane=farPlane;
-    float4x4 projection=replaying ? replayProjection(s.projection,aspect,farPlane) : perspective(0.82f,aspect,std::max(16.f,s.radius/3000.f),s.radius*12.f);
-    // S1 texgen uses the original, unflipped view basis and unshifted camera origin.
-    // Projection's eye includes +128 along camera Z; reflection input does not.
-    float4x4 reflectionView=matrix_identity_float4x4;
-    for(int col=0;col<3;col++)reflectionView.columns[col]=(float4){properCamera.columns[col].x,properCamera.columns[col].y,properCamera.columns[col].z,0};
-    if(!replaying)reflectionView=rotation;
-    reflectionView.columns[3]=-(reflectionView*(float4){eye.x,eye.y,eye.z,0});reflectionView.columns[3].w=1;
-    if(replaying)reflectionView.columns[3].z+=128.f;
-    s.conditionsWeights=s.conditionsTransition.sample(cpu);
-    float conditionsReference=latest.originalDrawDistance>0?latest.originalDrawDistance:std::max(s.radius,8192.f);
-    float2 visualWeights=s.conditionsWeights;
-    if(hasLive){
-        if(!latest.night.fogEnabled||(!s.nightActive&&!s.originalNight))visualWeights.x=0;
-        else if(s.originalNight&&s.conditionsTransition.target!=Conditions::Preset::Fog)visualWeights.x=1;
-        if(!s.fogActive)visualWeights.y=0;
-        else if(s.originalFog&&s.conditionsTransition.target==Conditions::Preset::Day)visualWeights.y=1;
-    }
-    ConditionsUniforms conditions=Conditions::makeUniforms(visualWeights,conditionsReference,latest.night.fogNear,latest.night.fogFar,latest.fog.table,latest.fog.color,latest.fog.wScale);
-    s.conditionsApplied=(!s.livePath||s.liveNative)&&(visualWeights.x>0||visualWeights.y>0);
-    Uniforms uniforms={projection*rotation,(float4){eye.x,eye.y,eye.z,0},(float4){0,0,0,0},matrix_identity_float4x4,reflectionView,(float4){0,0,0,0},conditions};
-    std::vector<float2> carScrolls(s.cars.size(),(float2){0,0});std::vector<uint32_t> carPhases(s.cars.size(),0);
-    std::vector<float4x4> carMatrices(s.cars.size(),matrix_identity_float4x4);std::vector<bool> carVisible(s.cars.size(),true);
-    std::vector<int32_t> animations(s.cars.size(),-1);
-    std::vector<std::map<int,float4x4>> partTransforms(s.cars.size());
-    uint32_t clock=samples.empty()?0:samples[replayAlpha<1?sampleA:sampleB].animationClock;
-    s.visibleCars=0;s.visibleEffects=0;
-    for(size_t index=0;index<s.cars.size();index++){
-        const auto &car=s.cars[index];
-        if((car.effect&&samples.empty())||(s.livePath&&latest.hiddenInstanceIds.count(car.id))){carVisible[index]=false;continue;}
-        const Pose *previous=&car.captured,*next=&car.captured;
-        if(!samples.empty()){
-            const auto &from=samples[sampleA].cars,&to=samples[sampleB].cars;
-            auto first=from.find(car.id),last=to.find(car.id);
-            previous=first==from.end()?nullptr:&first->second;
-            next=last==to.end()?nullptr:&last->second;
-            // Effect slots are a pool. An emission can live for a single
-            // sample. Hold its actual pose until the engine disables it.
-            if(car.effect){
-                if(replayAlpha<1&&!next)next=previous;
-                if(replayAlpha>=1&&!previous)previous=next;
+    id<MTLCommandBuffer> cb=[s.queue commandBuffer];cb.label=@"Screamer frame";
+    id<MTLRenderCommandEncoder> e=nil;
+    auto renderView=[&](bool rear,MTLViewport viewport){
+        float3 eye;float4x4 rotation;simd::float3x3 properCamera=matrix_identity_float3x3;
+        if (replaying) {
+            eye=simd_mix(samples[sampleA].eye,samples[sampleB].eye,replayAlpha);
+            simd::float3x3 rr=simd_matrix3x3(simd_slerp(simd_quaternion(samples[sampleA].rotation),simd_quaternion(samples[sampleB].rotation),replayAlpha));
+            if(rear){
+                const auto &first=samples[sampleA].rear,&last=samples[sampleB].rear;
+                const auto &current=latest.pose.rear;
+                if(first.valid&&last.valid&&simd_distance(first.eye,last.eye)<=3000.f){
+                    eye=simd_mix(first.eye,last.eye,replayAlpha);
+                    rr=simd_matrix3x3(simd_slerp(simd_quaternion(first.rotation),simd_quaternion(last.rotation),replayAlpha));
+                }else{
+                    eye=current.eye;
+                    rr=current.rotation;
+                }
             }
-            if(!previous||!next||previous->model!=car.captured.model||next->model!=car.captured.model){
-                carVisible[index]=false;continue;
+            properCamera=rr;
+            // Replay rotations include a handedness flip (-Rc^T). Interpolate Rc^T, then restore the view conversion.
+            rotation=matrix_identity_float4x4;
+            for (int col=0;col<3;col++) {rotation.columns[col].x=-rr.columns[col].x;rotation.columns[col].y=rr.columns[col].y;rotation.columns[col].z=rr.columns[col].z;}
+        } else {
+            float yaw=s.yaw+(s.animate ? (float)elapsed*0.07f : 0);
+            eye=s.center+s.distance*(float3){cosf(s.pitch)*sinf(yaw),sinf(s.pitch),cosf(s.pitch)*cosf(yaw)};
+            rotation=orbitRotation(eye,s.center);
+        }
+        float farPlane=s.radius*12.f;
+        if(replaying&&!s.extendedDistance&&latest.originalDrawDistance>0)farPlane=latest.originalDrawDistance+128.f;
+        s.activeFarPlane=farPlane;
+        float4x4 projection=replaying ? replayProjection(s.projection,aspect,farPlane) : perspective(0.82f,aspect,std::max(16.f,s.radius/3000.f),s.radius*12.f);
+        if(rear)projection=mirrorProjection(latest.pose.rear.projection,farPlane);
+        // S1 texgen uses the original, unflipped view basis and unshifted camera origin.
+        // Projection's eye includes +128 along camera Z; reflection input does not.
+        float4x4 reflectionView=matrix_identity_float4x4;
+        for(int col=0;col<3;col++)reflectionView.columns[col]=(float4){properCamera.columns[col].x,properCamera.columns[col].y,properCamera.columns[col].z,0};
+        if(!replaying)reflectionView=rotation;
+        reflectionView.columns[3]=-(reflectionView*(float4){eye.x,eye.y,eye.z,0});reflectionView.columns[3].w=1;
+        if(replaying)reflectionView.columns[3].z+=128.f;
+        s.conditionsWeights=s.conditionsTransition.sample(cpu);
+        // S2 23535 and Rally 23575 select black haze by view, independently of clipping.
+        int nightFar=latest.cameraMode==1?27000:static_cast<int>(latest.night.fogFar);
+        float2 visualWeights=s.conditionsWeights;
+        if(hasLive){
+            if(!latest.night.fogEnabled||(!s.nightActive&&!s.originalNight))visualWeights.x=0;
+            else if(s.originalNight&&s.conditionsTransition.target!=Conditions::Preset::Fog)visualWeights.x=1;
+            if(!s.fogActive)visualWeights.y=0;
+            else if(s.originalFog&&s.conditionsTransition.target==Conditions::Preset::Day)visualWeights.y=1;
+        }
+        ConditionsUniforms conditions=Conditions::makeUniforms(visualWeights,nightFar,latest.fog.table,latest.fog.color,latest.fog.wScale);
+        s.conditionsApplied=(!s.livePath||s.liveNative)&&(visualWeights.x>0||visualWeights.y>0);
+        Uniforms uniforms={projection*rotation,(float4){eye.x,eye.y,eye.z,0},(float4){0,0,0,0},matrix_identity_float4x4,reflectionView,(float4){0,0,0,0},conditions};
+        std::vector<float2> carScrolls(s.cars.size(),(float2){0,0});std::vector<uint32_t> carPhases(s.cars.size(),0);
+        std::vector<float4x4> carMatrices(s.cars.size(),matrix_identity_float4x4);std::vector<bool> carVisible(s.cars.size(),true);
+        std::vector<int32_t> animations(s.cars.size(),-1);
+        std::vector<std::map<int,float4x4>> partTransforms(s.cars.size());
+        uint32_t clock=samples.empty()?0:samples[replayAlpha<1?sampleA:sampleB].animationClock;
+        if(!rear){s.visibleCars=0;s.visibleEffects=0;}
+        const auto &hidden=rear?latest.rearHidden:latest.hiddenInstanceIds;
+        for(size_t index=0;index<s.cars.size();index++){
+            const auto &car=s.cars[index];
+            if((car.effect&&samples.empty())||(s.livePath&&hidden.count(car.id))){carVisible[index]=false;continue;}
+            const Pose *previous=&car.captured,*next=&car.captured;
+            if(!samples.empty()){
+                const auto &from=samples[sampleA].cars,&to=samples[sampleB].cars;
+                auto first=from.find(car.id),last=to.find(car.id);
+                previous=first==from.end()?nullptr:&first->second;
+                next=last==to.end()?nullptr:&last->second;
+                // Effect slots are a pool. An emission can live for a single
+                // sample. Hold its actual pose until the engine disables it.
+                if(car.effect){
+                    if(replayAlpha<1&&!next)next=previous;
+                    if(replayAlpha>=1&&!previous)previous=next;
+                }
+                if(!previous||!next||previous->model!=car.captured.model||next->model!=car.captured.model){
+                    carVisible[index]=false;continue;
+                }
+            }
+            const Pose &a=*previous,&b=*next;
+            float t=simd_distance(a.position,b.position)>4000.f?1.f:replayAlpha;
+            carMatrices[index]=poseMatrix(a,b,t);
+            carScrolls[index]=interpolatedReflectionScroll(a,b,t);
+            carPhases[index]=t<1?a.reflectionPhase:b.reflectionPhase;
+            const Pose &selected=t<1?a:b;
+            animations[index]=selected.animation;
+            if(selected.billboard){
+                auto orientation=billboardRotation(selected.angles,properCamera);
+                for(int col=0;col<3;col++)carMatrices[index].columns[col]=orientation.columns[col];
+            }
+            for(const auto &[slot,bind]:car.captured.parts){
+                const auto pa=a.parts.find(slot),pb=b.parts.find(slot);
+                if(pa==a.parts.end()||pb==b.parts.end()){
+                    // Older root-only recordings still have a valid captured placement.
+                    if(!a.parts.empty()||!b.parts.empty()){carVisible[index]=false;break;}
+                    partTransforms[index][slot]=carMatrices[index]*partMatrix(bind,bind,0,0);
+                }else partTransforms[index][slot]=carMatrices[index]*partMatrix(pa->second,pb->second,t,forwardTravel(a,b));
+            }
+            if(!rear&&carVisible[index]){
+                if(car.effect)s.visibleEffects++;
+                else s.visibleCars++;
             }
         }
-        const Pose &a=*previous,&b=*next;
-        float t=simd_distance(a.position,b.position)>4000.f?1.f:replayAlpha;
-        carMatrices[index]=poseMatrix(a,b,t);
-        carScrolls[index]=interpolatedReflectionScroll(a,b,t);
-        carPhases[index]=t<1?a.reflectionPhase:b.reflectionPhase;
-        const Pose &selected=t<1?a:b;
-        animations[index]=selected.animation;
-        if(selected.billboard){
-            auto orientation=billboardRotation(selected.angles,properCamera);
-            for(int col=0;col<3;col++)carMatrices[index].columns[col]=orientation.columns[col];
+        MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
+        pass.depthAttachment.texture=s.depthTexture;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionDontCare;pass.depthAttachment.clearDepth=1;
+        if(rear){
+            [e endEncoding];
+            pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
         }
-        for(const auto &[slot,bind]:car.captured.parts){
-            const auto pa=a.parts.find(slot),pb=b.parts.find(slot);
-            if(pa==a.parts.end()||pb==b.parts.end()){
-                // Older root-only recordings still have a valid captured placement.
-                if(!a.parts.empty()||!b.parts.empty()){carVisible[index]=false;break;}
-                partTransforms[index][slot]=carMatrices[index]*partMatrix(bind,bind,0,0);
-            }else partTransforms[index][slot]=carMatrices[index]*partMatrix(pa->second,pb->second,t,forwardTravel(a,b));
+        e=[cb renderCommandEncoderWithDescriptor:pass];
+        [e setViewport:viewport];
+        if(rear){
+            NSUInteger x=floor(viewport.originX),y=floor(viewport.originY);
+            [e setScissorRect:(MTLScissorRect){x,y,(NSUInteger)ceil(viewport.originX+viewport.width)-x,
+                                                   (NSUInteger)ceil(viewport.originY+viewport.height)-y}];
         }
-        if(carVisible[index]){
-            if(car.effect)s.visibleEffects++;
-            else s.visibleCars++;
+        float viewHeight=viewport.height;
+        if(!rear)s.skyActive=false;
+        if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
+            [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
+            [e setFragmentSamplerState:s.skySampler atIndex:0];
+            [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+            auto background=[&](float y,float height,float4 uv,float4 color,id<MTLTexture> texture){
+                if(height<=0)return;
+                FramebufferUniforms quad{(float4){0,1-2*(y+height*.5f)/viewHeight,1,height/viewHeight},uv};
+                [e setVertexBytes:&quad length:sizeof(quad) atIndex:0];[e setFragmentBytes:&color length:sizeof(color) atIndex:0];[e setFragmentTexture:texture?:s.whiteTexture atIndex:0];
+                [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+            };
+            if(s.liveNative&&latest.hasSky&&latest.skyEnabled&&s.skyTexture&&[latest.skyPath isEqual:s.loadedSkyPath]){
+                float sinePitch=-properCamera.columns[1].z;
+                double heading=atan2(-properCamera.columns[0].z,properCamera.columns[2].z)*2048/(2*M_PI);
+                float horizon=0;float4 uv;
+                if(latest.skyKind=="s1"){
+                    double s0=fmod((2047-heading)*.5,512);if(s0<0)s0+=512;
+                    double h=128*sinePitch+latest.skyCenterY-470;
+                    double rows=std::max(0.0,512+std::min(h,0.0)-std::max(0.0,h+512-latest.skyViewLastY));
+                    double extension=320*(aspect/(4.f/3.f)-1)*.5;
+                    horizon=std::clamp((float)(rows/400*viewHeight),0.f,(float)viewHeight);
+                    uv=(float4){(float)((512+s0-extension)/1536),(float)(fabs(h)*.5/256),(float)((320+2*extension)/1536),(float)(rows*.5/256)};
+                }else{
+                    double s0=fmod(2047-heading,1024);if(s0<0)s0+=1024;s0*=.25;
+                    double rows=rear?70:400;
+                    double center=rear?latest.pose.rear.projection.cy:s.projection.cy/1.2;
+                    double h=128*sinePitch+center-470,rawBottom=511-fabs(h),bottom=std::min(rawBottom,rows-1);
+                    double te=std::max(0.0,(rawBottom-(rows-1))*.5);
+                    horizon=std::clamp((float)(bottom/rows*viewHeight),0.f,(float)viewHeight);
+                    double extension=rear?0:159*(aspect/(4.f/3.f)-1)*.5;
+                    uv=(float4){(float)((s0-extension)/256),(float)(fabs(h)*.5/256),(float)((159+2*extension)/256),(float)((255-te-fabs(h)*.5)/256)};
+                }
+                if(rear){uv.x+=uv.z;uv.z=-uv.z;}
+                background(0,horizon,uv,(float4){0,0,0,-1},s.skyTexture);
+                background(horizon,viewHeight-horizon,(float4){0,0,1,1},(float4){latest.skyGround.x,latest.skyGround.y,latest.skyGround.z,1},nil);if(!rear)s.skyActive=true;
+            }else {float3 flat=s.liveNative&&latest.hasSky?latest.skyFlat:(float3){.26f,.42f,.58f};background(0,viewHeight,(float4){0,0,1,1},(float4){flat.x,flat.y,flat.z,1},nil);}
         }
-    }
-    MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
-    pass.depthAttachment.texture=s.depthTexture;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionDontCare;pass.depthAttachment.clearDepth=1;
-    id<MTLCommandBuffer> cb=[s.queue commandBuffer];cb.label=@"Rally preview frame";
-    id<MTLRenderCommandEncoder> e=[cb renderCommandEncoderWithDescriptor:pass];
-    s.skyActive=false;
-    if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
-        [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
-        [e setFragmentSamplerState:s.skySampler atIndex:0];
-        [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
-        auto background=[&](float y,float height,float4 uv,float4 color,id<MTLTexture> texture){
-            if(height<=0)return;
-            FramebufferUniforms quad{(float4){0,1-2*(y+height*.5f)/target.height,1,height/target.height},uv};
-            [e setVertexBytes:&quad length:sizeof(quad) atIndex:0];[e setFragmentBytes:&color length:sizeof(color) atIndex:0];[e setFragmentTexture:texture?:s.whiteTexture atIndex:0];
-            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        [e setRenderPipelineState:s.pipeline];[e setDepthStencilState:s.depthState];[e setFrontFacingWinding:MTLWindingClockwise];[e setCullMode:!rear&&s.cullBackFaces?MTLCullModeBack:MTLCullModeNone];
+        if(!rear)s.reflectionDraws=0;
+        [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
+        auto batchModel=[&](const Batch &b)->float4x4{
+            if(b.instance<0)return placementAt(b.placements,clock);
+            return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
         };
-        if(s.liveNative&&latest.hasSky&&latest.skyEnabled&&s.skyTexture&&[latest.skyPath isEqual:s.loadedSkyPath]){
-            float sinePitch=-properCamera.columns[1].z;
-            double heading=atan2(-properCamera.columns[0].z,properCamera.columns[2].z)*2048/(2*M_PI);
-            float horizon=0;float4 uv;
-            if(latest.skyKind=="s1"){
-                double s0=fmod((2047-heading)*.5,512);if(s0<0)s0+=512;
-                double h=128*sinePitch+latest.skyCenterY-470;
-                double rows=std::max(0.0,512+std::min(h,0.0)-std::max(0.0,h+512-latest.skyViewLastY));
-                double extension=320*(aspect/(4.f/3.f)-1)*.5;
-                horizon=std::clamp((float)(rows/400*target.height),0.f,(float)target.height);
-                uv=(float4){(float)((512+s0-extension)/1536),(float)(fabs(h)*.5/256),(float)((320+2*extension)/1536),(float)(rows*.5/256)};
-            }else{
-                double s0=fmod(2047-heading,1024);if(s0<0)s0+=1024;s0*=.25;
-                double h=128*sinePitch+s.projection.cy/1.2-470,rawBottom=511-fabs(h),bottom=std::min(rawBottom,399.0),te=std::max(0.0,(rawBottom-399)*.5);
-                horizon=std::clamp((float)(bottom/400*target.height),0.f,(float)target.height);
-                double extension=159*(aspect/(4.f/3.f)-1)*.5;
-                uv=(float4){(float)((s0-extension)/256),(float)(fabs(h)*.5/256),(float)((159+2*extension)/256),(float)((255-te-fabs(h)*.5)/256)};
+        auto drawBatch=[&](const Batch &b){
+            if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
+            NSInteger texture=reflectionTexture(b,b.instance>=0?carPhases[(size_t)b.instance]:0);
+            if(!b.animationTextures.empty())texture=animationTexture(b.animationTextures,b.instance<0?b.animation:animations.at(b.instance),clock);
+            BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
+            uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
+            float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias,0};
+            if(!rear&&b.s1Reflection)s.reflectionDraws++;
+            uniforms.model=batchModel(b);
+            // Source-authored zero/folded-normal exceptions retain their previous
+            // two-sided rendering without disabling culling for the rest of a material.
+            [e setCullMode:!rear&&s.cullBackFaces&&!b.doubleSided?MTLCullModeBack:MTLCullModeNone];
+            [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];[e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
+            [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+            [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+            [e setFragmentSamplerState:b.s1Reflection?s.skySampler:s.sampler atIndex:0];
+            [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
+            [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:s.indexBuffer indexBufferOffset:(NSUInteger)b.first*4];
+        };
+        if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend&&!b.decalBias)drawBatch(b);
+        // Road overlays test against the opaque track, without occluding smoke.
+        if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.decalBias)drawBatch(b);
+        std::vector<const Batch *> transparent;
+        if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.blend&&!b.decalBias&&(b.instance<0||carVisible[(size_t)b.instance]))transparent.push_back(&b);
+        auto depth=[&](const Batch *b){float4 local={b->center.x,b->center.y,b->center.z,1};float3 world=(batchModel(*b)*local).xyz;float3 delta=world-eye;return simd_length_squared(delta);};
+        std::sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
+        for(const Batch *b:transparent)drawBatch(*b);
+    };
+    renderView(false,{0,0,(double)target.width,(double)target.height,0,1});
+    s.mirrorActive=false;
+    // The guest framebuffer still contains the race's initial weather. Replace
+    // only the validated mirror crop when a different bank is selected. Keep
+    // the original overlay and all other HUD pixels above the new view.
+    const bool changedWeather=(s.nightActive&&!s.originalNight)||(s.fogActive&&!s.originalFog);
+    if(s.liveNative&&!s.liveSceneOnly&&changedWeather&&latest.pose.rear.valid&&!samples.empty()){
+        for(const auto &rect:latest.hud)if(isRearView(rect)){
+            float scale=(float)target.height/s.framebufferTexture.height;
+            double x=hudLeft(rect,scale,s.framebufferTexture.width,target.width),y=rect.y*scale;
+            double w=rect.width*scale,h=rect.height*scale;
+            if(x>=0&&y>=0&&x+w<=target.width&&y+h<=target.height){
+                renderView(true,{x,y,w,h,0,1});
+                s.mirrorActive=true;
+                [e setViewport:(MTLViewport){0,0,(double)target.width,(double)target.height,0,1}];
+                [e setScissorRect:(MTLScissorRect){0,0,target.width,target.height}];
             }
-            background(0,horizon,uv,(float4){0,0,0,-1},s.skyTexture);
-            background(horizon,target.height-horizon,(float4){0,0,1,1},(float4){latest.skyGround.x,latest.skyGround.y,latest.skyGround.z,1},nil);s.skyActive=true;
-        }else {float3 flat=s.liveNative&&latest.hasSky?latest.skyFlat:(float3){.26f,.42f,.58f};background(0,target.height,(float4){0,0,1,1},(float4){flat.x,flat.y,flat.z,1},nil);}
+            break;
+        }
     }
-    [e setRenderPipelineState:s.pipeline];[e setDepthStencilState:s.depthState];[e setFrontFacingWinding:MTLWindingClockwise];[e setCullMode:s.cullBackFaces?MTLCullModeBack:MTLCullModeNone];
-    s.reflectionDraws=0;
-    [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
-    auto batchModel=[&](const Batch &b)->float4x4{
-        if(b.instance<0)return placementAt(b.placements,clock);
-        return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
-    };
-    auto drawBatch=[&](const Batch &b){
-        if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
-        NSInteger texture=reflectionTexture(b,b.instance>=0?carPhases[(size_t)b.instance]:0);
-        if(!b.animationTextures.empty())texture=animationTexture(b.animationTextures,b.instance<0?b.animation:animations.at(b.instance),clock);
-        BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
-        uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
-        float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias,0};
-        if(b.s1Reflection)s.reflectionDraws++;
-        uniforms.model=batchModel(b);
-        // Source-authored zero/folded-normal exceptions retain their previous
-        // two-sided rendering without disabling culling for the rest of a material.
-        [e setCullMode:s.cullBackFaces&&!b.doubleSided?MTLCullModeBack:MTLCullModeNone];
-        [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];[e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
-        [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
-        [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
-        [e setFragmentSamplerState:b.s1Reflection?s.skySampler:s.sampler atIndex:0];
-        [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
-        [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:s.indexBuffer indexBufferOffset:(NSUInteger)b.first*4];
-    };
-    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend&&!b.decalBias)drawBatch(b);
-    // Road overlays test against the opaque track, without occluding smoke.
-    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.decalBias)drawBatch(b);
-    std::vector<const Batch *> transparent;
-    if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.blend&&!b.decalBias&&(b.instance<0||carVisible[(size_t)b.instance]))transparent.push_back(&b);
-    auto depth=[&](const Batch *b){float4 local={b->center.x,b->center.y,b->center.z,1};float3 world=(batchModel(*b)*local).xyz;float3 delta=world-eye;return simd_length_squared(delta);};
-    std::sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
-    for(const Batch *b:transparent)drawBatch(*b);
     if(s.livePath&&s.framebufferTexture){
         [e setRenderPipelineState:s.framebufferPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];[e setFragmentTexture:s.framebufferTexture atIndex:0];
         float sourceW=s.framebufferTexture.width,sourceH=s.framebufferTexture.height,w=target.width,h=target.height;
@@ -1107,13 +1204,13 @@ struct State {
             [e setVertexBytes:&f length:sizeof(f) atIndex:0];[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
         };
         auto rectangle=[&](float x,float y,float width,float height,float sx,float sy,float sw,float sh){quad(x,y,width,height,(float4){sx/sourceW,sy/sourceH,sw/sourceW,sh/sourceH});};
-        if(s.liveNative&&!s.liveSceneOnly){float scale=h/sourceH;for(const auto &rect:latest.hud){float x=rect.x*scale;if(rect.anchor=="right")x=w-(sourceW-rect.x)*scale;else if(rect.anchor=="center")x=w*.5f+(rect.x-sourceW*.5f)*scale;
-            if(rect.anchor=="stretch")x=0;
+        if(s.liveNative&&!s.liveSceneOnly){float scale=h/sourceH;for(const auto &rect:latest.hud){
+            if(s.mirrorActive&&isRearView(rect))continue;
+            float x=hudLeft(rect,scale,sourceW,w);
             rectangle(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,rect.x,rect.y,rect.width,rect.height);}
             [e setRenderPipelineState:s.overlayPipeline];
-            for(size_t n=0;n<latest.hudLayers.size();n++){const auto &layer=latest.hudLayers[n];const auto &rect=layer.rect;float x=rect.x*scale;
-                if(rect.anchor=="right")x=w-(sourceW-rect.x)*scale;else if(rect.anchor=="center")x=w*.5f+(rect.x-sourceW*.5f)*scale;
-                if(rect.anchor=="stretch")x=0;
+            for(size_t n=0;n<latest.hudLayers.size();n++){const auto &layer=latest.hudLayers[n];const auto &rect=layer.rect;
+                float x=hudLeft(rect,scale,sourceW,w);
                 [e setFragmentTexture:s.hudTextures[n] atIndex:0];quad(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,(float4){0,0,1,1});}}
         else if(!s.liveNative){float scale=std::min(w/sourceW,h/sourceH);rectangle((w-sourceW*scale)*.5f,(h-sourceH*scale)*.5f,sourceW*scale,sourceH*scale,0,0,sourceW,sourceH);}
     }
@@ -1258,6 +1355,7 @@ struct State {
     if(s.drawableWidth&&s.drawableHeight&&s.windowContentHeight&&s.renderHeight)
         result[@"presented_scene_aspect_ratio"]=@(((double)s.renderWidth/s.renderHeight)*(s.windowContentWidth/s.windowContentHeight)/((double)s.drawableWidth/s.drawableHeight));
     result[@"s1_reflection_triangles"]=@(s.reflectionTriangles);result[@"s1_reflection_batches_drawn"]=@(s.reflectionDraws);
+    result[@"weather_mirror_active"]=@(s.mirrorActive);
     result[@"sky_active"]=@(s.skyActive);result[@"hud_alpha_layers"]=@(s.hudTextures.count);result[@"backface_culling"]=@(s.cullBackFaces);result[@"game_aspect_ratio"]=s.renderHeight?@((double)s.renderWidth/s.renderHeight):@0;
     result[@"original_game_view_selected"]=@(s.originalView);result[@"partial_hud_opt_in"]=@(s.allowPartialHud);result[@"hud_coverage"]=s.liveNative&&s.livePartialHud?@"primary-instruments-only":@"complete-or-not-active";result[@"gpu_errors"]=@(s.gpuErrors);if(s.lastGpuError)result[@"last_gpu_error"]=s.lastGpuError;result[@"render_width"]=@(s.renderWidth);result[@"render_height"]=@(s.renderHeight);result[@"render_4k_selected"]=@(s.render4K);result[@"widescreen_selected"]=@(s.widescreen);result[@"extended_distance_selected"]=@(s.extendedDistance);result[@"active_far_plane"]=@(s.activeFarPlane);if(s.drawableWidth){result[@"drawable_width"]=@(s.drawableWidth);result[@"drawable_height"]=@(s.drawableHeight);}
     if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}

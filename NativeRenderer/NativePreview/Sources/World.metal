@@ -11,7 +11,7 @@ struct VertexIn {
 struct ConditionsUniforms {
     float4 weights; // night haze, original fog, reserved, Glide W scale
     float4 fogColor;
-    float4 nightFog;
+    float4 nightTable[16];
     float4 fogTable[16];
 };
 struct Uniforms {
@@ -59,26 +59,23 @@ vertex VertexOut worldVertex(VertexIn v [[stage_in]], constant Uniforms &u [[buf
 }
 // Night artwork is selected from the owned original texture/model banks.
 // Preserve its colors; the original 3dfx night mode only adds black distance haze.
-float originalFogAmount(float depth, constant ConditionsUniforms &conditions) {
+float originalFogAmount(float depth, constant float4 *table) {
     // Original Glide table coordinates (guFogTableIndexToW), interpolated in
     // camera W depth. World-space radial distance is a different fog model.
-    float w=clamp(depth*conditions.weights.w,1.0,52428.0);
+    float w=clamp(depth,1.0,52428.0);
     float exponent=floor(log2(w)),mantissa=w/exp2(exponent);
     uint lane=mantissa>=1.6?3u:mantissa>=4.0/3.0?2u:mantissa>=8.0/7.0?1u:0u;
     uint a=min(uint(exponent)*4u+lane,62u),b=a+1u;
     float wa=exp2(3.0+float(a/4u))/float(8u-a%4u);
     float wb=exp2(3.0+float(b/4u))/float(8u-b%4u);
-    return mix(conditions.fogTable[a/4u][a%4u],conditions.fogTable[b/4u][b%4u],saturate((w-wa)/(wb-wa)));
+    return mix(table[a/4u][a%4u],table[b/4u][b%4u],saturate((w-wa)/(wb-wa)));
 }
-float3 conditionsWorldRGB(float3 color, float distance, float viewDepth, constant ConditionsUniforms &conditions) {
+float3 conditionsWorldRGB(float3 color, float viewDepth, constant ConditionsUniforms &conditions) {
     float night=saturate(conditions.weights.x),fog=saturate(conditions.weights.y);
     if(night<=0 && fog<=0)return color; // Preserve the original Day result exactly.
-    if(night>0){
-        float span=saturate((distance-conditions.nightFog.x)*conditions.nightFog.y);
-        color*=1-span*span*(3-2*span)*night;
-    }
+    if(night>0)color*=1-originalFogAmount(viewDepth,conditions.nightTable)*night;
     if(fog>0){
-        float amount=originalFogAmount(viewDepth,conditions)*fog;
+        float amount=originalFogAmount(viewDepth*conditions.weights.w,conditions.fogTable)*fog;
         color=mix(color,conditions.fogColor.rgb,amount);
     }
     return color;
@@ -95,9 +92,8 @@ fragment float4 worldFragment(VertexOut v [[stage_in]], constant Uniforms &u [[b
     if (color.a < u.options.y) discard_fragment();
     // Original textures contain authored shading. Opaque and keyed world
     // materials both write an opaque result after the key test.
-    float distance=length(v.relativeWorld);
     // Original mode 7 grey light cones use 2*source*destination and disable fog.
-    float3 rgb=abs(u.options.z-2.0)<0.1?color.rgb:conditionsWorldRGB(color.rgb,distance,v.viewDepth,u.conditions);
+    float3 rgb=abs(u.options.z-2.0)<0.1?color.rgb:conditionsWorldRGB(color.rgb,v.viewDepth,u.conditions);
     return float4(rgb, u.options.z > 0.5 ? color.a : 1.0);
 }
 struct FramebufferOut { float4 position [[position]]; float2 uv; };

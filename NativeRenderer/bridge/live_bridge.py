@@ -27,6 +27,7 @@ sys.dont_write_bytecode=True
 
 from asset_jobs import AssetJobs, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
+from live_mirror import LiveMirror
 import original_draw_distance
 import sky_state
 from hud_layers import HudPublisher
@@ -114,6 +115,7 @@ class PoseFeed:
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
         self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
         self.visibility=ViewVisibility(RAM_SIZE)
+        self.mirror=None
         self.epoch_key=None
         self.cache_generation=0
         self.last_clocks=None
@@ -126,6 +128,7 @@ class PoseFeed:
         """Drop resolved race pointers so the next read can acquire raw metadata."""
         self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None;self.epoch_key=None
         self.visibility.reset()
+        self.mirror=None
         self.cache_generation+=1
 
     def ranges(self):
@@ -140,6 +143,8 @@ class PoseFeed:
             if self.effects is not None:
                 result.extend(self.effects.ranges())
             result += self.visibility.ranges(self.owner)
+            if self.mirror is not None:
+                result.extend(self.mirror.ranges())
         result += sky_state.ranges(self.layout)
         result += original_draw_distance.ranges(self.layout,'screamerrally')
         return result
@@ -282,6 +287,8 @@ class PoseFeed:
         except VisibilitySceneChanged:
             self.invalidate()
             raise
+        if self.mirror is not None:
+            self.mirror.update(value, data)
         return value
 
     def capture_race(self,value):
@@ -313,6 +320,7 @@ class PoseFeed:
         self.visibility.prime(memory,owner)
         self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
         self.effects = LiveEffects(memory, "rally")
+        self.mirror = LiveMirror(memory, "rally", owner, cars, self.effects)
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
 
@@ -402,6 +410,7 @@ class Session:
                "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"race_flags":pose.get("flags"),
                "diagnostic_native_attract":self.diagnostic_native_attract,
                "race_state":pose.get("race_state"),"player_telemetry":pose.get("player_telemetry"),
+               "camera_mode":pose.get("camera_mode"),"mirror_camera":pose.get("mirror_camera"),
                "animation_clock":pose.get("animation_clock", 0),
                "original_draw_distance":pose.get("original_draw_distance"),"camera":pose.get("camera"),"instances":pose.get("instances",[]),"hidden_instance_ids":pose.get("hidden_instance_ids",[]),
                "pose_sequence":self.pose_sequence,"assets_ready":ready,
@@ -441,7 +450,8 @@ class Session:
     def retain_pose(self,pose):
         """A heartbeat cannot retimestamp the same completed simulation state."""
         old=self.last_pose or {}
-        keys=("frame_clock_bits","status","flags","scene_key","camera_owner","cache_generation","camera_mode","mirror_enabled","hidden_instance_ids")
+        keys=("frame_clock_bits","status","flags","scene_key","camera_owner","cache_generation",
+              "camera_mode","mirror_enabled","hidden_instance_ids","mirror_camera")
         changed=(any(pose.get(key)!=old.get(key) for key in keys)
                  or bool(pose.get("camera"))!=bool(old.get("camera")))
         if changed:

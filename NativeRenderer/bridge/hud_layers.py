@@ -1,7 +1,7 @@
 """Exact original LFB coverage -> premultiplied transparent native HUD layers.
 
 No color key, inpainting, generated glyphs, or framebuffer rectangles are used
-for ordinary HUD. An optional original mirror view is the only opaque crop.
+for ordinary HUD. The rear camera has a separate viewport with a pixel fallback.
 """
 from pathlib import Path
 import os
@@ -18,15 +18,17 @@ REGIONS = (
     (538, 132, 102, 80, 'right'),
     (469, 320, 171, 160, 'right'),
 )
-MIRROR = (322, 28, 318, 84)
+# 34A72 -> 78ECA supplies grid offsets 322 and 28. The original 3dfx
+# builder (CC642, CC661) adds them BEFORE the half-width and 1.2x lookups.
+MIRROR = (161, 34, 320, 84)
 
 
-def mirror_rectangle(enabled, camera_mode, anchor='right'):
-    """Original ViewMap::mirror: .5*x+322, 1.2*y+28, grid height70."""
+def mirror_rectangle(enabled, camera_mode):
+    """Map the original 640 by 70 rear grid to the centered HUD viewport."""
     if not enabled or camera_mode == 1:
         return []
     x,y,w,h = MIRROR
-    return [dict(x=x,y=y,width=w,height=h,anchor=anchor)]
+    return [dict(x=x,y=y,width=w,height=h,anchor='center')]
 
 
 def _row_runs(alpha):
@@ -45,7 +47,7 @@ def _row_runs(alpha):
 
 @lru_cache(maxsize=2)
 def _ownership_rows(mirror):
-    regions=list(REGIONS)+([(*MIRROR,'right')] if mirror else [])
+    regions=list(REGIONS)+([(*MIRROR,'center')] if mirror else [])
     rows=[]
     for y in range(HEIGHT):
         active=[v for v in regions if v[1]<=y<v[1]+v[3]]
@@ -128,10 +130,9 @@ class HudPublisher:
             temp=path.with_name('.'+path.name+f'.{os.getpid()}.tmp')
             temp.write_bytes(pixels);os.replace(temp,path)
             value['path']=str(path);value['sequence']=sequence;result.append(value)
-        mirror_anchor='center' if analysis['anchor_policy']=='center-safe-area' else 'right'
         hud=dict(schema='screamer-hud/v2',complete=complete,source_width=width,source_height=height,
             format='bgra8-premultiplied',sequence=sequence,layer_revision=self.revision,layers=result,
-            rects=mirror_rectangle(mirror_enabled,camera_mode,mirror_anchor),
+            rects=mirror_rectangle(mirror_enabled,camera_mode),
             verified_empty=not result,provenance='exact Voodoo LFB write coverage; final original framebuffer colors',
             analysis=analysis)
         self.sequence,self.last=identity,hud

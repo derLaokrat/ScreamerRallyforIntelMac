@@ -3,7 +3,8 @@
 
 The game temporarily hides scene entries followed+BF0 (body) and +BF8
 (shadow) in camera modes2/5, then restores them before the frame wait.
-Only body meshes are exported by this bridge. Scene IDs come from the
+This guard validates the body. LiveMirror also checks the shadow and
+the rear camera's independent followed car. Scene IDs come from the
 original index, never proximity or image classification.
 """
 import struct

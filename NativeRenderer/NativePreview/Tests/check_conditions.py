@@ -63,7 +63,8 @@ def main():
         assert abs(values['conditions_fog_weight'] - (expected == 'fog')) < 1e-6, values
         variants[name] = hashlib.sha256(png.read_bytes()).hexdigest()
     assert variants['default'] == variants['day'], 'Default rendering must equal explicit Day'
-    assert variants['night'] == variants['day'], 'Near-field Night must preserve authored art without a global tint'
+    assert variants['night'] != variants['day'], 'CLI did not apply the black Glide table'
+    assert variants['night'] != variants['fog'], 'Night must use black haze'
     assert variants['fog'] != variants['day'], variants
     report = {'passed': True, 'gpu_report': 'conditions-gpu.json',
               'actual_frontend_cli': {'invalid_rejected': True, 'default_equals_day': True,
