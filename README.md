@@ -41,6 +41,11 @@ Installer packages are expanded as data; their installer scripts are not run. Di
 
 Imported content and per-game configuration live in `~/Library/Application Support/Screamer Metal/`, `Screamer 2 Metal/` or `Screamer Rally Metal/`. These support-folder names retain `Metal` for save compatibility. The signed app remains unchanged. See [import and command-line instructions](docs/PUBLISHING.md#importing-owned-game-files).
 
+Each Upgraded launch keeps the three most recent completed sessions for that
+game in `Sessions/` and clears older recognized session caches. Active sessions,
+unrecognized folders, manual captures and incomplete records are skipped.
+Saves in `GameData/`, imported content and launch preferences are separate.
+
 ## Build on macOS
 
 Use an Apple Silicon Mac with Xcode command-line tools, CMake, Ninja, pkgconf and framework Python 3.14. Engine dependencies include SDL2/SDL3, SDL2_image, asio, opusfile, iir1, speexdsp, mt32emu, fluid-synth and libslirp. The tested SDL2 build uses SDL2-compat and loads SDL3. See the [engine recipe](NativeRenderer/Tools/Engine/README.md) and [runtime packaging requirements](NativeRenderer/Tools/Packaging/README.md).

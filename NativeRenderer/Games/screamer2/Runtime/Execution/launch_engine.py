@@ -37,6 +37,10 @@ def main():
  if data.exists()and any(data.iterdir()):require(owner_path.is_file()and all(json.loads(owner_path.read_text()).get(k)==v for k,v in owner.items()),'Existing data folder is not owned by this S2 profile')
  data.mkdir(parents=True,exist_ok=True)
  lock=(data/'.running.lock').open('a+b');fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+ # Private and importable bundles include the shared cache policy.
+ if Path(__file__).with_name('session_cache.py').is_file():
+     from session_cache import prune_sessions
+     prune_sessions(run, data, 'screamer2')
  if not owner_path.exists():publish(owner_path,dict(owner,created_utc=utc()))
  game=data/'Game'
  if not game.exists():
