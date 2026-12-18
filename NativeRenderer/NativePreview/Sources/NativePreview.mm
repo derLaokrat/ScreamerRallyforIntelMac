@@ -21,6 +21,7 @@
 
 using simd::float2; using simd::float3; using simd::float4; using simd::float4x4;
 #include "Conditions.inc"
+#include "FrameMetrics.hpp"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
@@ -610,13 +611,14 @@ struct State {
     uint64_t staleDrawableDrops=0;bool fullScreen=false;
     NSString *scenePath,*reportPath,*sceneName;
     std::mutex metricsLock;
-    std::vector<double> gpuMs,encodeMs,presentedTimes,drawableWaitMs,drawTimes;
+    FrameMetrics::Samples gpuMs,encodeMs,drawableWaitMs,foregroundIntervals;
+    FrameMetrics::Clock drawTimes,displayTargetTimes;
+    FrameMetrics::Presentations presentedTimes;
     uint64_t gpuErrors=0;
     NSString *lastGpuError=nil;
     NSString *displayScheduler=@"MTKView-60";
     std::atomic<bool> foreground{false};std::atomic<uint64_t> foregroundGeneration{0};
     uint64_t foregroundPresented=0,lastForegroundGeneration=UINT64_MAX;double lastForegroundPresent=0;
-    std::vector<double> foregroundIntervals,displayTargetTimes;
     double duration=0,fixedTime=-1;
     dispatch_semaphore_t inFlight=dispatch_semaphore_create(3);
 };
@@ -626,6 +628,7 @@ struct State {
 - (id<MTLCommandBuffer>)encodeTo:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable;
 - (NSDictionary *)metrics;
 - (void)writeReport;
+- (void)writeMetrics:(NSDictionary *)metrics;
 - (void)startLive:(NSString *)path input:(NSString *)input;
 - (void)publishInput;
 - (void)releaseInput;
@@ -1342,12 +1345,12 @@ struct State {
         [drawable addPresentedHandler:^(id<MTLDrawable> d) {
             PreviewRenderer *strongSelf=weakSelf;if (!strongSelf) return;
             std::lock_guard<std::mutex> guard(strongSelf->state->metricsLock);
-            if (d.presentedTime>0) strongSelf->state->presentedTimes.push_back(d.presentedTime);
+            if (d.presentedTime>0) strongSelf->state->presentedTimes.add(d.presentedTime);
             State &present=*strongSelf->state;
             if(wasForeground&&present.foreground.load()&&generation==present.foregroundGeneration.load()&&d.presentedTime>0){
                 if(generation!=present.lastForegroundGeneration){present.lastForegroundGeneration=generation;present.lastForegroundPresent=0;}
                 if(d.presentedTime>present.lastForegroundPresent){
-                    if(present.lastForegroundPresent>0)present.foregroundIntervals.push_back((d.presentedTime-present.lastForegroundPresent)*1000);
+                    if(present.lastForegroundPresent>0)present.foregroundIntervals.add((d.presentedTime-present.lastForegroundPresent)*1000);
                     present.lastForegroundPresent=d.presentedTime;present.foregroundPresented++;
                 }
             }
@@ -1360,9 +1363,9 @@ struct State {
         PreviewRenderer *strongSelf=weakSelf;
         if (strongSelf) {
             State &ss=*strongSelf->state;std::lock_guard<std::mutex> guard(ss.metricsLock);
-            if (completed.status==MTLCommandBufferStatusCompleted && completed.GPUEndTime>=completed.GPUStartTime) ss.gpuMs.push_back((completed.GPUEndTime-completed.GPUStartTime)*1000);
+            if (completed.status==MTLCommandBufferStatusCompleted && completed.GPUEndTime>=completed.GPUStartTime) ss.gpuMs.add((completed.GPUEndTime-completed.GPUStartTime)*1000);
             if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors==1)fprintf(stderr,"Metal frame failed: %s\n",ss.lastGpuError.UTF8String);}
-            ss.encodeMs.push_back(encoded);dispatch_semaphore_signal(ss.inFlight);
+            ss.encodeMs.add(encoded);dispatch_semaphore_signal(ss.inFlight);
         }
     }];
     if(s.livePath){if(s.liveNative)s.nativeFrames++;else s.fallbackFrames++;}
@@ -1379,7 +1382,7 @@ struct State {
 }
 - (void)renderDrawable:(id<CAMetalDrawable>)d inView:(MTKView *)view callbackAt:(double)begin drawableWait:(double)wait {
     @autoreleasepool {
-        {std::lock_guard<std::mutex> guard(state->metricsLock);state->drawTimes.push_back(begin);state->drawableWaitMs.push_back(wait);}
+        {std::lock_guard<std::mutex> guard(state->metricsLock);state->drawTimes.add(begin);state->drawableWaitMs.add(wait);}
         CGSize expected=synchronizeGameDrawable(view);
         NSSize points=[view convertRect:view.bounds toView:nil].size;
         state->windowContentWidth=points.width;state->windowContentHeight=points.height;
@@ -1428,20 +1431,16 @@ struct State {
             state->lastTitle=nowSeconds();NSDictionary *m=[self metrics];
             NSString *title=state->livePath?applicationTitle():state->sceneName;
             if(state->livePath&&!state->liveNative)view.window.title=[NSString stringWithFormat:@"%@ — Original view",title];
-            else view.window.title=[NSString stringWithFormat:@"%@ — Metal • %.1f FPS • %lux%lu",title,[m[@"presented_fps"] doubleValue],(unsigned long)state->renderWidth,(unsigned long)state->renderHeight];
-            if(state->livePath&&state->reportPath)[self writeReport];
+            else view.window.title=[NSString stringWithFormat:@"%@ — Metal • %.1f FPS • %lux%lu",title,[m[@"recent_presented_fps"] doubleValue],(unsigned long)state->renderWidth,(unsigned long)state->renderHeight];
+            if(state->livePath&&state->reportPath)[self writeMetrics:m];
         }
     }
 }
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {(void)view;(void)size;}
 - (NSDictionary *)metrics {
     State &s=*state;std::lock_guard<std::mutex> guard(s.metricsLock);
-    std::vector<double> intervals;auto times=s.presentedTimes;std::sort(times.begin(),times.end());
-    times.erase(std::unique(times.begin(),times.end()),times.end());
-    for (size_t i=1;i<times.size();i++) if (times[i]>times[i-1]) intervals.push_back((times[i]-times[i-1])*1000);
-    double fps=times.size()>1 ? (times.size()-1)/(times.back()-times.front()) : 0;
-    double gpu=0;for (double x:s.gpuMs)gpu+=x;if (!s.gpuMs.empty())gpu/=s.gpuMs.size();
-    NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(times.size()),@"presented_fps":@(fps),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(gpu),@"gpu_p95_ms":@(percentile(s.gpuMs,.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs,.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(std::count_if(s.cars.begin(),s.cars.end(),[](const auto &c){return !c.effect;})),@"visible_cars":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
+    auto intervals=s.presentedTimes.intervals();
+    NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(s.presentedTimes.session.count),@"presented_fps":@(s.presentedTimes.session.hz()),@"recent_presented_fps":@(s.presentedTimes.recentHz()),@"metrics_window_samples":@(FrameMetrics::window),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(s.gpuMs.mean()),@"gpu_p95_ms":@(percentile(s.gpuMs.values(),.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs.values(),.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(std::count_if(s.cars.begin(),s.cars.end(),[](const auto &c){return !c.effect;})),@"visible_cars":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
     result[@"conditions_preset"]=[NSString stringWithUTF8String:Conditions::key(s.conditionsTransition.target)];
     result[@"conditions_night_weight"]=@(s.conditionsWeights.x);result[@"conditions_fog_weight"]=@(s.conditionsWeights.y);
     result[@"conditions_applied"]=@(s.conditionsApplied);result[@"conditions_physics"]=@"visual only; original clocks and handling unchanged";
@@ -1472,19 +1471,21 @@ struct State {
     result[@"original_game_view_selected"]=@(s.originalView);result[@"partial_hud_opt_in"]=@(s.allowPartialHud);result[@"hud_coverage"]=s.liveNative&&s.livePartialHud?@"primary-instruments-only":@"complete-or-not-active";result[@"gpu_errors"]=@(s.gpuErrors);if(s.lastGpuError)result[@"last_gpu_error"]=s.lastGpuError;result[@"render_width"]=@(s.renderWidth);result[@"render_height"]=@(s.renderHeight);result[@"render_4k_selected"]=@(s.render4K);result[@"widescreen_selected"]=@(s.widescreen);result[@"extended_distance_selected"]=@(s.extendedDistance);result[@"active_far_plane"]=@(s.activeFarPlane);if(s.drawableWidth){result[@"drawable_width"]=@(s.drawableWidth);result[@"drawable_height"]=@(s.drawableHeight);}
     if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
     if(s.diagnosticCapture){result[@"diagnostic_capture_replay"]=@YES;result[@"physics_execution"]=@"none: immutable captured pose used for diagnostic comparison";}
-    result[@"draw_callbacks"]=@(s.drawTimes.size());
-    result[@"draw_callback_hz"]=@(s.drawTimes.size()>1?(s.drawTimes.size()-1)/(s.drawTimes.back()-s.drawTimes.front()):0);
-    result[@"drawable_wait_p95_ms"]=@(percentile(s.drawableWaitMs,.95));
-    double foregroundMs=0;for(double interval:s.foregroundIntervals)foregroundMs+=interval;
+    result[@"draw_callbacks"]=@(s.drawTimes.count);
+    result[@"draw_callback_hz"]=@(s.drawTimes.hz());
+    result[@"drawable_wait_p95_ms"]=@(percentile(s.drawableWaitMs.values(),.95));
     result[@"foreground_presented_frames"]=@(s.foregroundPresented);
-    result[@"foreground_presented_fps"]=@(foregroundMs>0?s.foregroundIntervals.size()*1000/foregroundMs:0);
-    result[@"foreground_present_interval_p95_ms"]=@(percentile(s.foregroundIntervals,.95));
+    result[@"foreground_presented_fps"]=@(s.foregroundIntervals.sum>0?1000/s.foregroundIntervals.mean():0);
+    result[@"foreground_present_interval_p95_ms"]=@(percentile(s.foregroundIntervals.values(),.95));
     result[@"display_scheduler"]=s.displayScheduler;
-    result[@"display_target_hz"]=@(s.displayTargetTimes.size()>1?(s.displayTargetTimes.size()-1)/(s.displayTargetTimes.back()-s.displayTargetTimes.front()):0);
+    result[@"display_target_hz"]=@(s.displayTargetTimes.hz());
     return result;
 }
 - (void)writeReport {
-    NSDictionary *m=[self metrics];NSData *d=[NSJSONSerialization dataWithJSONObject:m options:NSJSONWritingPrettyPrinted error:nil];
+    [self writeMetrics:[self metrics]];
+}
+- (void)writeMetrics:(NSDictionary *)m {
+    NSData *d=[NSJSONSerialization dataWithJSONObject:m options:NSJSONWritingPrettyPrinted error:nil];
     if (state->reportPath) [d writeToFile:state->reportPath atomically:YES];
     fprintf(stdout,"%s\n",[[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] UTF8String]);
 }
@@ -1514,7 +1515,7 @@ API_AVAILABLE(macos(14.0))
     (void)link;@autoreleasepool{
         double begin=nowSeconds();PreviewRenderer *renderer=self.renderer;MTKView *view=self.view;if(!renderer||!view)return;
         {std::lock_guard<std::mutex> guard(renderer->state->metricsLock);auto &times=renderer->state->displayTargetTimes;
-            if(update.targetPresentationTimestamp>0&&(times.empty()||update.targetPresentationTimestamp>times.back()))times.push_back(update.targetPresentationTimestamp);}
+            if(update.targetPresentationTimestamp>0&&update.targetPresentationTimestamp>times.last)times.add(update.targetPresentationTimestamp);}
         // The display link supplies the drawable. Never ask MTKView/currentDrawable
         // or CAMetalLayer/nextDrawable from this path.
         [renderer renderDrawable:update.drawable inView:view callbackAt:begin drawableWait:0];
