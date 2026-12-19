@@ -1,10 +1,11 @@
 """Synthetic regressions: no emulator, sockets or game input."""
 import io
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import types
 import unittest
-from unittest.mock import Mock
-from live_s1 import Bridge,NotReady,camera_pose,coalesce
+from unittest.mock import Mock,patch
+from live_s1 import Bridge,NotReady,camera_pose,coalesce,publish
 import struct
 import json
 
@@ -15,6 +16,99 @@ class Guards(unittest.TestCase):
         bridge=Bridge(args);bridge.scene_key=('MAP1',100,200,300);bridge.model_bases=[1234]
         bridge.cached_actors=[{'model':0,'guest_address':500,'list_index':0}];bridge.assets={'epoch':'old'};bridge.pose={'camera':{}}
         return bridge
+    def transition(self):
+        b=self.bridge()
+        b.a.diagnostic_read_only=False
+        b.graphics.installed=True
+        b.pose=dict(status='race',scene_key=b.scene_key,original_hud_mode=2,
+                    camera={'position':[0,0,0]},sample_monotonic_ns=980_000_000)
+        b.exact_hud=dict(width=640,height=480,stride=2560,coverage='original-ram-byte-writes',
+                         sequence=9,capture_ns=980_000_000,original_hud_mode=2,assets_epoch='old',path='digital')
+        return b,dict(b.pose,sample_monotonic_ns=995_000_000,original_hud_mode=1)
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_worker_preserves_published_pixels_across_skipped_hud_captures(self,clock):
+        b,cockpit=self.transition()
+        template=b.exact_hud
+        b.exact_hud=None
+        with TemporaryDirectory() as folder,patch('live_s1.LiveAPI') as api, \
+                patch('live_s1.S1NativeGraphics') as graphics:
+            b.a.state=Path(folder)/'state.json'
+            api.return_value.frame.return_value=(b'frame',{'sequence':1})
+
+            def capture(sequence,mode):
+                meta=dict(template,sequence=sequence,original_hud_mode=mode)
+                graphics.return_value.hud.return_value=(str(sequence).encode(),meta)
+                with patch.object(b.hud_wake,'wait',side_effect=lambda _:setattr(b,'stop',True)):
+                    b.frame_worker()
+                b.stop=False
+
+            def check_pixels(state,sequence):
+                layer=state['hud']['layers'][0]
+                self.assertEqual(layer['sequence'],sequence)
+                self.assertEqual(Path(layer['path']).read_bytes(),str(sequence).encode())
+
+            capture(9,2)
+            publish(b.a.state,b.state(synchronize=True))
+            # The worker can lap the four files before the camera catches up.
+            for sequence in (13,14,15,16,17,21):
+                capture(sequence,1)
+                self.assertIsNone(b.state(synchronize=True))
+                check_pixels(json.loads(b.a.state.read_bytes()),9)
+
+            b.accept_pose(cockpit,True)
+            incoming=b.state(synchronize=True)
+            # More captures can arrive between state selection and JSON replace.
+            for sequence in range(22,33):
+                capture(sequence,1)
+                check_pixels(json.loads(b.a.state.read_bytes()),9)
+                check_pixels(incoming,21)
+            publish(b.a.state,incoming)
+            check_pixels(json.loads(b.a.state.read_bytes()),21)
+            check_pixels(b.state(synchronize=True),32)
+            self.assertLessEqual(len(list((Path(folder)/'frames').glob('hud-*.bgra'))),4)
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_view_switch_wakes_worker_and_accepts_only_matching_capture(self,clock):
+        b,pose=self.transition()
+        self.assertEqual(b.state(synchronize=True)['mode'],'race')
+        b.accept_pose(pose,True)
+        self.assertIsNone(b.state(synchronize=True))
+        self.assertTrue(b.hud_wake.is_set())
+        clock.return_value+=40_000_000
+        self.assertIsNone(b.state(synchronize=True))
+        b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit')
+        state=b.state(synchronize=True)
+        self.assertEqual(state['mode'],'race')
+        self.assertEqual(state['hud']['layers'][0]['path'],'cockpit')
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_hud_can_lead_camera_but_invalid_pairs_never_delay_fallback(self,clock):
+        b,pose=self.transition()
+        b.state(synchronize=True)
+        b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit')
+        self.assertIsNone(b.state(synchronize=True))
+        b.accept_pose(pose,True)
+        self.assertTrue(b.state(synchronize=True)['hud']['complete'])
+        b.exact_hud=dict(b.exact_hud,assets_epoch='wrong',original_hud_mode=2)
+        self.assertEqual(b.state(synchronize=True)['mode'],'framebuffer')
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_view_only_switch_timeout_cannot_reuse_digital_or_advance_clock(self,clock):
+        b,pose=self.transition()
+        b.state(synchronize=True)
+        b.accept_pose(pose,False)
+        b.accept_pose(pose,False)
+        self.assertIsNone(b.state(synchronize=True))
+        clock.return_value+=70_000_000
+        state=b.state(synchronize=True)
+        self.assertEqual(state['sample_monotonic_ns'],980_000_000)
+        self.assertEqual(state['original_hud_mode'],1)
+        self.assertEqual(state['mode'],'framebuffer')
+        self.assertFalse(state['hud']['complete'])
+        b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit')
+        self.assertEqual(b.state(synchronize=True)['mode'],'race')
+
     def test_same_map_actor_pointer_replacement_invalidates_all_assets(self):
         b=self.bridge();old=b.scene_key
         with self.assertRaises(NotReady):b.guard_actor(b.cached_actors[0],600,1234,0)
