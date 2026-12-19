@@ -120,7 +120,7 @@ def write_array(path,values):
 
 
 def palette_effect_rgba(index,palette):
-    """Reconstruct MAPn.SMG's authored E0 ramps before VGA quantization.
+    """Legacy RGBA preview for readers without indexed destination blending.
 
     STARTH CDBB4 indexes SMG[texture_byte * 256 + destination_index].
     The 64 original rows fade to white (0..31), black (32..47), or the
@@ -146,7 +146,7 @@ class Scene:
         raw,entries,read=archive(game/self.archive_name)
         require(sha(raw)==ARCHIVE_SHA[track],'Unrecognized original track archive hash')
         self.bank,self.grid,self.mlb,self.col=(read(f'MAP{track}.{ext}') for ext in ('UNR','MMP','MLB','COL'))
-        smg=read(f'MAP{track}.SMG');require(len(smg)==64*256,'Invalid original palette-effect table')
+        self.smg=read(f'MAP{track}.SMG');require(len(self.smg)==64*256,'Invalid original palette-effect table')
         size,self.model_count=unpack(self.bank,'<2I',0)
         require(0<self.model_count<=4096,'Invalid model bank count')
         self.model_data=8+4*self.model_count
@@ -185,10 +185,10 @@ class Scene:
             'format_research':'S1/README.md and original STARTH.EXE disassembly',
             'convention_source':'https://github.com/Rick-Barber/ScreamerRally-Recomp',
             'source_license':'GPL-3.0-only',
-            'palette_effects':{'original_smg_sha256':sha(smg),
+            'palette_effects':{'original_smg_sha256':sha(self.smg),
                 'original_kernel':'STARTH CDBB4 / CDCA7: SMG[texture_byte*256+destination_index]',
                 'destination_shading':'STARTH CCD99 / 258D0: C0 remaps destination RGB × 0.6 before palette quantization',
-                'reconstruction':'E0 straight alpha reproduces white0..31/31, black32..47/15, gold48..63/15 ramps before original VGA palette quantization'}}
+                'reconstruction':'E0 original mask row and SMG table, nearest RGB666 destination index'}}
         self.visual_source=None;self.visual_parts={};self.visual_matches={}
         if visual_track is not None and visual_track!=track:
             require(track==1 and visual_track==4,'Only original Palm Town day/night assets are compatible')
@@ -211,7 +211,7 @@ class Scene:
             self.provenance['visual_variant']={
                 'original_track':visual_track,'archive_sha256':ARCHIVE_SHA[visual_track],
                 'policy':'Original MAP1 geometry, grid, IDs and placements; compatible named MAP4 surfaces only',
-                'palette_effects':'E0 straight alpha reconstructs original SMG ramps before palette quantization'}
+                'palette_effects':'E0 uses the visual source track palette and SMG table'}
 
     def surface(self,part,polygon):
         """Choose only an unambiguous original night material for this surface."""
@@ -335,21 +335,32 @@ class Scene:
         if key in self.texture_ids:
             return self.texture_ids[key]
         pixels=bytearray()
+        rows=bytearray()
         for y in range(h):
-            for color in source.mlb[pointer+256*y:pointer+256*y+w]:
+            line=source.mlb[pointer+256*y:pointer+256*y+w]
+            if effect:rows.extend(line)
+            for color in line:
                 pixels.extend(palette_effect_rgba(color,source.palette) if effect else
                               (*source.palette[color],0 if keyed and color==0 else 255))
         encoded=png(w,h,bytes(pixels))
         ident=len(self.textures);path=f'textures/{ident:04d}.png'
         (self.output/path).write_bytes(encoded)
         self.textures.append({'path':path,'width':w,'height':h,'sha256':sha(encoded),
-            'source':'MLB E0 SMG ramp mask, true-color reconstruction before palette quantization' if effect else 'MLB indexed8 + original COL RGB666',
+            'source':'MLB E0 mask with original COL and SMG destination table' if effect else 'MLB indexed8 + original COL RGB666',
             'source_track':source.track,'source_frame_offset':pointer,
             'source_row_stride':256,'source_declared_width':declared_w,'source_declared_height':declared_h,
             'alpha':'original SMG ramp strength' if effect else 'index0 keyed' if keyed else 'opaque','frame_index':index})
         if effect:
-            # ImageIO/MTKTextureLoader premultiplies PNG RGB. Preserve the
-            # original straight target color for the GPU's alpha blend pass.
+            # Keep the straight RGBA fallback for older readers. The Metal
+            # path reads original, unfiltered row numbers, including zeros.
+            row_path=f'textures/{ident:04d}.r8'
+            table_path=f'textures/track{source.track}.col-smg'
+            (self.output/row_path).write_bytes(rows)
+            table=source.col+source.smg
+            if not (self.output/table_path).exists():
+                (self.output/table_path).write_bytes(table)
+            self.textures[-1].update(smg_rows=row_path,smg_rows_sha256=sha(rows),
+                                     smg_table=table_path,smg_table_sha256=sha(table))
             raw_path=f'textures/{ident:04d}.rgba'
             (self.output/raw_path).write_bytes(pixels)
             self.textures[-1].update(rgba_file=raw_path,rgba_sha256=sha(pixels))
@@ -496,7 +507,7 @@ class Scene:
         write_array(self.output/'normals.bin',self.normals)
         scene={'schema':'screamer-scene/v1','title':f'Screamer (1995): original track {self.track}',
             'prototype':'Original scene with animation tables for Metal. Game simulation runs separately.',
-            'motion_version':MOTION_VERSION,
+            'motion_version':MOTION_VERSION,'smg_version':1,
             'provenance':self.provenance,'coordinates':{'handedness':'left','up':'+Y','units':'original game world units','vertices':'world positions except transform_frames batches in part-local space','winding':'original polygon order'},
             'vertices':{'file':'vertices.bin','count':len(self.vertices)//9,'stride':36,'format':'float32-le',
                 'attributes':{'position':{'offset':0,'components':3},'uv':{'offset':12,'components':2},'rgba':{'offset':20,'components':4}}},
@@ -508,7 +519,7 @@ class Scene:
                 'textures':len(self.textures),'unsupported_triangles_by_type':dict(self.unsupported)},
             'limitations':['World geometry and original animation tables; actors and overlays are supplied separately.',
                 'A0 opaque reflections retain original authored normals and256-stride environment tiles; renderer must implement s1-reflection texgen.',
-                'E0 SMG fades and C0 destination shading are reconstructed before original palette quantization.',
+                'E0 uses the nearest palette entry for filtered destination colors. C0 shading remains true-color.',
                 'UV normalization raw/256, flat-polygon palette index and transform conventions need original-frame calibration.',
                 'An orbit inspection camera is a host view of original geometry, not an original captured game camera.'],
             'files_sha256':{name:sha((self.output/name).read_bytes()) for name in ('vertices.bin','indices.bin','normals.bin')}}

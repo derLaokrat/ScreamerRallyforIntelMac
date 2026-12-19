@@ -30,6 +30,8 @@ class OriginalEffects(unittest.TestCase):
             scene=Scene.__new__(Scene);scene.output=Path(folder)
             (scene.output/'textures').mkdir();scene.track=1;scene.phase=0
             scene.mlb=bytes([0,31,32,41]);scene.palette=[(2,3,4)]*256
+            scene.col=bytes([2,3,4])*256
+            scene.smg=bytes(range(256))*64
             scene.texture_ids={};scene.textures=[]
             material={'type':0xe0,'frames':[0],'width':4,'height':1}
             self.assertEqual(scene.texture(material,-1),0)
@@ -37,6 +39,13 @@ class OriginalEffects(unittest.TestCase):
             self.assertEqual((scene.output/entry['rgba_file']).read_bytes(),
                              bytes([255,255,255,0,255,255,255,255,0,0,0,0,0,0,0,153]))
             self.assertEqual((entry['width'],entry['height']),(4,1))
+            self.assertEqual((scene.output/entry['smg_rows']).read_bytes(),scene.mlb)
+            self.assertEqual((scene.output/entry['smg_table']).read_bytes(),scene.col+scene.smg)
+            scene.mlb=bytes([63,48])+bytes(254)+bytes([33,1])
+            material.update(width=2,height=2)
+            entry=scene.textures[scene.texture(material,-1)]
+            self.assertEqual((scene.output/entry['smg_rows']).read_bytes(),bytes([63,48,33,1]))
+            self.assertEqual(entry['smg_table'],scene.textures[0]['smg_table'])
 
     def part(self):
         return {'name':'original-building','vertices':[(0,0,0),(8,0,0),(0,8,0)],
