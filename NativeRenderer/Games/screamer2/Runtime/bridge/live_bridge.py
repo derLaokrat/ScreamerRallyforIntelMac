@@ -139,6 +139,14 @@ def hud_for_phase(profile,phase,camera_mode,frame,flags=0):
     return {key:value for key,value in selected.items()if key!="camera_overrides"}
 
 
+def cockpit_center(view_height):
+    # SetView at 23931 uses the car's viewport height, before the frame wait
+    # restores the full 400-row grid. The 56dd8 helper truncates toward zero.
+    if not 0 < view_height <= 400:
+        raise NotReady("Cockpit view height is changing")
+    return (view_height * 65 // 100) * 1.2
+
+
 class PoseFeed:
     def __init__(self,api,layout):
         self.api,self.layout=api,layout
@@ -171,7 +179,7 @@ class PoseFeed:
         if self.camera_address is not None:
             result += [(self.camera_address,24),(a["scene"],(max(int(item["id"].split(":")[1]) for item in self.cars)+1)*28)]
             if self.owner is not None and self.owner+0xAE8<=RAM_SIZE:
-                result += [(self.owner+0xAE4,4)]
+                result += [(self.owner+0xAE4,4),(self.owner+0x1C,4)]
             result.extend(live_parts.ranges(self.cars, self.car_layout))
             if self.effects is not None:
                 result.extend(self.effects.ranges())
@@ -284,6 +292,10 @@ class PoseFeed:
             value["camera"]["projection_source"]="live main-view globals at original frame wait; fixed256 focal from verified projection code"
         value["camera"]["guest_address"]=self.camera_address
         value["camera"]["source_view"]="main-view"
+        if value["camera_mode"] == 6 and not flags_value & 0x40:
+            view_height = struct.unpack("<I", data[self.owner + 0x1C])[0]
+            value["camera"]["projection"]["cy"] = cockpit_center(view_height)
+            value["camera"]["projection_source"] = "S2 cockpit SetView from live owner height"
         table=data[a["scene"]]
         for original in self.cars:
             entry=int(original["id"].split(":")[1]);pointer=struct.unpack_from("<I",table,entry*28+12)[0]
