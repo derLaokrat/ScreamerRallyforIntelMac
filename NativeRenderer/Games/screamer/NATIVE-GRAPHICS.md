@@ -45,8 +45,9 @@ absolute epoch; the engine agent checked libc++ steady_clock against Mach time.
 1. Install guarded engine hooks with original drawing enabled.
 2. Export/load the current scene and obtain a race pose less than 150 ms old.
 3. A fresh frontend confirms current assets loaded and native view requested.
-4. Send one 600 ms bootstrap lease for this asset epoch/HUD mode. This permits
-   bypassing the original world raster before the first exact HUD is available.
+4. Digital views get one 600 ms bootstrap lease per asset epoch to bypass
+   the software world raster while waiting for the first exact HUD. F2 waits
+   for its own exact dashboard before it can present a native frame.
 5. The unchanged original HUD runs and its exact byte-write coverage becomes a
    transparent BGRA layer. Once frontend native rendering also reports ready,
    renew the engine lease every 150 ms.
@@ -82,15 +83,19 @@ bytes are published independently from the complete original framebuffer:
 The initial HUD stays centered at its original aspect ratio; world rendering can
 remain 16:9. There are no opaque rectangle fallbacks. The old partial HUD profile
 remains available as historical evidence but is not used for normal native
-eligibility. Current native gameplay eligibility is restricted to original HUD
-mode 2 to match the frozen engine guard. Other views use the original framebuffer.
+eligibility. The engine only skips the software polygon pass in digital HUD mode 2.
+In F2 (mode 1) the engine still draws a complete fallback frame. Metal uses
+the original projected camera, sky and transparent dashboard over the native
+world, including curved trim outside the centered 4:3 art. Changing HUD mode
+resets pose interpolation. A missing, stale or mismatched cockpit layer
+keeps the software frame visible until the instruments are ready.
 Normal intro/attract modes also use original rendering; diagnostic read-only
 attract geometry remains available for the existing offscreen validation tools.
 
 ## Validation and remaining limits
 
 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_native_graphics test_live_s1`
-passes all 41 tests. They cover strict heartbeat provenance, bootstrap expiry,
+runs the bridge tests. They cover strict heartbeat provenance, bootstrap expiry,
 scene changes, original-view/disconnect handling, stale HUD rejection after native
 success, exact-alpha layer publication, and original actor/asset guards. No game
 inputs, sockets, or emulator execution occur in these tests.
@@ -102,7 +107,7 @@ This bounded run did not reproduce a crash. It does not prove every old wall-imp
 The bad-span trigger in the original rasterizer remains undiagnosed. Selecting
 Original View or losing the native lease deliberately restores that renderer, so
 its previous crash can still recur there. Special
-palette effects, cockpit native eligibility, and widescreen HUD anchoring
+palette effects and widescreen HUD anchoring
 remain separate work. No S1 physics constants or timing routines were changed.
 
 ## Original sky

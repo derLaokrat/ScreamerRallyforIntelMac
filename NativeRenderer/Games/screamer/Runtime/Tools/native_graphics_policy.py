@@ -13,7 +13,15 @@ FRONTEND_MAX_AGE_NS=300_000_000
 HUD_MAX_AGE_NS=250_000_000
 POSE_MAX_AGE_NS=150_000_000
 BOOTSTRAP_NS=600_000_000
-SUPPORTED_HUD_MODES={2}
+COCKPIT_HUD=1
+DIGITAL_HUD=2
+SUPPORTED_HUD_MODES={COCKPIT_HUD,DIGITAL_HUD}
+
+
+def race_view_supported(mode, exact):
+    # Digital views can bootstrap an exact capture. A cockpit first needs
+    # the matching dashboard so no world-only frame can cover its dials.
+    return type(mode) is int and (mode==DIGITAL_HUD or (mode==COCKPIT_HUD and exact))
 
 
 def frontend_heartbeat(path,epoch,assets_epoch,now):
@@ -60,7 +68,7 @@ class GraphicsPolicy:
         stamp=pose.get('sample_monotonic_ns',0)
         if not isinstance(stamp,int) or not 0<=now-stamp<=POSE_MAX_AGE_NS:return off('Original race pose is stale')
         mode=pose.get('original_hud_mode')
-        if mode not in SUPPORTED_HUD_MODES:return off('Original view requires framebuffer fallback')
+        if type(mode) is not int or mode not in SUPPORTED_HUD_MODES:return off('Original view requires framebuffer fallback')
         if not frontend or not frontend['native_render_requested'] or not frontend['native_assets_ready']:
             return off('Native frontend is unavailable or original view was requested')
         key=(assets['epoch'],mode)
@@ -68,6 +76,9 @@ class GraphicsPolicy:
         if exact and frontend['native_renderer_ready']:
             self.attempted.add(key);self.bootstrap_key=None;self.bootstrap_until=0
             return {'ready':True,'phase':'native','reason':None,'renew':True}
+        # F2 captures its exact dashboard while the software backend is
+        # running. Never bootstrap across a camera or instrument change.
+        if mode==COCKPIT_HUD:return off('Waiting for the matching cockpit HUD and native frame')
         if key==self.bootstrap_key and now<self.bootstrap_until:
             return {'ready':True,'phase':'bootstrap','reason':'Waiting for the first exact original HUD and native frame','renew':False,'bootstrap_id':key}
         if key not in self.attempted:

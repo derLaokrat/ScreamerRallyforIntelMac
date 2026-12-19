@@ -151,7 +151,7 @@ struct LiveFrame {
     NSString *skyPath=nil;std::string skyKind="rally";float skyCenterY=260,skyViewLastY=400;bool skyEnabled=false;float3 skyGround={0,0,0},skyFlat={0,0,0};
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
     std::set<std::string> rearHidden;
-    int cameraMode=-1;
+    int cameraMode=-1, screamerHudMode=-1;
     bool screamer2=false;
     NightAssets night;
     FogAssets fog;
@@ -400,7 +400,9 @@ static bool hasPositionStrip(const HudLayer &layer, NSData *pixels, bool s2) {
 }
 
 static bool extendDashboard(const LiveFrame &frame, const HudRect &rect, float margin) {
-    return margin > 0 && frame.screamer2 && frame.mode=="race" && frame.cameraMode==6 &&
+    bool cockpit=(frame.screamer2 && frame.cameraMode==6) ||
+                 (frame.skyKind=="s1" && frame.screamerHudMode==1);
+    return margin > 0 && cockpit && frame.mode=="race" &&
            frame.hudComplete && rect.anchor=="center" && rect.x==0 && rect.y==0 &&
            rect.width==640 && rect.height==480 && frame.frameWidth==640 && frame.frameHeight==480;
 }
@@ -523,6 +525,10 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
     }
     frame.screamer2=[j[@"profile"] isEqual:@"screamer2-3dfx-v1"];
     if([j[@"camera_mode"] isKindOfClass:NSNumber.class])frame.cameraMode=[j[@"camera_mode"] intValue];
+    // S1 publishes its view as a HUD mode. The S2/Rally camera numbers
+    // also select night haze, so keep the two numbering schemes separate.
+    if(frame.skyKind=="s1" && [j[@"original_hud_mode"] isKindOfClass:NSNumber.class])
+        frame.screamerHudMode=[j[@"original_hud_mode"] intValue];
     frame.cullBackFaces=[j[@"cull_back_faces"] boolValue];frame.diagnosticCapture=[j[@"diagnostic_capture_replay"] boolValue];
     auto readHidden=[](NSDictionary *view,std::set<std::string> &ids){
         NSArray *hidden=view[@"hidden_instance_ids"]?:@[];
@@ -991,6 +997,7 @@ struct State {
         // Never blend a bumper camera with a frame where its car was visible.
         if(!s.liveFrames.empty()&&(frame.hiddenInstanceIds!=s.liveFrames.back().hiddenInstanceIds||
                 frame.rearHidden!=s.liveFrames.back().rearHidden||frame.cameraMode!=s.liveFrames.back().cameraMode||
+                frame.screamerHudMode!=s.liveFrames.back().screamerHudMode||
                 frame.assetsEpoch!=s.liveFrames.back().assetsEpoch||frame.mode!=s.liveFrames.back().mode))
             s.liveFrames.clear();
         if(!s.liveFrames.empty())learnWheelRates(s.liveFrames.back().pose,frame.pose);

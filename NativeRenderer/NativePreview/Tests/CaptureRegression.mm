@@ -69,6 +69,9 @@ static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame f
         ![s.loadedWorldScene isEqual:@(frame.worldScene.c_str())] ||
         ![s.loadedCarsScene isEqual:@(frame.carsScene.c_str())])
         throw std::runtime_error("Expected the captured native scene without guest fallback");
+    if (frame.skyKind == "s1" && frame.screamerHudMode == 1 &&
+        (!s.skyActive || std::abs(s.projection.cy - frame.skyCenterY * 1.2f) > .01f))
+        throw std::runtime_error("Cockpit sky and native projection are misaligned");
     NSString *out = [path.stringByDeletingLastPathComponent
         stringByAppendingPathComponent:wide ? @"wide" : @"render"];
     NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];

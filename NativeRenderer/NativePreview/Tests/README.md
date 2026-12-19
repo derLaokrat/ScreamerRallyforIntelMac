@@ -85,15 +85,19 @@ matching game archives to regenerate car artwork. The original capture omitted
 the active cockpit height. For these fixtures the runner supplies the measured
 height for each selection to the production projection function.
 
-The default run checks 28 focused frames. It freezes each matched pose and
+The default run checks 43 focused frames. It freezes each matched pose and
 requires native Metal output. The tests compare the road, team paint, particles,
 window tint and HUD shading against the original framebuffer. Spectator detail
 uses adjacent-row contrast. A separate 1280 × 720 render tests both dashboard
 seams and outer edges because the original has no widescreen reference.
 
-Add `--all` to replay all 359 matched race frames in `measurements.csv`.
+Add `--all` to replay all 374 matched race frames in `measurements.csv`.
+This includes 15 Screamer F2 frames where build 18 only displayed the
+original framebuffer. Replay uses their saved camera, sky and exact HUD layer
+to check the native windshield, instrument pixels and widescreen trim.
+These frames have no previous native score.
 The runner checks the position strip in every Screamer 2 and Rally frame. For
-every game it excludes HUD rectangles and nontransparent layer pixels, checks
+the 359 previous native renders it excludes HUD rectangles and nontransparent layer pixels, checks
 the remaining pixel count and rejects any frame whose mean absolute RGB error
 exceeds build 18 by more than one level on a 0–255 scale. The output directory
 contains `results.json`, rendered PNGs and raw frames.

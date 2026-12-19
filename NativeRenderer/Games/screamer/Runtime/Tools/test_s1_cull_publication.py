@@ -27,7 +27,7 @@ class OriginalS1CullPublication(unittest.TestCase):
         request.assert_not_called()
 
     @patch('live_s1.LiveAPI.request',side_effect=AssertionError('No emulator request permitted'))
-    def test_culling_does_not_bypass_unsupported_view_fallback(self,request):
+    def test_culling_does_not_bypass_mismatched_cockpit_hud_fallback(self,request):
         bridge=self.bridge();bridge.pose['original_hud_mode']=1;state=bridge.state()
         self.assertEqual(state['mode'],'framebuffer');self.assertFalse(state['hud']['complete'])
         self.assertIs(state.get('cull_back_faces'),True)
