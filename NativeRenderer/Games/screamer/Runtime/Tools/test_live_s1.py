@@ -1,10 +1,11 @@
 """Synthetic regressions: no emulator, sockets or game input."""
 import io
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import types
 import unittest
 from unittest.mock import Mock,patch
-from live_s1 import Bridge,NotReady,camera_pose,coalesce
+from live_s1 import Bridge,NotReady,camera_pose,coalesce,publish
 import struct
 import json
 
@@ -24,6 +25,48 @@ class Guards(unittest.TestCase):
         b.exact_hud=dict(width=640,height=480,stride=2560,coverage='original-ram-byte-writes',
                          sequence=9,capture_ns=980_000_000,original_hud_mode=2,assets_epoch='old',path='digital')
         return b,dict(b.pose,sample_monotonic_ns=995_000_000,original_hud_mode=1)
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_worker_preserves_published_pixels_across_skipped_hud_captures(self,clock):
+        b,cockpit=self.transition()
+        template=b.exact_hud
+        b.exact_hud=None
+        with TemporaryDirectory() as folder,patch('live_s1.LiveAPI') as api, \
+                patch('live_s1.S1NativeGraphics') as graphics:
+            b.a.state=Path(folder)/'state.json'
+            api.return_value.frame.return_value=(b'frame',{'sequence':1})
+
+            def capture(sequence,mode):
+                meta=dict(template,sequence=sequence,original_hud_mode=mode)
+                graphics.return_value.hud.return_value=(str(sequence).encode(),meta)
+                with patch.object(b.hud_wake,'wait',side_effect=lambda _:setattr(b,'stop',True)):
+                    b.frame_worker()
+                b.stop=False
+
+            def check_pixels(state,sequence):
+                layer=state['hud']['layers'][0]
+                self.assertEqual(layer['sequence'],sequence)
+                self.assertEqual(Path(layer['path']).read_bytes(),str(sequence).encode())
+
+            capture(9,2)
+            publish(b.a.state,b.state(synchronize=True))
+            # The worker can lap the four files before the camera catches up.
+            for sequence in (13,14,15,16,17,21):
+                capture(sequence,1)
+                self.assertIsNone(b.state(synchronize=True))
+                check_pixels(json.loads(b.a.state.read_bytes()),9)
+
+            b.accept_pose(cockpit,True)
+            incoming=b.state(synchronize=True)
+            # More captures can arrive between state selection and JSON replace.
+            for sequence in range(22,33):
+                capture(sequence,1)
+                check_pixels(json.loads(b.a.state.read_bytes()),9)
+                check_pixels(incoming,21)
+            publish(b.a.state,incoming)
+            check_pixels(json.loads(b.a.state.read_bytes()),21)
+            check_pixels(b.state(synchronize=True),32)
+            self.assertLessEqual(len(list((Path(folder)/'frames').glob('hud-*.bgra'))),4)
 
     @patch('live_s1.now_ns',return_value=1_000_000_000)
     def test_view_switch_wakes_worker_and_accepts_only_matching_capture(self,clock):

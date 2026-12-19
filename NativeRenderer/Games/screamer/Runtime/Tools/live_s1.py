@@ -20,6 +20,7 @@ from native_graphics_policy import GraphicsPolicy,frontend_heartbeat,exact_hud_r
 
 
 HUD_POLL_HZ=30
+HUD_SLOTS=4
 
 def atomic(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -91,6 +92,8 @@ class Bridge:
         self.graphics_status=None;self.graphics_error=None;self.bootstrap_sent=None
         self.graphics_decision={'ready':False,'phase':'fallback','reason':'Waiting for original S1 layout','renew':True}
         self.hud_wake=threading.Event()
+        self.hud_lock=threading.Lock()
+        self.pinned_hud_paths=()
         self.last_pair=None
         self.exact_hud=None;self.exact_hud_error=None;self.assets_since=0;self.sky_palette=None
         self.generation=0
@@ -177,6 +180,28 @@ class Bridge:
             if self.graphics.installed:self.graphics.control(False)
         except (OSError,ValueError,KeyError):pass
 
+    def store_hud(self,assets,raw,meta):
+        sequence=meta['sequence']
+        with self.hud_lock:
+            previous=self.exact_hud
+            if (assets is not self.assets or meta['capture_ns']<self.assets_since
+                    or (previous and sequence<=previous['sequence'])):
+                return
+            # The sole writer can release the lock for I/O. Until it installs
+            # this capture, the publisher can only select the previous one.
+            protected=set(self.pinned_hud_paths)
+            if previous:protected.add(previous['path'])
+        for offset in range(HUD_SLOTS):
+            path=self.a.state.parent/'frames'/f"hud-{(sequence+offset)%HUD_SLOTS}.bgra"
+            if str(path) not in protected:break
+        else:
+            raise ValueError('No free HUD slot')
+        atomic(path,raw)
+        with self.hud_lock:
+            if assets is self.assets:
+                self.exact_hud=dict(meta,path=str(path),assets_epoch=assets['epoch'])
+                self.exact_hud_error=None
+
     def frame_worker(self):
         api=LiveAPI(self.a.base_url,.4)
         hud_api=S1NativeGraphics(LiveAPI(self.a.base_url,.3))
@@ -185,16 +210,9 @@ class Bridge:
             self.hud_wake.clear()
             assets=self.assets
             if not self.a.diagnostic_read_only and assets:
-                epoch=assets['epoch']
                 try:
                     raw,meta=hud_api.hud()
-                    previous=self.exact_hud
-                    if (assets is self.assets and meta['capture_ns']>=self.assets_since
-                            and (not previous or meta['sequence']>previous['sequence'])):
-                        path=self.a.state.parent/'frames'/f"hud-{meta['sequence']%4}.bgra";atomic(path,raw)
-                        if assets is self.assets:
-                            self.exact_hud=dict(meta,path=str(path),assets_epoch=epoch)
-                            self.exact_hud_error=None
+                    self.store_hud(assets,raw,meta)
                 except (OSError,ValueError,KeyError) as e:self.exact_hud_error=str(e)
             try:
                 raw,meta=api.frame()
@@ -349,9 +367,14 @@ class Bridge:
     def state(self,*,synchronize=False):
         pose=self.pose or {};now=now_ns();age=(now-pose.get('sample_monotonic_ns',now))/1e9
         ready=bool(self.assets and pose.get('camera') and pose.get('status') in {'race','attract'} and age<.15)
-        h=self.exact_hud
-        exact=exact_hud_ready(h,pose.get('original_hud_mode'),
-            self.assets.get('epoch') if self.assets else None,self.assets_since,now)
+        with self.hud_lock:
+            h=self.exact_hud
+            exact=exact_hud_ready(h,pose.get('original_hud_mode'),
+                self.assets.get('epoch') if self.assets else None,self.assets_since,now)
+            # The outgoing JSON still refers to the previous path until the
+            # new state is atomically published. Deferrals keep both pins.
+            if exact and h['path'] not in self.pinned_hud_paths:
+                self.pinned_hud_paths=(h['path'],)+self.pinned_hud_paths[:1]
         if synchronize and self.defer_transition(pose,h,exact,ready,now):return None
         hud={'complete':False,'primary_hud_validated':False,'rects':[],'layers':[],
              'missing':['Waiting for exact original HUD byte-write coverage.']}
