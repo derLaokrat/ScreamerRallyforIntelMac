@@ -88,6 +88,8 @@ class Bridge:
         self.graphics=S1NativeGraphics(LiveAPI(args.base_url,.3));self.graphics_policy=GraphicsPolicy()
         self.graphics_status=None;self.graphics_error=None;self.bootstrap_sent=None
         self.graphics_decision={'ready':False,'phase':'fallback','reason':'Waiting for original S1 layout','renew':True}
+        self.hud_wake=threading.Event()
+        self.hud_changed=threading.Condition()
         self.exact_hud=None;self.exact_hud_error=None;self.assets_since=0;self.sky_palette=None
         self.generation=0
         self.retry_after=0
@@ -178,22 +180,53 @@ class Bridge:
         hud_api=S1NativeGraphics(LiveAPI(self.a.base_url,.3))
         while not self.stop:
             before=time.monotonic()
+            self.hud_wake.clear()
+            assets=self.assets
+            if not self.a.diagnostic_read_only and assets:
+                epoch=assets['epoch']
+                try:
+                    raw,meta=hud_api.hud()
+                    previous=self.exact_hud
+                    if (assets is self.assets and meta['capture_ns']>=self.assets_since
+                            and (not previous or meta['sequence']>previous['sequence'])):
+                        path=self.a.state.parent/'frames'/f"hud-{meta['sequence']%4}.bgra";atomic(path,raw)
+                        with self.hud_changed:
+                            if assets is self.assets:
+                                self.exact_hud=dict(meta,path=str(path),assets_epoch=epoch)
+                                self.exact_hud_error=None
+                                self.hud_changed.notify_all()
+                except (OSError,ValueError,KeyError) as e:self.exact_hud_error=str(e)
             try:
                 raw,meta=api.frame()
                 if self.frame is None or meta['sequence']!=self.frame['sequence']:
                     path=self.a.state.parent/'frames'/f"frame-{meta['sequence']%4}.bgra";atomic(path,raw)
                     self.frame=dict(meta,path=str(path));self.frame_error=None
             except (OSError,ValueError,KeyError) as e:self.frame_error=str(e)
-            if not self.a.diagnostic_read_only and self.assets:
-                epoch=self.assets['epoch']
-                try:
-                    raw,meta=hud_api.hud()
-                    if (self.assets and self.assets['epoch']==epoch and meta['capture_ns']>=self.assets_since
-                            and (not self.exact_hud or meta['sequence']!=self.exact_hud['sequence'])):
-                        path=self.a.state.parent/'frames'/f"hud-{meta['sequence']%4}.bgra";atomic(path,raw)
-                        self.exact_hud=dict(meta,path=str(path),assets_epoch=epoch);self.exact_hud_error=None
-                except (OSError,ValueError,KeyError) as e:self.exact_hud_error=str(e)
-            time.sleep(max(.002,1/30-(time.monotonic()-before)))
+            self.hud_wake.wait(max(.002,1/30-(time.monotonic()-before)))
+
+    def accept_pose(self,pose,clock_changed):
+        previous=self.pose
+        same_race=(previous is not None and pose['status']==previous['status']
+                   and pose['scene_key']==previous['scene_key'])
+        mode=pose.get('original_hud_mode')
+        switching=same_race and mode!=previous.get('original_hud_mode')
+        if same_race and not clock_changed:
+            if not switching:return
+            # A view change alone does not advance the simulation clock.
+            pose=dict(pose,sample_monotonic_ns=previous['sample_monotonic_ns'])
+        self.pose=pose
+        if (not switching or mode not in SUPPORTED_HUD_MODES or pose['status']!='race'
+                or self.a.diagnostic_read_only or not self.assets or not self.graphics.installed):
+            return
+        # Wake the sole HUD writer immediately. Wait at most one display period
+        # on the host side only. A miss still takes the normal guarded fallback.
+        epoch=self.assets['epoch']
+        def matched():
+            return exact_hud_ready(self.exact_hud,mode,epoch,self.assets_since,now_ns())
+        with self.hud_changed:
+            if not matched():
+                self.hud_wake.set()
+                self.hud_changed.wait_for(matched,timeout=1/60)
 
     def load_layout(self):
         if self.layout or not self.a.layout.is_file():return
@@ -301,12 +334,12 @@ class Bridge:
     def state(self):
         pose=self.pose or {};now=now_ns();age=(now-pose.get('sample_monotonic_ns',now))/1e9
         ready=bool(self.assets and pose.get('camera') and pose.get('status') in {'race','attract'} and age<.15)
-        exact=exact_hud_ready(self.exact_hud,pose.get('original_hud_mode'),
+        h=self.exact_hud
+        exact=exact_hud_ready(h,pose.get('original_hud_mode'),
             self.assets.get('epoch') if self.assets else None,self.assets_since,now)
         hud={'complete':False,'primary_hud_validated':False,'rects':[],'layers':[],
              'missing':['Waiting for exact original HUD byte-write coverage.']}
         if exact:
-            h=self.exact_hud
             hud={'complete':True,'primary_hud_validated':True,'source_width':640,'source_height':480,
                 'pixel_aspect_already_applied':True,'rects':[],
                 'layers':[{'path':h['path'],'format':'bgra8','premultiplied':True,'x':0,'y':0,'width':640,'height':480,
@@ -368,8 +401,7 @@ class Bridge:
                             self.last_clock=pose['clock_bits'];self.transitions+=1
                             self.last_time=pose['sample_monotonic_ns']
                             if self.first_time is None:self.first_time=self.last_time
-                        if changed or self.pose is None or pose['status']!=self.pose['status'] or pose['scene_key']!=self.pose['scene_key']:
-                            self.pose=pose
+                        self.accept_pose(pose,changed)
                         self.last_error=None;self.last_wait_status=None
                 except NotReady as e:
                     self.record_wait(e)

@@ -3,7 +3,7 @@ import io
 from pathlib import Path
 import types
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 from live_s1 import Bridge,NotReady,camera_pose,coalesce
 import struct
 import json
@@ -15,6 +15,51 @@ class Guards(unittest.TestCase):
         bridge=Bridge(args);bridge.scene_key=('MAP1',100,200,300);bridge.model_bases=[1234]
         bridge.cached_actors=[{'model':0,'guest_address':500,'list_index':0}];bridge.assets={'epoch':'old'};bridge.pose={'camera':{}}
         return bridge
+    def transition(self):
+        b=self.bridge()
+        b.a.diagnostic_read_only=False
+        b.graphics.installed=True
+        b.pose=dict(status='race',scene_key=b.scene_key,original_hud_mode=2,
+                    camera={'position':[0,0,0]},sample_monotonic_ns=980_000_000)
+        b.exact_hud=dict(width=640,height=480,stride=2560,coverage='original-ram-byte-writes',
+                         sequence=9,capture_ns=980_000_000,original_hud_mode=2,assets_epoch='old',path='digital')
+        return b,dict(b.pose,sample_monotonic_ns=995_000_000,original_hud_mode=1)
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_view_switch_wakes_worker_and_accepts_only_matching_capture(self,clock):
+        b,pose=self.transition()
+        def arrival(predicate,timeout):
+            self.assertLessEqual(timeout,1/60)
+            self.assertTrue(b.hud_wake.is_set())
+            self.assertFalse(predicate())
+            b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit',assets_epoch='wrong')
+            self.assertFalse(predicate())
+            b.exact_hud=dict(b.exact_hud,assets_epoch='old',capture_ns=995_000_000)
+            self.assertTrue(predicate())
+            return True
+        with patch.object(b.hud_changed,'wait_for',side_effect=arrival) as wait:
+            b.accept_pose(pose,True)
+            b.accept_pose(pose,True)
+            wait.assert_called_once()
+        state=b.state()
+        self.assertEqual(state['mode'],'race')
+        self.assertEqual(state['hud']['layers'][0]['path'],'cockpit')
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_view_only_switch_timeout_cannot_reuse_digital_or_advance_clock(self,clock):
+        b,pose=self.transition()
+        with patch.object(b.hud_changed,'wait_for',return_value=False) as wait:
+            b.accept_pose(pose,False)
+            b.accept_pose(pose,False)
+            wait.assert_called_once()
+        state=b.state()
+        self.assertEqual(state['sample_monotonic_ns'],980_000_000)
+        self.assertEqual(state['original_hud_mode'],1)
+        self.assertEqual(state['mode'],'framebuffer')
+        self.assertFalse(state['hud']['complete'])
+        b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit')
+        self.assertEqual(b.state()['mode'],'race')
+
     def test_same_map_actor_pointer_replacement_invalidates_all_assets(self):
         b=self.bridge();old=b.scene_key
         with self.assertRaises(NotReady):b.guard_actor(b.cached_actors[0],600,1234,0)
