@@ -67,3 +67,20 @@ and a subsequent change in frame rate. The title shows the most recent 240
 presentations. Reports retain session-wide counts, average rates and mean GPU
 time. Percentiles use up to 240 recent samples per series. The report exposes
 this limit as `metrics_window_samples` and the title rate as `recent_presented_fps`.
+
+### Private visual comparisons
+
+On an Apple Silicon Mac, run the following from the repository root with the
+original build 18 audit directory still in place. Use a new output name each time.
+
+```sh
+python3 -B NativeRenderer/NativePreview/Tests/check_captures.py \
+  NativeRenderer/build-visual-audit-b18 NativeRenderer/build-visual-check-01
+```
+
+Each case needs its original `shots/NNN/shot.json`, framebuffer, alpha layers
+and the referenced scene cache. The runner checks the bracket of matching game
+reads, freezes one live pose, requires native output and measures RGB differences
+in selected regions against the guest framebuffer. It never launches the game.
+Keep all inputs, generated PNGs and raw frames private and outside Git. Hosted CI
+uses synthetic tests and can compile the harness without the private captures.

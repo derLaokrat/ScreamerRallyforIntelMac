@@ -94,6 +94,18 @@ class Guards(unittest.TestCase):
   table=bytearray(values[a['scene']]);struct.pack_into('<I',table,12,0x600000);values[a['scene']]=bytes(table)
   values[0x600000]=struct.pack('<2I',10,0)+bytes(28)
   return feed,values
+ def test_cockpit_uses_car_height_even_after_main_view_restored(self):
+  feed,values=self.cached_fixture()
+  for key,value in (("flags",1),("view_width",640),("view_height",400),("center_y",260),("current_camera",feed.camera_address)):
+   values[feed.address[key]]=struct.pack("<I",value)
+  for mode,height,cy in ((6,266,206.4),(6,268,208.8),(2,266,312),(4,268,312)):
+   values[feed.owner+0xAE4]=struct.pack("<I",mode)
+   values[feed.owner+0x1C]=struct.pack("<I",height)
+   self.assertAlmostEqual(feed.read()["camera"]["projection"]["cy"],cy)
+  values[feed.owner+0xAE4]=struct.pack("<I",6)
+  for height in (0,401):
+   values[feed.owner+0x1C]=struct.pack("<I",height)
+   with self.assertRaises(NotReady):feed.read()
  def test_same_key_pointer_model_and_billboard_replacements_retire_cache(self):
   for change in ('pointer','model','billboard'):
    with self.subTest(change=change):
