@@ -51,7 +51,7 @@ enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multipl
 struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque;
     int partSlot=-1;
     float decalBias=0;
-    float particleBias=0;
+    float layerBias=0;
     bool grandstand=false;
     int32_t animation=-1;
     std::vector<float4x4> placements={};
@@ -89,6 +89,21 @@ static bool isGrandstand(NSDictionary *batch) {
         case 6: return offset == 432;
         default: return false;
     }
+}
+
+// Original 3dfx cars draw a translucent tint over coincident environment
+// triangles. Different triangulations can put one side of a pane just
+// behind its reflection. Offset the tint in clip depth only, and keep it
+// in the sorted transparency pass so other solid surfaces still occlude it.
+static void separateWindowTint(std::vector<Batch> &batches) {
+    std::set<std::pair<NSInteger,int>> reflective;
+    for (const auto &b : batches)
+        if (b.instance >= 0 && b.partSlot >= 0 && b.s1Reflection)
+            reflective.emplace(b.instance,b.partSlot);
+    for (auto &b : batches)
+        if (b.blendMode == BlendMode::Alpha && !b.decalBias && !b.layerBias &&
+            reflective.count({b.instance,b.partSlot}))
+            b.layerBias = .5f;
 }
 
 struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312,nearZ=128; };
@@ -362,6 +377,28 @@ static float hudLeft(const HudRect &rect,float scale,float sourceWidth,float wid
     return rect.x*scale;
 }
 
+// The position strip is darkened by the original 3D pass. LFB coverage
+// contains its markers and solid three-row baseline. Only shade a verified
+// strip, never copy the old sky into the live view.
+static bool hasPositionStrip(const HudLayer &layer, NSData *pixels, bool s2) {
+    const auto &r=layer.rect;
+    int baseline=s2 ? 25 : 29;
+    if (r.anchor!="center" || r.x!=floorf(r.x) || r.y!=floorf(r.y) ||
+        r.x>220 || r.x+r.width<420 || r.y>baseline-15 || r.y+r.height<baseline+3 ||
+        layer.stride<4*r.width || pixels.length!=layer.stride*(NSUInteger)r.height) return false;
+    auto alpha=[&](int x,int y){
+        auto bytes=static_cast<const uint8_t *>(pixels.bytes);
+        return bytes[(y-(int)r.y)*layer.stride+4*(x-(int)r.x)+3];
+    };
+    int empty=0;
+    for(int x=220;x<420;x++){
+        for(int y=baseline;y<baseline+3;y++)
+            if(alpha(x,y)!=255)return false;
+        if(alpha(x,baseline-5)==0)empty++;
+    }
+    return empty>=64;
+}
+
 static bool extendDashboard(const LiveFrame &frame, const HudRect &rect, float margin) {
     return margin > 0 && frame.screamer2 && frame.mode=="race" && frame.cameraMode==6 &&
            frame.hudComplete && rect.anchor=="center" && rect.x==0 && rect.y==0 &&
@@ -607,7 +644,8 @@ struct State {
     id<MTLSamplerState> skySampler,grandstandSampler;
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
     NSMutableArray<id<MTLTexture>> *textures;
-    id<MTLTexture> whiteTexture,depthTexture;
+    id<MTLTexture> whiteTexture,depthTexture,stripShade;
+    bool positionStrip=false;
     id<MTLTexture> render4KTexture;
     id<MTLTexture> widescreenTexture,skyTexture;
     NSString *loadedSkyPath=nil,*hudEpoch=nil;uint64_t loadedHudSequence=UINT64_MAX;
@@ -792,7 +830,7 @@ struct State {
             auto &b=s.batches.back();
             NSString *effect=batch[@"effect"];
             b.decalBias=decalDepthBias(effect,blendMode,high-low);
-            b.particleBias=particleDepthBias(effect,blendMode,high-low);
+            b.layerBias=particleDepthBias(effect,blendMode,high-low);
             if(b.decalBias||[effect isEqual:@"smoke"]||s.cars.at(b.instance).captured.billboard)b.doubleSided=true;
             if(batch[@"part_slot"]){
                 b.partSlot=integerField(batch[@"part_slot"],0,64);
@@ -802,10 +840,15 @@ struct State {
             if(s.batches.back().s1Reflection)s.batches.back().reflectionTextures=reflectionTextures(batch,[cj[@"textures"] count],textureBase);
         }
     }
+    separateWindowTint(s.batches);
     for(const auto &batch:s.batches)if(batch.s1Reflection)s.reflectionTriangles+=batch.count/3;
     MTLTextureDescriptor *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];
     s.whiteTexture=[s.device newTextureWithDescriptor:td];uint32_t white=0xffffffff;
     [s.whiteTexture replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&white bytesPerRow:4];
+    // Matched frames retain approximately 61% of the backdrop under the strip.
+    const uint8_t shade[4]={0,0,0,100};
+    s.stripShade=[s.device newTextureWithDescriptor:td];
+    [s.stripShade replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:shade bytesPerRow:4];
     NSError *error=nil;NSString *source=[NSString stringWithContentsOfFile:shader encoding:NSUTF8StringEncoding error:&error];
     id<MTLLibrary> library=source ? [s.device newLibraryWithSource:source options:nil error:&error] : nil;
     if (!library) throw std::runtime_error([[NSString stringWithFormat:@"Metal shader compilation failed: %@",error.localizedDescription] UTF8String]);
@@ -1072,14 +1115,17 @@ struct State {
         if(texture){s.skyTexture=texture;s.loadedSkyPath=frame.skyPath;}
     }
     if(frame.hudLayers.empty()){
-        s.hudTextures=nil;s.loadedHudLayout.clear();s.hudLayersReady=true;return;
+        s.positionStrip=false;s.hudTextures=nil;s.loadedHudLayout.clear();s.hudLayersReady=true;return;
     }
     if(s.hudLayersReady&&frame.hudSequence==s.loadedHudSequence&&[epoch isEqual:s.hudEpoch]
        &&s.hudTextures.count==frame.hudLayers.size()&&sameHudLayout(frame.hudLayers,s.loadedHudLayout))return;
+    s.positionStrip=false;
     s.hudLayersReady=false;NSMutableArray<id<MTLTexture>> *textures=[NSMutableArray array];
     for(const auto &layer:frame.hudLayers){
         NSData *pixels=[NSData dataWithContentsOfFile:layer.path];NSUInteger width=(NSUInteger)layer.rect.width,height=(NSUInteger)layer.rect.height;
         if(pixels.length!=layer.stride*height)return;
+        if(frame.frameWidth==640 && frame.frameHeight==480 && frame.skyKind!="s1" &&
+           hasPositionStrip(layer,pixels,frame.screamer2))s.positionStrip=true;
         MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];d.storageMode=MTLStorageModeShared;
         id<MTLTexture> texture=[s.device newTextureWithDescriptor:d];if(!texture)return;
         [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:pixels.bytes bytesPerRow:layer.stride];[textures addObject:texture];
@@ -1318,7 +1364,7 @@ struct State {
             }
             BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
             uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
-            float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias+b.particleBias,0};
+            float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias+b.layerBias,0};
             if(!rear&&b.s1Reflection)s.reflectionDraws++;
             uniforms.model=batchModel(b);
             // Source-authored zero/folded-normal exceptions retain their previous
@@ -1375,6 +1421,11 @@ struct State {
             float x=hudLeft(rect,scale,sourceW,w);
             rectangle(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,rect.x,rect.y,rect.width,rect.height);}
             [e setRenderPipelineState:s.overlayPipeline];
+            if(s.positionStrip && latest.mode=="race" && latest.hudComplete){
+                [e setFragmentTexture:s.stripShade atIndex:0];
+                quad((w-sourceW*scale)*.5f+216*scale,(latest.screamer2?10:14)*scale,
+                     209*scale,15*scale,(float4){0,0,1,1});
+            }
             for(size_t n=0;n<latest.hudLayers.size();n++){const auto &layer=latest.hudLayers[n];const auto &rect=layer.rect;
                 float x=hudLeft(rect,scale,sourceW,w);
                 [e setFragmentTexture:s.hudTextures[n] atIndex:0];
