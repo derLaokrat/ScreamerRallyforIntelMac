@@ -255,6 +255,7 @@ def source_proof():
               ROOT / 'NativePreview/Sources/Conditions.inc',
               ROOT / 'NativePreview/Sources/Motion.inc',
               ROOT / 'NativePreview/Sources/FrameMetrics.hpp',
+              ROOT / 'NativePreview/Sources/S1Palette.hpp',
               ROOT / 'NativePreview/Sources/World.metal', ROOT / 'Launcher/Launcher.m',
               ROOT / 'Launcher/FirstLaunchImport.inc', Path(__file__).resolve(),
               ROOT / 'Tools/Execution/session_cache.py',

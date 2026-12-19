@@ -415,7 +415,7 @@ class Bridge:
                 'completed_frame_wait_misses':self.wait_misses},
             'last_wait_status':self.last_wait_status,
             'error':self.last_error,'limitations':['Native racing supports the cockpit and digital HUD. Other views retain the original framebuffer.',
-                'E0 SMG fades and C0 destination shading are reconstructed before palette quantization. Native camera verified against original projected vertices.',
+                'E0 maps filtered colors to the nearest palette entry. C0 shading remains true-color. Native camera verified against original projected vertices.',
                 'Mode guard identifies original scene frame but does not yet distinguish player race from automatic intro/demo.']}
 
     def run(self):

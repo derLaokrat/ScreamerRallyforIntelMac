@@ -46,6 +46,14 @@ def wheel_slots(ram,base,count):
     return tuple(slots)
 
 
+def reflection_phase(ram,pointer):
+    # While a race loads, the phase can still hold uninitialized data. Use
+    # the same first-frame fallback for export and live poses. A0 exports
+    # every frame so the next valid phase can select its real texture.
+    phase=u32(ram,pointer+0x3c)
+    return phase if phase<65536 else 0
+
+
 def actors(ram,physical):
     table=u32(ram,physical(LINKS['models']));model_bases=[]
     for i in range(4096):
@@ -69,7 +77,7 @@ def actors(ram,physical):
             'position':list(struct.unpack_from('<3i',ram,pointer+8)),
             'angles':list(struct.unpack_from('<3i',ram,pointer+0x14)),
             'animation':struct.unpack_from('<i',ram,pointer+0x20)[0],
-            'reflection_phase':u32(ram,pointer+0x3c)})
+            'reflection_phase':reflection_phase(ram,pointer)})
     return model_bases,result
 
 
@@ -96,16 +104,13 @@ def part_pose(ram,actor,slot,camera_angles=None):
         root_angles=((x-cx)&2047,-(y-cy+1024)&2047,(2047-cz)&2047)
     root=rotation(root_angles);part=rotation(angles)
     combined=[[sum(root[row][k]*part[k][col] for k in range(3)) for col in range(3)] for row in range(3)]
-    phase=u32(ram,actor['guest_address']+0x3c)
     pose={'id':actor['id']+f':part:{slot}','model':actor['model'],'name':actor['id']+f':part:{slot}',
         'position':transform(root,actor['position'],position),'rotation':[v for row in combined for v in row],
         'angles':list(angles),'original_root':actor['id'],'part_slot':slot,
         'wheel':slot in actor.get('wheel_slots',()),
         'animation':struct.unpack_from('<i',ram,actor['guest_address']+0x20)[0],
         'reflection_scroll':reflection_scroll(ram,actor),
-        # Non-reflective actors may leave this field unused. The original A0
-        # material binding separately validates real reflection phases.
-        'reflection_phase':phase if phase<65536 else 0}
+        'reflection_phase':reflection_phase(ram,actor['guest_address'])}
     if pose['wheel']:
         # The renderer needs the chassis frame to separate axle spin from
         # chassis yaw. Retain the combined world pose for older readers.
@@ -155,7 +160,7 @@ class DynamicScene(Scene):
         scene['statistics'].update(actor_roots=len(self.actors),dynamic_part_instances=len(scene['dynamic_instances']))
         scene['limitations']=['Original actor and part geometry, materials and captured world transforms; live bridge must update matching id+model poses.',
             'A0 opaque reflections retain authored per-vertex normals and original live actor reflection scroll; the renderer implements s1-reflection texgen.',
-            'E0 SMG fades and C0 destination shading are reconstructed before palette quantization.',
+            'E0 maps filtered colors to the nearest palette entry. C0 shading remains true-color.',
             'Live texture selection requires the original signed actor animation and guest animation clock.',
             'Sky and original overlays require separate composition.']
         (self.output/'scene.json').write_text(json.dumps(scene,indent=2)+'\n')
@@ -163,8 +168,11 @@ class DynamicScene(Scene):
 
 
 def motion_world(game,track,world,folder):
-    """Upgrade pre-animation imports inside the private export job only."""
-    if json.loads(world.read_bytes()).get('motion_version')==MOTION_VERSION:
+    """Upgrade old animation or E0 assets in the private job, never in place."""
+    scene=json.loads(world.read_bytes())
+    old_effects=scene.get('smg_version')!=1 and any(
+        batch.get('source_material_type')==0xe0 for batch in scene.get('batches',()))
+    if scene.get('motion_version')==MOTION_VERSION and not old_effects:
         return world
     Scene(game,track,folder/'World').export()
     return folder/'World/scene.json'

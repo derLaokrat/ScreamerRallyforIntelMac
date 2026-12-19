@@ -22,6 +22,7 @@
 using simd::float2; using simd::float3; using simd::float4; using simd::float4x4;
 #include "Conditions.inc"
 #include "FrameMetrics.hpp"
+#include "S1Palette.hpp"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
@@ -658,6 +659,8 @@ struct State {
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> pipeline;
     std::map<BlendMode,id<MTLRenderPipelineState>> blendPipelines;
+    id<MTLRenderPipelineState> palettePipeline=nil;
+    std::map<NSInteger,id<MTLBuffer>> paletteTables;
     id<MTLRenderPipelineState> framebufferPipeline;
     id<MTLRenderPipelineState> presentationPipeline;
     id<MTLRenderPipelineState> overlayPipeline,skyPipeline,dashboardPipeline;
@@ -798,9 +801,38 @@ struct State {
     }
     if (s.batches.empty()) s.batches.push_back({0,(uint32_t)(i.length/4),-1,0});
     s.textures=[NSMutableArray array];MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:s.device];
-    for (id texture in j[@"textures"]) {
-        [s.textures addObject:loadSceneTexture(texture,base,s.device,loader)];
-    }
+    // World, dynamic and night materials can point at different palettes.
+    // Key by content so matching tables across scene folders share one buffer.
+    NSMutableDictionary<NSData *,id<MTLBuffer>> *paletteCache=[NSMutableDictionary dictionary];
+    auto appendTexture=[&](id metadata,NSString *folder) {
+        if(![metadata isKindOfClass:NSDictionary.class] ||
+           (!metadata[@"smg_rows"] && !metadata[@"smg_table"])){
+            [s.textures addObject:loadSceneTexture(metadata,folder,s.device,loader)];
+            return;
+        }
+        NSUInteger w=[metadata[@"width"] unsignedIntegerValue],h=[metadata[@"height"] unsignedIntegerValue];
+        NSData *mask=[NSData dataWithContentsOfFile:assetPath(folder,metadata[@"smg_rows"])];
+        S1Palette::validateRows(static_cast<const uint8_t *>(mask.bytes),mask.length,w,h);
+        NSData *table=[NSData dataWithContentsOfFile:assetPath(folder,metadata[@"smg_table"])];
+        if(table.length!=S1Palette::tableBytes)throw std::runtime_error("Missing Screamer palette data");
+        id<MTLBuffer> buffer=paletteCache[table];
+        if(!buffer){
+            if(paletteCache.count>=6)throw std::runtime_error("Too many Screamer track palettes");
+            buffer=[s.device newBufferWithLength:sizeof(S1Palette::Table) options:MTLResourceStorageModeShared];
+            if(!buffer)throw std::runtime_error("Could not allocate Screamer palette");
+            S1Palette::build(*static_cast<S1Palette::Table *>(buffer.contents),
+                             static_cast<const uint8_t *>(table.bytes),table.length);
+            paletteCache[table]=buffer;
+        }
+        auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint width:w height:h mipmapped:NO];
+        descriptor.storageMode=MTLStorageModeShared;
+        id<MTLTexture> texture=[s.device newTextureWithDescriptor:descriptor];
+        if(!texture)throw std::runtime_error("Could not allocate Screamer effect mask");
+        [texture replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:mask.bytes bytesPerRow:w];
+        s.paletteTables[(NSInteger)s.textures.count]=buffer;
+        [s.textures addObject:texture];
+    };
+    for(id texture in j[@"textures"])appendTexture(texture,base);
     for(const Batch &b:s.batches)if(b.texture>=0 && b.texture>=(NSInteger)s.textures.count)throw std::runtime_error("Texture index out of bounds");
     if(cars){
         s.carsPath=cars;NSDictionary *cj=jsonFile(cars);s.independentParts=[cj[@"statistics"][@"dynamic_part_instances"] unsignedIntegerValue]>0;NSString *carBase=cars.stringByDeletingLastPathComponent;
@@ -833,9 +865,7 @@ struct State {
         s.normalBuffer=[s.device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float) options:MTLResourceStorageModeShared];
         s.vertices+=cv.length/sizeof(Vertex);s.carTriangles=ci.length/12;s.triangles+=s.carTriangles;
         NSInteger textureBase=(NSInteger)s.textures.count;
-        for(NSDictionary *texture in cj[@"textures"]){
-            [s.textures addObject:loadSceneTexture(texture,carBase,s.device,loader)];
-        }
+        for(id texture in cj[@"textures"])appendTexture(texture,carBase);
         NSSet *wheelWells=s.independentParts?s1WheelWellIDs(cj):nil;
         for(NSDictionary *batch in cj[@"batches"]){
             uint64_t first=[batch[@"first_index"] unsignedLongLongValue],count=[batch[@"index_count"] unsignedLongLongValue];
@@ -900,6 +930,13 @@ struct State {
         configureBlend(pd.colorAttachments[0],mode);
         id<MTLRenderPipelineState> pipeline=[s.device newRenderPipelineStateWithDescriptor:pd error:&error];
         if(!pipeline)throw std::runtime_error(error.localizedDescription.UTF8String);s.blendPipelines[mode]=pipeline;
+    }
+    if(!s.paletteTables.empty()){
+        pd.label=@"Screamer indexed smoke and shadows";
+        pd.colorAttachments[0].blendingEnabled=NO;
+        pd.fragmentFunction=[library newFunctionWithName:@"s1PaletteFragment"];
+        s.palettePipeline=[s.device newRenderPipelineStateWithDescriptor:pd error:&error];
+        if(!s.palettePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     }
     MTLRenderPipelineDescriptor *fp=[MTLRenderPipelineDescriptor new];
     fp.vertexFunction=[library newFunctionWithName:@"framebufferVertex"];fp.fragmentFunction=[library newFunctionWithName:@"framebufferFragment"];
@@ -1126,6 +1163,7 @@ struct State {
                 if(![target.requestedAssets isEqual:key])return;
                 State &source=*replacement->state;
                 target.vertexBuffer=source.vertexBuffer;target.indexBuffer=source.indexBuffer;target.normalBuffer=source.normalBuffer;target.reflectionTriangles=source.reflectionTriangles;target.textures=source.textures;target.batches=source.batches;target.cars=source.cars;
+                target.paletteTables=source.paletteTables;target.palettePipeline=source.palettePipeline;
                 target.worldClock=source.worldClock;target.carClock=source.carClock;
                 target.independentParts=source.independentParts;target.articulatedCars=source.articulatedCars;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
                 target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;
@@ -1403,7 +1441,14 @@ struct State {
             // Source-authored zero/folded-normal exceptions retain their previous
             // two-sided rendering without disabling culling for the rest of a material.
             [e setCullMode:worldCullMode(s.cullBackFaces,b.doubleSided)];
-            [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];[e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
+            auto palette=s.paletteTables.find(texture);
+            if(palette!=s.paletteTables.end()){
+                [e setRenderPipelineState:s.palettePipeline];
+                [e setFragmentBuffer:palette->second offset:0 atIndex:2];
+            }else{
+                [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];
+            }
+            [e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             id<MTLSamplerState> sampler=b.s1Reflection?s.skySampler:s.sampler;

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from export_dynamic import motion_world,part_pose,wheel_slots
+from export_dynamic import motion_world,part_pose,wheel_slots,reflection_phase
 from export_scene import MOTION_VERSION,Scene,placement_frames,rotation
 from live_s1 import Bridge
 from profile_s1 import LINKS,WAIT_LINK
@@ -106,9 +106,22 @@ class WorldAnimation(unittest.TestCase):
             old.write_text(json.dumps(dict(motion_version=MOTION_VERSION)))
             self.assertEqual(motion_world(root,2,old,job),old)
             self.assertEqual(scene.call_count,1)
+            legacy=dict(motion_version=MOTION_VERSION,batches=[dict(source_material_type=0xe0)])
+            old.write_text(json.dumps(legacy))
+            self.assertEqual(motion_world(root,4,old,job),job/'World/scene.json')
+            self.assertEqual(json.loads(old.read_bytes()),legacy)
+            old.write_text(json.dumps(dict(legacy,smg_version=1)))
+            self.assertEqual(motion_world(root,4,old,job),old)
+            self.assertEqual(scene.call_count,2)
 
 
 class ActorAnimation(unittest.TestCase):
+    def test_initial_reflection_phase_recovers_without_discarding_scene(self):
+        ram=bytearray(0x80)
+        for value,expected in ((0xfffffe50,0),(65536,0),(65535,65535),(1234,1234)):
+            struct.pack_into('<I',ram,0x40+0x3c,value)
+            self.assertEqual(reflection_phase(ram,0x40),expected)
+
     @patch('live_s1.sky_ranges',return_value=[])
     @patch('live_s1.sky_state',return_value={})
     def test_one_atomic_pose_publishes_low_clock_word_and_live_actor_state(self,*unused):

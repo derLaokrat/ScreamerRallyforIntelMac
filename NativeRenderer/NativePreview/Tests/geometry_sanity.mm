@@ -22,7 +22,48 @@ static double presentedPointAspect(double renderAspect,double drawableW,double d
     return viewW*quadX/(viewH*quadY);
 }
 static void near(double a,double b,double epsilon=1e-3) {assert(std::isfinite(a)&&std::fabs(a-b)<epsilon);}
+static void checkS1Palette() {
+    // Distinct RGB666 entries, asymmetrical channels and a non-linear SMG.
+    std::vector<uint8_t> input(S1Palette::tableBytes);
+    for(unsigned i=0;i<256;++i){
+        input[3*i]=i>>6;
+        input[3*i+1]=i&63;
+        input[3*i+2]=(i*17)&63;
+        for(unsigned row=0;row<64;++row)
+            input[768+256*row+i]=uint8_t(i^(row*19));
+    }
+    auto table=std::make_unique<S1Palette::Table>();
+    S1Palette::build(*table,input.data(),input.size());
+    for(unsigned i=0;i<256;++i){
+        unsigned key=0;
+        for(int c=0;c<3;++c){
+            int value=(input[i*3+c]*259+33)>>6;
+            key=key*64+unsigned(value*63.f/255.f+.5f);
+        }
+        assert(table->nearest[key]==i);
+        for(unsigned row=0;row<64;++row){
+            const auto *pixel=table->rgba[256*row+table->nearest[key]];
+            for(int c=0;c<3;++c)
+                assert(pixel[c]==(259*input[3*uint8_t(i^(row*19))+c]+33)/64);
+            assert(pixel[3]==255);
+        }
+    }
+    auto rejected=[](auto validate){
+        try{validate();}catch(const std::runtime_error &){return true;}
+        return false;
+    };
+    assert(rejected([&]{S1Palette::build(*table,input.data(),input.size()-1);}));
+    input[0]=64;
+    assert(rejected([&]{S1Palette::build(*table,input.data(),input.size());}));
+    uint8_t rows[]={0,32,48,63};
+    S1Palette::validateRows(rows,4,2,2);
+    assert(rejected([&]{S1Palette::validateRows(rows,3,2,2);}));
+    rows[3]=64;
+    assert(rejected([&]{S1Palette::validateRows(rows,4,2,2);}));
+}
+
 int main() {
+    checkS1Palette();
     float3 smokeExtent={600,580,0};
     near(particleDepthBias(@"smoke",BlendMode::Alpha,smokeExtent),600);
     near(particleDepthBias(@"smoke",BlendMode::Alpha,smokeExtent*10.f),600);
