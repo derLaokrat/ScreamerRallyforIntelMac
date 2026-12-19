@@ -124,6 +124,16 @@ class BatchTests(unittest.TestCase):
         values[a['flags']]=struct.pack('<I',0x1)
         info={'stack':{'data':base64.b64encode(struct.pack('<2I',0,layout.link(0x4F793))).decode()}}
         return feed,values,info
+    def test_elapsed_three_tick_frame_uses_actual_capture_time(self):
+        feed,values,info=self.wait_fixture()
+        info.update(frame_sync=True,capture_ns=1_058_000_000)
+        feed.api=SimpleNamespace(native_batch=True,batch=lambda *args:(values,info))
+        with patch("live_bridge.now_ns",side_effect=[1_000_000_000,1_060_000_000]):
+            pose=feed.read()
+        self.assertEqual(pose["guest_tick"],4)
+        self.assertEqual(pose["sample_monotonic_ns"],1_058_000_000)
+        self.assertEqual(feed.last_clock_ns,pose["sample_monotonic_ns"])
+        self.assertEqual(feed.last_phase_ns,pose["sample_monotonic_ns"])
     def test_atomic_completed_frame_accepts_elapsed_minimum_ticks(self):
         feed,values,info=self.wait_fixture()
         class API:

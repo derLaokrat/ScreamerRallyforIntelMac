@@ -8,7 +8,7 @@ remains entirely in DOSBox; this process only reads completed-frame state.
 import argparse,base64,hashlib,json,math,os,signal,struct,subprocess,sys,threading,time,urllib.error,uuid
 from pathlib import Path
 from clock_shared import now_ns
-from live_api import LiveAPI,NotReady
+from live_api import LiveAPI, NotReady, sample_time_ns
 from input_lease import InputLease,KeyboardOutput
 from profile_s1 import EXE_SHA256,RAM_SIZE,WAIT_LINK,PENDING_LINK,LINKS,executable_profile,resolve
 from export_scene import rotation,require,u32
@@ -266,7 +266,7 @@ class Bridge:
         key=(name,*(u32(field(data,a[k],4),0) for k in ('rows','models','materials')))
         clocks=field(data,a['smoothed_dt'],24);dt,raw_dt=struct.unpack_from('<2f',clocks);elapsed=struct.unpack_from('<f',clocks,12)[0]
         require(all(math.isfinite(v) for v in (dt,raw_dt,elapsed)),'Nonfinite original clocks')
-        value={'status':phase,'sample_monotonic_ns':(before+after)//2,'acquisition_ms':(after-before)/1e6,'caller_link':caller,
+        value={'status':phase,'sample_monotonic_ns':sample_time_ns(info,before,after),'acquisition_ms':(after-before)/1e6,'caller_link':caller,
             'track_id':int(name[-1]) if name.startswith('MAP') else None,'world_name':name,'scene_key':key,
             'animation_clock':u32(field(data,a['animation_clock'],4),0)&0xffff,
             'clock_bits':clocks[12:16].hex(),'elapsed':elapsed,'smoothed_dt':dt,'raw_dt':raw_dt,'instances':[],'camera':None}

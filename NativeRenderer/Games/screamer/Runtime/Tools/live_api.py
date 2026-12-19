@@ -13,6 +13,16 @@ class NotReady(SnapshotError):
     pass
 
 
+def sample_time_ns(info, before, after):
+    """Use the actual hit time. A deferred read can spend most of its time waiting."""
+    if not info.get("frame_sync"):
+        return (before + after) // 2  # legacy one-shot engine
+    captured = info.get("capture_ns")
+    if type(captured) is not int or not before <= captured <= after:
+        raise SnapshotError("Frame capture timestamp is outside the request")
+    return captured
+
+
 class LiveAPI:
     def __init__(self, origin, timeout=.3):
         url = urllib.parse.urlsplit(origin)
@@ -22,6 +32,7 @@ class LiveAPI:
         self.origin, self.timeout = origin.rstrip("/"), timeout
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self.native_batch = self.native_keys = None
+        self.frame_sync = False
         self.requests = self.received_bytes = self.sent_bytes = 0
 
     def request(self, method, path, data=None, headers=None, limit=2*1024*1024, timeout=None):
@@ -64,6 +75,7 @@ class LiveAPI:
     def batch(self, ranges, helper, *, wait=True, full=False):
         request = {"ranges": [{"address": int(address), "size": int(size)} for address, size in ranges]}
         if wait:
+            request["frame_sync"] = True
             request["require_eip_ranges"] = [{"address": helper+offset, "size": 1} for offset in (0, 6, 9)]
         limit = 24*1024*1024 if full else 2*1024*1024
         try:
@@ -76,6 +88,12 @@ class LiveAPI:
             raise
         self.native_batch = True
         result = json.loads(body)
+        if result.get("frame_sync"):
+            if (not wait or result["frame_sync"] is not True or result.get("atomic_cpu_step") is not True
+                    or result.get("linear_eip") != helper + 6
+                    or result.get("registers", {}).get("eip") != helper + 6):
+                raise SnapshotError("Invalid synchronized frame boundary")
+            self.frame_sync = True
         if not isinstance(result.get("ranges"), list) or len(result["ranges"]) != len(ranges):
             raise SnapshotError("Atomic batch returned the wrong range count")
         decoded = {}
