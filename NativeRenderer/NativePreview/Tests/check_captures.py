@@ -27,7 +27,7 @@ COCKPITS = {'s1-a': [29, 31, 33, 35, 36, 37, 38], 's1-b': [32, 34, 35],
 CASES = {'s2-a': [39, 41, 43, 46, 47, 48, 52], 's2-b': [39, 40, 42],
          's2-c': [52, 54, 56, 57, 58], 's2-d': [1, 6, 8, 10, 11, 14, 16],
          'sr-d': [9, 23], 'sr-a': [87],
-         's1-a': [3], 's1-b': [4], 's1-c': [0]}
+         's1-a': [3, 13], 's1-b': [4], 's1-c': [0]}
 for session, cockpit_frames in COCKPITS.items():
     CASES[session].extend(cockpit_frames)
 
@@ -139,6 +139,13 @@ def compare(path):
     stands = {'s1-a': (111, 216, 162, 242), 's1-b': (541, 210, 610, 231),
               's1-c': (491, 195, 547, 213)}
     if case[0].startswith('s1'):
+        if case == ('s1-a', '013'):
+            # Car 57 on the left. The rear arch panel used to cover the
+            # rim and the front tire cap shared its plane with the hub.
+            rear = error(original, actual, (145, 313, 175, 349))
+            front = error(original, actual, (228, 294, 247, 319))
+            check(rear < 20 and front < 27, f'{path}: wheel errors {rear:.2f}, {front:.2f}')
+            return {'rear_wheel': round(rear, 3), 'front_wheel': round(front, 3)}
         if int(case[1]) in COCKPITS.get(case[0], ()):
             layer, = frame['hud']['layers']
             instruments = (128, 300, 512, 470)

@@ -92,6 +92,15 @@ keeps the software frame visible until the instruments are ready.
 Normal intro/attract modes also use original rendering; diagnostic read-only
 attract geometry remains available for the existing offscreen validation tools.
 
+## Wheel visibility
+
+In some original S1 cars the flat black wheel-well panels project in front
+of the rotating rims. Metal recesses the depth of the untextured 0x80
+`fai` panels on wheel-bearing models and gives alpha-tested rim faces a
+small depth advantage over coplanar tire caps. This preserves the original
+vertices, axle rotation, steering and suspension. The Palm Town regression
+measures both visible wheels of the opponent to the left of the player.
+
 ## Validation and remaining limits
 
 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_native_graphics test_live_s1`

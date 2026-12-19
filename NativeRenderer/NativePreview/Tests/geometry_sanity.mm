@@ -34,6 +34,15 @@ int main() {
     near(decalDepthBias(@"mark",BlendMode::Opaque,smokeExtent),16);
     near(decalDepthBias(@"shadow",BlendMode::Alpha,chip),16);
     near(decalDepthBias(@"smoke",BlendMode::Alpha,chip),0);
+    @autoreleasepool {
+        NSDictionary *car=@{@"model":@378,@"wheel":@YES};
+        NSDictionary *panel=@{@"model":@378,@"id":@"rear",@"part_names":@[@"fai"]};
+        NSDictionary *rim=@{@"model":@378,@"id":@"outer",@"part_names":@[@"blx"]};
+        NSDictionary *prop=@{@"model":@376,@"id":@"prop",@"part_names":@[@"fai"]};
+        NSDictionary *scene=@{@"dynamic_instances":@[car],@"instances":@[panel,rim,prop]};
+        assert([s1WheelWellIDs(scene) isEqual:[NSSet setWithObject:@"rear"]]);
+        assert(s1WheelWellIDs(@{}).count==0);
+    }
     auto crowd=[](int track,int offset,int kind=16){
         return isGrandstand(@{@"source_track":@(track), @"source_material_offset":@(offset),
                              @"source_material_type":@(kind)});

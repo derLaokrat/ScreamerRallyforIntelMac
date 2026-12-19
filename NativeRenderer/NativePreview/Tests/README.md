@@ -85,9 +85,11 @@ matching game archives to regenerate car artwork. The original capture omitted
 the active cockpit height. For these fixtures the runner supplies the measured
 height for each selection to the production projection function.
 
-The default run checks 43 focused frames. It freezes each matched pose and
+The default run checks 44 focused frames. It freezes each matched pose and
 requires native Metal output. The tests compare the road, team paint, particles,
-window tint and HUD shading against the original framebuffer. Spectator detail
+window tint and HUD shading against the original framebuffer. The Palm Town
+test also checks both visible rims of car 57 against their original pixels.
+Spectator detail
 uses adjacent-row contrast. A separate 1280 × 720 render tests both dashboard
 seams and outer edges because the original has no widescreen reference.
 

@@ -76,6 +76,23 @@ static float decalDepthBias(NSString *effect, BlendMode mode, float3 extent) {
     return [effect isEqual:@"mark"] || [effect isEqual:@"shadow"] ? 16.f : 0.f;
 }
 
+// S1 also uses the name "fai" on scenery. Only a car with spinning
+// wheel parts has the black panels that back the wheel openings.
+static NSSet<NSString *> *s1WheelWellIDs(NSDictionary *scene) {
+    NSMutableSet *models=[NSMutableSet set];
+    NSMutableSet *panels=[NSMutableSet set];
+    for (NSDictionary *part in scene[@"dynamic_instances"])
+        if ([part[@"wheel"] isEqual:@YES] && [part[@"model"] isKindOfClass:NSNumber.class])
+            [models addObject:part[@"model"]];
+    NSArray *parts=scene[@"instances"];
+    if (![parts isKindOfClass:NSArray.class]) return panels;
+    for (NSDictionary *part in parts)
+        if ([part isKindOfClass:NSDictionary.class] && [part[@"part_names"] isEqual:@[@"fai"]] &&
+            [models containsObject:part[@"model"]] && [part[@"id"] isKindOfClass:NSString.class])
+            [panels addObject:part[@"id"]];
+    return panels;
+}
+
 // S1 source material offsets survive texture deduplication and the switch
 // to the night bank. Only these opaque crowd atlases lose their fine rows
 // when the steep banking selects a blurred mip level.
@@ -819,6 +836,7 @@ struct State {
         for(NSDictionary *texture in cj[@"textures"]){
             [s.textures addObject:loadSceneTexture(texture,carBase,s.device,loader)];
         }
+        NSSet *wheelWells=s.independentParts?s1WheelWellIDs(cj):nil;
         for(NSDictionary *batch in cj[@"batches"]){
             uint64_t first=[batch[@"first_index"] unsignedLongLongValue],count=[batch[@"index_count"] unsignedLongLongValue];
             if(!count||count%3||first>ci.length/4||count>ci.length/4-first||indexBase+first>UINT32_MAX||count>UINT32_MAX)throw std::runtime_error("Invalid car draw batch");
@@ -837,6 +855,14 @@ struct State {
             NSString *effect=batch[@"effect"];
             b.decalBias=decalDepthBias(effect,blendMode,high-low);
             b.layerBias=particleDepthBias(effect,blendMode,high-low);
+            // The original backing panels protrude up to 24 units past
+            // the rims. Recess only their depth, leaving tire poses intact.
+            if (!blend && texture<0 && [wheelWells containsObject:name] &&
+                [batch[@"source_material_type"] intValue]==0x80) b.layerBias=-32.f;
+            // Some S1 tires have a solid cap exactly coplanar with the
+            // spinning, alpha-tested rim. Resolve ties on the rim side.
+            if (s.independentParts && b.alphaTest && texture>=0 && !blend &&
+                s.cars.at(b.instance).captured.wheel) b.layerBias=.5f;
             if(b.decalBias||[effect isEqual:@"smoke"]||s.cars.at(b.instance).captured.billboard)b.doubleSided=true;
             if(batch[@"part_slot"]){
                 b.partSlot=integerField(batch[@"part_slot"],0,64);
