@@ -202,6 +202,7 @@ class StateRegressionTests(unittest.TestCase):
         self.session=Session(SimpleNamespace(base_url="http://127.0.0.1:9096",input=root/"input.json",
                     state=root/"state.json",cache_root=root/"cache",extractor_dir=root/"extractor",
                     allow_isr_input=False,hud_profile=None))
+        self.session.frame=dict(sequence=7,capture_ns=1_000_000_000)
         self.session.race_epoch="race1"
         self.session.assets={"epoch":"race1","scene":str(root/"world/scene.json"),"cars":str(root/"cars/scene.json")}
         self.pose={"status":"race","flags":0x1,"sample_monotonic_ns":1_000_000_000,
@@ -223,6 +224,7 @@ class StateRegressionTests(unittest.TestCase):
         session=Session(SimpleNamespace(base_url='http://127.0.0.1:9096',input=root/'input.json',
             state=root/'state.json',cache_root=root/'cache',extractor_dir=root/'extractor',
             allow_isr_input=False,hud_profile=None,diagnostic_native_attract=True))
+        session.frame=self.session.frame
         session.race_epoch=self.session.race_epoch;session.assets=self.session.assets
         self.pose['flags']=0x80
         with patch('live_bridge.now_ns',return_value=1_010_000_000):value=session.state(self.pose)
@@ -239,6 +241,28 @@ class StateRegressionTests(unittest.TestCase):
         self.assertEqual(value['status'],'attract')
         self.assertEqual(value['mode'],'framebuffer')
         self.assertFalse(value['assets_ready'])
+    def test_only_current_paired_display_can_supply_hud(self):
+        s=self.session
+        s.overlay_metadata=dict(s.frame)
+        s.overlay_raw=b'overlay'
+        with patch.object(s.hud_publisher,'publish',return_value={'complete':True}) as publish, \
+                patch('live_bridge.now_ns',return_value=2_000_000_000):
+            pose=dict(self.pose,sample_monotonic_ns=1_990_000_000)
+            for stamp in (0,None,True,1_000_000_000,2_000_000_001):
+                s.frame['capture_ns']=stamp
+                s.overlay_metadata=dict(s.frame)
+                value=s.state(pose)
+                self.assertEqual(value['mode'],'framebuffer')
+                self.assertNotIn('hud',value)
+            s.frame.update(sequence=8,capture_ns=1_850_000_000)
+            for mismatch in (dict(sequence=7),dict(capture_ns=1_850_000_001)):
+                s.overlay_metadata=dict(s.frame,**mismatch)
+                self.assertNotIn('hud',s.state(pose))
+            publish.assert_not_called()
+            s.overlay_metadata=dict(s.frame)
+            self.assertTrue(s.state(pose)['hud']['complete'])
+            publish.assert_called_once()
+
     def test_fresh_race_publishes_canonical_asset_keys(self):
         with patch("live_bridge.now_ns",return_value=1_010_000_000):value=self.session.state(self.pose)
         self.assertEqual(value["mode"],"race")
