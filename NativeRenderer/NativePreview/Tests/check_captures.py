@@ -20,7 +20,8 @@ from effect_meshes import append_effects
 # paired runs with the same selections, sampled from the owner at +0x1c.
 HEIGHTS = {'s2-a': 266, 's2-b': 268, 's2-c': 266, 's2-d': 266}
 CASES = {'s2-a': [39, 41, 43, 46, 47, 48, 52], 's2-b': [39, 40, 42],
-         's2-c': [52, 54, 56, 57, 58], 's2-d': [1, 6, 8, 10, 11, 14, 16]}
+         's2-c': [52, 54, 56, 57, 58], 's2-d': [1, 6, 8, 10, 11, 14, 16],
+         'sr-d': [9, 23], 'sr-a': [87]}
 
 
 def check(condition, message):
@@ -85,16 +86,30 @@ def compare(path):
     original = Path(frame['framebuffer']['path']).read_bytes()
     actual = path.with_name('render.bgra').read_bytes()
     check(len(original) == len(actual) == 640 * 480 * 4, 'Invalid frame size')
+    case = (path.parent.parent.name, path.parent.name)
+    clouds = {('s2-a', '052'): ((176, 349, 448, 468), 12),
+              ('sr-d', '009'): ((196, 368, 439, 466), 12),
+              ('sr-d', '023'): ((194, 380, 302, 460), 10),
+              ('sr-a', '087'): ((276, 348, 452, 446), 18)}
+    scores = {}
+    if case in clouds:
+        box, limit = clouds[case]
+        score = error(original, actual, box)
+        check(score < limit, f'{path}: foreground particle error {score:.2f}')
+        scores['particles'] = round(score, 3)
+    if case[0].startswith('sr'):
+        return scores
     if frame['camera_mode'] in (3, 4):
         # Team artwork above the smoke plume or on the hood.
         box = (278, 270, 360, 330) if frame['camera_mode'] == 3 else (218, 367, 430, 452)
         score = error(original, actual, box)
         check(score < 36, f'{path}: team paint error {score:.2f}')
-        return round(score, 3)
+        scores["livery"] = round(score, 3)
+        return scores
     # Exclude the instrumentation at the sides and the entire dashboard.
     score = error(original, actual, (106, 42, 534, 280))
     check(score < 25, f'{path}: cockpit road error {score:.2f}')
-    return round(score, 3)
+    return {'cockpit': round(score, 3)}
 
 
 def main():

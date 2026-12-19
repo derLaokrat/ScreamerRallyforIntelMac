@@ -23,6 +23,17 @@ static double presentedPointAspect(double renderAspect,double drawableW,double d
 }
 static void near(double a,double b,double epsilon=1e-3) {assert(std::isfinite(a)&&std::fabs(a-b)<epsilon);}
 int main() {
+    float3 smokeExtent={600,580,0};
+    near(particleDepthBias(@"smoke",BlendMode::Alpha,smokeExtent),600);
+    near(particleDepthBias(@"smoke",BlendMode::Alpha,smokeExtent*10.f),600);
+    near(particleDepthBias(@"smoke",BlendMode::Opaque,smokeExtent),0);
+    near(particleDepthBias(@"shadow",BlendMode::Alpha,smokeExtent),0);
+    near(particleDepthBias(nil,BlendMode::Alpha,smokeExtent),0);
+    float3 chip={28,24,0};
+    near(decalDepthBias(@"mark",BlendMode::Opaque,chip),384);
+    near(decalDepthBias(@"mark",BlendMode::Opaque,smokeExtent),16);
+    near(decalDepthBias(@"shadow",BlendMode::Alpha,chip),16);
+    near(decalDepthBias(@"smoke",BlendMode::Alpha,chip),0);
     auto sprite=billboardRotation((float3){0,0,0},matrix_identity_float3x3);
     near(sprite.columns[2].z,-1);
     near(sprite.columns[1].y,1);
