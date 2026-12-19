@@ -137,6 +137,7 @@ struct LiveFrame {
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
     std::set<std::string> rearHidden;
     int cameraMode=-1;
+    bool screamer2=false;
     NightAssets night;
     FogAssets fog;
 };
@@ -361,6 +362,12 @@ static float hudLeft(const HudRect &rect,float scale,float sourceWidth,float wid
     return rect.x*scale;
 }
 
+static bool extendDashboard(const LiveFrame &frame, const HudRect &rect, float margin) {
+    return margin > 0 && frame.screamer2 && frame.mode=="race" && frame.cameraMode==6 &&
+           frame.hudComplete && rect.anchor=="center" && rect.x==0 && rect.y==0 &&
+           rect.width==640 && rect.height==480 && frame.frameWidth==640 && frame.frameHeight==480;
+}
+
 static bool isRearView(const HudRect &r) {
     return r.anchor=="center"&&r.x==161&&r.y==34&&r.width==320&&r.height==84;
 }
@@ -477,6 +484,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
             }
         }
     }
+    frame.screamer2=[j[@"profile"] isEqual:@"screamer2-3dfx-v1"];
     if([j[@"camera_mode"] isKindOfClass:NSNumber.class])frame.cameraMode=[j[@"camera_mode"] intValue];
     frame.cullBackFaces=[j[@"cull_back_faces"] boolValue];frame.diagnosticCapture=[j[@"diagnostic_capture_replay"] boolValue];
     auto readHidden=[](NSDictionary *view,std::set<std::string> &ids){
@@ -592,7 +600,7 @@ struct State {
     std::map<BlendMode,id<MTLRenderPipelineState>> blendPipelines;
     id<MTLRenderPipelineState> framebufferPipeline;
     id<MTLRenderPipelineState> presentationPipeline;
-    id<MTLRenderPipelineState> overlayPipeline,skyPipeline;
+    id<MTLRenderPipelineState> overlayPipeline,skyPipeline,dashboardPipeline;
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
     id<MTLSamplerState> sampler;
@@ -827,6 +835,9 @@ struct State {
     fp.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorOne;fp.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     fp.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;fp.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     s.overlayPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.overlayPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    fp.fragmentFunction=[library newFunctionWithName:@"dashboardSideFragment"];
+    s.dashboardPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];
+    if(!s.dashboardPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     fp.colorAttachments[0].blendingEnabled=NO;fp.fragmentFunction=[library newFunctionWithName:@"backgroundFragment"];
     s.skyPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.skyPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     fp.fragmentFunction=[library newFunctionWithName:@"framebufferFragment"];
@@ -1366,7 +1377,18 @@ struct State {
             [e setRenderPipelineState:s.overlayPipeline];
             for(size_t n=0;n<latest.hudLayers.size();n++){const auto &layer=latest.hudLayers[n];const auto &rect=layer.rect;
                 float x=hudLeft(rect,scale,sourceW,w);
-                [e setFragmentTexture:s.hudTextures[n] atIndex:0];quad(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,(float4){0,0,1,1});}}
+                [e setFragmentTexture:s.hudTextures[n] atIndex:0];
+                if(extendDashboard(latest,rect,x)){
+                    // Extend only the lower half into the two unused margins.
+                    // The original center, instruments and HUD keep their scale.
+                    [e setRenderPipelineState:s.dashboardPipeline];
+                    quad(0,h*.5f,x,h*.5f,(float4){-1,.5f,1,.5f});
+                    quad(w-x,h*.5f,x,h*.5f,(float4){1,.5f,1,.5f});
+                    [e setRenderPipelineState:s.overlayPipeline];
+                }
+                quad(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,(float4){0,0,1,1});
+            }
+        }
         else if(!s.liveNative){float scale=std::min(w/sourceW,h/sourceH);rectangle((w-sourceW*scale)*.5f,(h-sourceH*scale)*.5f,sourceW*scale,sourceH*scale,0,0,sourceW,sourceH);}
     }
     [e endEncoding];

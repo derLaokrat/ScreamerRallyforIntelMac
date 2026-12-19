@@ -74,6 +74,7 @@ def prepare(run, number, source, out, game):
     if run in HEIGHTS:
         rebuild_cars(frame, out / run, game)
         if frame['camera_mode'] == 6:
+            frame['test_wide'] = True
             frame['camera']['projection']['cy'] = cockpit_center(HEIGHTS[run])
     directory = out / run / shot.name
     directory.mkdir(parents=True)
@@ -90,6 +91,27 @@ def row_contrast(data, box):
     total = sum(abs(a - b) for c in range(3)
                 for a, b in zip(span[c::4], span[stride+c::4]))
     return total / ((len(span) - stride) * .75)
+
+
+def dashboard_error(path, actual):
+    # The outer trim should join the original edge without a vertical cut.
+    # Check both seams and the far ends, including the alternate cockpit.
+    wide = path.with_name('wide.bgra').read_bytes()
+    check(len(wide) == 1280 * 720 * 4, 'Invalid wide view')
+    def pixel(data, w, x, y):
+        offset = 4 * (y * w + x)
+        return data[offset:offset+3]
+    errors = []
+    for side, edge, step in ((0, 160, -1), (639, 1119, 1)):
+        for y in range(360, 472):
+            sy = int((y + .5) * 1.5)
+            inside = pixel(wide, 1280, edge, sy)
+            outside = pixel(wide, 1280, edge + step, sy)
+            errors.extend(abs(a - b) for a, b in zip(inside, outside))
+            source = pixel(actual, 640, side + (-5 * step), y)
+            result = pixel(wide, 1280, edge + 159 * step, sy + 28)
+            errors.extend(abs(.4 * a - b) for a, b in zip(source, result))
+    return sum(errors) / len(errors)
 
 
 def compare(path):
@@ -127,7 +149,9 @@ def compare(path):
     # Exclude the instrumentation at the sides and the entire dashboard.
     score = error(original, actual, (106, 42, 534, 280))
     check(score < 25, f'{path}: cockpit road error {score:.2f}')
-    return {'cockpit': round(score, 3)}
+    seam = dashboard_error(path, actual)
+    check(seam < 6, f'{path}: dashboard seam error {seam:.2f}')
+    return {'cockpit': round(score, 3), 'dashboard': round(seam, 3)}
 
 
 def main():
