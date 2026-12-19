@@ -36,7 +36,7 @@ from view_visibility import ViewVisibility, VisibilitySceneChanged
 from clock_shared import now_ns
 from guest_memory import Snapshot, SnapshotError, SUPPORTED_EXECUTABLES
 from input_lease import InputLease, KeyboardOutput
-from live_api import LiveAPI, NotReady
+from live_api import LiveAPI, NotReady, sample_time_ns
 from replay import (ANIMATION_CLOCK, SCENE, VIEW_CAMERAS, CAMERA_STRUCTURE_OFFSET, camera_from_pose,
                     read_instances, rotation)
 
@@ -200,11 +200,11 @@ class PoseFeed:
         real_clock,simulation_clock=struct.unpack("<2f",clocks)
         if not all(math.isfinite(value) for value in (real_clock,simulation_clock)):
             raise SnapshotError("Non-finite live game clocks")
-        midpoint=(before+after)//2
+        sample_ns=sample_time_ns(info,before,after)
         # Pauses/non-wait phases can yield no accepted reads. Their wall time
         # must not dilute the rate after resuming. Within a contiguous segment
         # retain the entire elapsed interval, including ordinary poll jitter.
-        interval=midpoint-self.last_phase_ns if self.last_phase_ns is not None else 0
+        interval=sample_ns-self.last_phase_ns if self.last_phase_ns is not None else 0
         contiguous=(metric_phase=="race" and self.last_phase=="race"
                     and 0<interval<=MAX_CLOCK_INTERVAL_NS)
         if contiguous:self.active_race_ns+=interval
@@ -212,14 +212,14 @@ class PoseFeed:
             if contiguous:self.clock_transitions+=1
             self.unique_clocks+=1
             self.last_clocks=clocks
-            self.last_clock_ns=(before+after)//2
+            self.last_clock_ns=sample_ns
             if self.first_clock_ns is None:self.first_clock_ns=self.last_clock_ns
-        self.last_phase,self.last_phase_ns=metric_phase,midpoint
+        self.last_phase,self.last_phase_ns=metric_phase,sample_ns
         car_count,track,condition,detail=struct.unpack("<4I",data[a["track"]])
         rows=struct.unpack("<I",data[a["rows"]])[0];models=struct.unpack("<I",data[a["models"]])[0]
         owner=struct.unpack("<I",data[a["view"]])[0]
         epoch_key=(track,condition,detail,car_count,rows,models)
-        value={"status":phase,"sample_monotonic_ns":(before+after)//2,"acquisition_ms":(after-before)/1e6,
+        value={"status":phase,"sample_monotonic_ns":sample_ns,"acquisition_ms":(after-before)/1e6,
                "track_id":track,"condition":condition,"detail":detail,"car_count":car_count,
                "scene_key":epoch_key,"camera_owner":owner,"flags":flags_value,
                "cache_generation":self.cache_generation,"mirror_enabled":bool(struct.unpack("<I",data[a["mirror_enabled"]])[0]),"camera_mode":None,
@@ -305,7 +305,7 @@ class PoseFeed:
             ram=base64.b64decode(result["memory"]["data"],validate=True)
             info={}
         after=now_ns()
-        metadata=dict(self.layout.metadata,ram_sha256=hashlib.sha256(ram).hexdigest(),monotonic_ns=(before+after)//2,
+        metadata=dict(self.layout.metadata,ram_sha256=hashlib.sha256(ram).hexdigest(),monotonic_ns=sample_time_ns(info,before,after),
                       captured_utc=datetime.now(timezone.utc).isoformat(),capture_started_monotonic_ns=before,
                       capture_duration_ms=(after-before)/1e6,server_capture_ns=info.get("capture_ns"))
         memory=Snapshot(ram,metadata)

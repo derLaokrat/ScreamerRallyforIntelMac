@@ -21,13 +21,13 @@ Use absolute paths from an app launcher. `--seconds` optionally bounds a diagnos
 
 Only plain loopback HTTP origins are accepted. The preferred custom engine endpoints are:
 
-- `POST /api/v1/rally/read`: bounded `{ranges:[{address,size}],require_eip_ranges:[...]}`; returns base64 ranges, CPU registers, linear PC/SP, stack bytes and capture time. The range group is atomic between CPU steps. The bridge requests the known frame-wait PCs and classifies the saved return address as a menu or race timer.
+- `POST /api/v1/rally/read` accepts bounded `{ranges:[{address,size}],require_eip_ranges:[...],frame_sync:true}` requests. It returns base64 ranges, CPU registers, linear PC/SP, stack bytes and capture time in a single snapshot. The bridge requests the known frame-wait PCs and classifies the saved return address as a menu or race timer.
 - `POST /api/v1/rally/keys`: `{pressed_keys:[...],release_all:bool}` sends normal keyboard changes. The engine releases its owned keys after a 600 ms lease expiry.
 - `GET /api/v1/rally/frame`: the actual cached BGRA image, with `X-Rally-Width`, `Height`, `Pitch`, `Sequence` and `Capture-Ns` headers.
 
 The original executable SHA-256 and explicit LE mappings are validated. The live wait-helper bytes must still identify its relocated tick counter and the existing three-tick pacing correction. A completed atomic wait snapshot remains valid when pending ticks already exceed three; drawing may have used the minimum period. The stock multi-GET fallback instead requires compatible before/after wait phase, nondecreasing pending ticks below three, and equal real/simulation clocks.
 
-Default polling is 100 Hz to find completed states; duplicate game-clock states retain their original pose timestamp. This rate is not the physics rate. Metrics report distinct observed game-clock transitions and active race time separately. Lost wait windows can make this an observation lower bound, not an all-frames count.
+The bridge requests samples at up to 100 Hz. With [frame synchronization](../Tools/Engine/README.md#camera-synchronization), the engine catches the tick comparison even on a frame with no idle wait. The client requires an atomic hit at helper offset +6 and a capture timestamp within the request interval on the shared Mach clock. A miss yields no sample. Older engines ignore the opt-in field and keep their one-shot reads with midpoint timing. Duplicate game-clock states retain their original pose timestamp. Metrics report observed game-clock transitions and active race time separately. These counts can omit ticks when the producer misses a frame.
 
 Clock-rate intervals include ordinary acquisition jitter, but a gap exceeding 150 ms ends the active segment. A pause with no accepted wait snapshots therefore does not enter the denominator when play resumes. Unique clock states remain counted across segments.
 

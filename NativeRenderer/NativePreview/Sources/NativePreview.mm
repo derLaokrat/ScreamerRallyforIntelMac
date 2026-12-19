@@ -76,6 +76,23 @@ static float decalDepthBias(NSString *effect, BlendMode mode, float3 extent) {
     return [effect isEqual:@"mark"] || [effect isEqual:@"shadow"] ? 16.f : 0.f;
 }
 
+// S1 also uses the name "fai" on scenery. Only a car with spinning
+// wheel parts has the black panels that back the wheel openings.
+static NSSet<NSString *> *s1WheelWellIDs(NSDictionary *scene) {
+    NSMutableSet *models=[NSMutableSet set];
+    NSMutableSet *panels=[NSMutableSet set];
+    for (NSDictionary *part in scene[@"dynamic_instances"])
+        if ([part[@"wheel"] isEqual:@YES] && [part[@"model"] isKindOfClass:NSNumber.class])
+            [models addObject:part[@"model"]];
+    NSArray *parts=scene[@"instances"];
+    if (![parts isKindOfClass:NSArray.class]) return panels;
+    for (NSDictionary *part in parts)
+        if ([part isKindOfClass:NSDictionary.class] && [part[@"part_names"] isEqual:@[@"fai"]] &&
+            [models containsObject:part[@"model"]] && [part[@"id"] isKindOfClass:NSString.class])
+            [panels addObject:part[@"id"]];
+    return panels;
+}
+
 // S1 source material offsets survive texture deduplication and the switch
 // to the night bank. Only these opaque crowd atlases lose their fine rows
 // when the steep banking selects a blurred mip level.
@@ -151,7 +168,7 @@ struct LiveFrame {
     NSString *skyPath=nil;std::string skyKind="rally";float skyCenterY=260,skyViewLastY=400;bool skyEnabled=false;float3 skyGround={0,0,0},skyFlat={0,0,0};
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
     std::set<std::string> rearHidden;
-    int cameraMode=-1;
+    int cameraMode=-1, screamerHudMode=-1;
     bool screamer2=false;
     NightAssets night;
     FogAssets fog;
@@ -400,7 +417,9 @@ static bool hasPositionStrip(const HudLayer &layer, NSData *pixels, bool s2) {
 }
 
 static bool extendDashboard(const LiveFrame &frame, const HudRect &rect, float margin) {
-    return margin > 0 && frame.screamer2 && frame.mode=="race" && frame.cameraMode==6 &&
+    bool cockpit=(frame.screamer2 && frame.cameraMode==6) ||
+                 (frame.skyKind=="s1" && frame.screamerHudMode==1);
+    return margin > 0 && cockpit && frame.mode=="race" &&
            frame.hudComplete && rect.anchor=="center" && rect.x==0 && rect.y==0 &&
            rect.width==640 && rect.height==480 && frame.frameWidth==640 && frame.frameHeight==480;
 }
@@ -523,6 +542,10 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
     }
     frame.screamer2=[j[@"profile"] isEqual:@"screamer2-3dfx-v1"];
     if([j[@"camera_mode"] isKindOfClass:NSNumber.class])frame.cameraMode=[j[@"camera_mode"] intValue];
+    // S1 publishes its view as a HUD mode. The S2/Rally camera numbers
+    // also select night haze, so keep the two numbering schemes separate.
+    if(frame.skyKind=="s1" && [j[@"original_hud_mode"] isKindOfClass:NSNumber.class])
+        frame.screamerHudMode=[j[@"original_hud_mode"] intValue];
     frame.cullBackFaces=[j[@"cull_back_faces"] boolValue];frame.diagnosticCapture=[j[@"diagnostic_capture_replay"] boolValue];
     auto readHidden=[](NSDictionary *view,std::set<std::string> &ids){
         NSArray *hidden=view[@"hidden_instance_ids"]?:@[];
@@ -813,6 +836,7 @@ struct State {
         for(NSDictionary *texture in cj[@"textures"]){
             [s.textures addObject:loadSceneTexture(texture,carBase,s.device,loader)];
         }
+        NSSet *wheelWells=s.independentParts?s1WheelWellIDs(cj):nil;
         for(NSDictionary *batch in cj[@"batches"]){
             uint64_t first=[batch[@"first_index"] unsignedLongLongValue],count=[batch[@"index_count"] unsignedLongLongValue];
             if(!count||count%3||first>ci.length/4||count>ci.length/4-first||indexBase+first>UINT32_MAX||count>UINT32_MAX)throw std::runtime_error("Invalid car draw batch");
@@ -831,6 +855,14 @@ struct State {
             NSString *effect=batch[@"effect"];
             b.decalBias=decalDepthBias(effect,blendMode,high-low);
             b.layerBias=particleDepthBias(effect,blendMode,high-low);
+            // The original backing panels protrude up to 24 units past
+            // the rims. Recess only their depth, leaving tire poses intact.
+            if (!blend && texture<0 && [wheelWells containsObject:name] &&
+                [batch[@"source_material_type"] intValue]==0x80) b.layerBias=-32.f;
+            // Some S1 tires have a solid cap exactly coplanar with the
+            // spinning, alpha-tested rim. Resolve ties on the rim side.
+            if (s.independentParts && b.alphaTest && texture>=0 && !blend &&
+                s.cars.at(b.instance).captured.wheel) b.layerBias=.5f;
             if(b.decalBias||[effect isEqual:@"smoke"]||s.cars.at(b.instance).captured.billboard)b.doubleSided=true;
             if(batch[@"part_slot"]){
                 b.partSlot=integerField(batch[@"part_slot"],0,64);
@@ -991,6 +1023,7 @@ struct State {
         // Never blend a bumper camera with a frame where its car was visible.
         if(!s.liveFrames.empty()&&(frame.hiddenInstanceIds!=s.liveFrames.back().hiddenInstanceIds||
                 frame.rearHidden!=s.liveFrames.back().rearHidden||frame.cameraMode!=s.liveFrames.back().cameraMode||
+                frame.screamerHudMode!=s.liveFrames.back().screamerHudMode||
                 frame.assetsEpoch!=s.liveFrames.back().assetsEpoch||frame.mode!=s.liveFrames.back().mode))
             s.liveFrames.clear();
         if(!s.liveFrames.empty())learnWheelRates(s.liveFrames.back().pose,frame.pose);

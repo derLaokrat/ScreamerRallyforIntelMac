@@ -1,8 +1,14 @@
 # ARM64 live engine
 
-This directory retains the complete local bridge patch against official DOSBox Staging 0.83.1, plus three upstream CMake/system-library fixes. The additional unified patch observes original Rally HUD writes and exposes bounded original texture reads. It also supplies an explicitly installed S1 graphics replacement with a short renderer-ready lease. CPU-core and physics/timer behavior remain unchanged.
+This directory retains the local bridge patches against official DOSBox Staging 0.83.1, plus three upstream CMake/system-library fixes. The unified patch observes original Rally HUD writes and exposes bounded original texture reads. It also supplies an explicitly installed S1 graphics replacement with a short renderer-ready lease.
 
 The bridge is disabled unless `SCREAMER_METAL_BRIDGE=1`. The launcher binds the HTTP API to loopback. The extension provides cached original framebuffer pixels, normal guest keyboard transitions with a 600 ms release watchdog, and bounded atomic memory reads at a validated guest wait helper. The read endpoint never writes guest memory. `launch_engine.py` separately makes the documented guarded three-tick change to a private Rally executable.
+
+### Camera synchronization
+
+`frame-sync.patch` adds a read-only observer to the normal interpreter and ARM64 dynamic recompiler. An opted-in read captures the CPU state, stack and requested memory together immediately before the original tick comparison at helper offset +6. The game reaches this instruction even when drawing has already consumed the entire frame period. The observer checks the flat address space, relocated counter and helper bytes. For translated blocks it adds the instruction offset to the reported EIP only. Guest instructions, cycle accounting and timers stay intact. Screamer and Screamer 2 keep their two-tick waits and Rally keeps its configured three ticks.
+
+Only one HTTP worker per emulator can have a capture pending. It waits up to 65 ms. The emulation thread uses a nonblocking lock to service a matching request and never waits for the client. A timeout or busy slot returns HTTP 409 without a sample. Unconditional boot reads and older clients keep the original immediate path. Rebuild the engine along with the Python adapters to enable synchronized reads.
 
 Build dependencies on Apple Silicon: Xcode command line tools, CMake, Ninja, pkgconf, SDL2/SDL3, SDL2_image, asio, opusfile, iir1, speexdsp, mt32emu, fluid-synth, libslirp and framework Python 3.14 for application packaging. The tested Homebrew SDL2 is SDL2-compat, which dynamically loads SDL3. Required dependencies are build inputs; the packaged app loads private ARM64 copies.
 
@@ -11,7 +17,7 @@ python3 NativeRenderer/Tools/Engine/build_engine.py \
   --output /path/to/fresh-engine-build
 ```
 
-`--archive /path/to/dosbox-v0.83.1.tar.gz` avoids downloading an already available archive. `--prepare-only` verifies and patches source without configuring/compiling. The archive and all eight patches have mandatory SHA-256 guards. Apply the three upstream fixes, then rally-bridge.patch, then unified-engine.patch, then s1-conventional-hud.patch, then s1-display-hud.patch, then s1-hud-cohort.patch. The prepare-only replay matched all 1,679 source files byte-for-byte. S1 graphics callbacks remain inactive until the game-specific runtime validates the owned executable and loaded mappings; active player-race behavior is still a candidate pending driving validation.
+`--archive /path/to/dosbox-v0.83.1.tar.gz` avoids downloading an already available archive. `--prepare-only` verifies and patches source without configuring or compiling. The archive and every patch have mandatory SHA-256 guards. The order in `PATCH_HASHES` in `build_engine.py` is the application order. S1 graphics callbacks remain inactive until the game-specific runtime validates the owned executable and loaded mappings.
 
 Source: [official v0.83.1](https://github.com/dosbox-staging/dosbox-staging/tree/v0.83.1). Upstream fixes: [system libraries](https://github.com/dosbox-staging/dosbox-staging/commit/e97e927c198960c809d18fae53280554ed0c975f), [zlib discovery](https://github.com/dosbox-staging/dosbox-staging/commit/d12e88ced5ae5b94c48bde4c2809b53da6f6ecae), [zlib linkage](https://github.com/dosbox-staging/dosbox-staging/commit/482477a6f48ba30520920c0a09732371ba1cd772).
 

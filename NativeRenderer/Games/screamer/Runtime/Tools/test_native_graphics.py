@@ -40,6 +40,14 @@ class PolicyTests(unittest.TestCase):
         p=GraphicsPolicy();p.decide(**self.args())
         ready=p.decide(**self.args(hud=hud(),frontend=frontend(True)))
         self.assertEqual(ready['phase'],'native');self.assertTrue(ready['renew'])
+    def test_cockpit_never_bootstraps_with_missing_or_digital_instruments(self):
+        p=GraphicsPolicy()
+        for layer in (None,hud(),hud(mode=1,now=N-250_000_001)):
+            self.assertFalse(p.decide(**self.args(pose=pose(mode=1),hud=layer,frontend=frontend(True)))['ready'])
+        self.assertFalse(p.decide(**self.args(pose=pose(mode=1),hud=hud(mode=1)))['ready'])
+        result=p.decide(**self.args(pose=pose(mode=1),hud=hud(mode=1),frontend=frontend(True)))
+        self.assertEqual(result['phase'],'native')
+        self.assertFalse(p.decide(**self.args(pose=pose(mode=1),hud=hud(),frontend=frontend(True)))['ready'])
     def test_hud_alone_does_not_extend_bootstrap_without_frontend_native_frame(self):
         p=GraphicsPolicy();p.decide(**self.args())
         later=N+BOOTSTRAP_NS
@@ -126,8 +134,20 @@ class BridgeStateTests(unittest.TestCase):
         with patch('live_s1.now_ns',return_value=N):state=b.state()
         self.assertFalse(state['sky']['enabled'])
         self.assertEqual(state['sky']['ground_rgb'],[0,0,0]);self.assertEqual(state['sky']['flat_rgb'],[0,0,0])
-    def test_unsupported_view_keeps_original_framebuffer(self):
+    def test_cockpit_uses_native_road_only_with_current_instruments(self):
         b=self.bridge();b.pose=pose(mode=1);b.exact_hud=hud(mode=1)
+        with patch('live_s1.now_ns',return_value=N):
+            state=b.state()
+            self.assertEqual(state['mode'],'race')
+            self.assertEqual(state['original_hud_mode'],1)
+            self.assertEqual(state['hud']['layers'][0]['path'],'/hud.bgra')
+            for layer in (None,hud(mode=2),hud(mode=1,epoch='old'),hud(mode=1,now=N-250_000_001)):
+                b.exact_hud=layer
+                state=b.state()
+                self.assertEqual(state['mode'],'framebuffer')
+                self.assertFalse(state['hud']['complete'])
+    def test_unsupported_view_keeps_original_framebuffer(self):
+        b=self.bridge();b.pose=pose(mode=0);b.exact_hud=hud(mode=0)
         with patch('live_s1.now_ns',return_value=N):state=b.state()
         self.assertEqual(state['mode'],'framebuffer')
 

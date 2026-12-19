@@ -23,6 +23,7 @@ PATCH_HASHES = {
     's1-hud-cohort.patch': 'bdd528e4fdfdda68a430f9a199b86093c3fd680cbbaec294beeff7172063448e',
     's2-hud-coverage.patch': '8000e231f47d61422488c1c58f0d7bd2ebc6ab03e61d339f68d9da9b83fd699f',
     's1-minimap-shade.patch': '2a341b2b660c0b3e6ab77fe4b17ba72cef6be85619a9c6eecf483144828d141c',
+    'frame-sync.patch': '71e00a7afa221b048e4e36e065357b8173f09b6c21bb6d3d7c3a350a854c5703',
 }
 
 

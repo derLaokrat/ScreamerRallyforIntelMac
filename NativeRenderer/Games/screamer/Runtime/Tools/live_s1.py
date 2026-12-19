@@ -8,7 +8,7 @@ remains entirely in DOSBox; this process only reads completed-frame state.
 import argparse,base64,hashlib,json,math,os,signal,struct,subprocess,sys,threading,time,urllib.error,uuid
 from pathlib import Path
 from clock_shared import now_ns
-from live_api import LiveAPI,NotReady
+from live_api import LiveAPI, NotReady, sample_time_ns
 from input_lease import InputLease,KeyboardOutput
 from profile_s1 import EXE_SHA256,RAM_SIZE,WAIT_LINK,PENDING_LINK,LINKS,executable_profile,resolve
 from export_scene import rotation,require,u32
@@ -16,7 +16,7 @@ from export_dynamic import actors,part_pose,actor_pointer,actor_slots
 import original_draw_distance
 from s1_native_client import S1NativeGraphics
 from s1_sky import ranges as sky_ranges,sky_state
-from native_graphics_policy import GraphicsPolicy,frontend_heartbeat,exact_hud_ready,SUPPORTED_HUD_MODES
+from native_graphics_policy import GraphicsPolicy,frontend_heartbeat,exact_hud_ready,SUPPORTED_HUD_MODES,race_view_supported
 
 
 def atomic(path,data):
@@ -266,7 +266,7 @@ class Bridge:
         key=(name,*(u32(field(data,a[k],4),0) for k in ('rows','models','materials')))
         clocks=field(data,a['smoothed_dt'],24);dt,raw_dt=struct.unpack_from('<2f',clocks);elapsed=struct.unpack_from('<f',clocks,12)[0]
         require(all(math.isfinite(v) for v in (dt,raw_dt,elapsed)),'Nonfinite original clocks')
-        value={'status':phase,'sample_monotonic_ns':(before+after)//2,'acquisition_ms':(after-before)/1e6,'caller_link':caller,
+        value={'status':phase,'sample_monotonic_ns':sample_time_ns(info,before,after),'acquisition_ms':(after-before)/1e6,'caller_link':caller,
             'track_id':int(name[-1]) if name.startswith('MAP') else None,'world_name':name,'scene_key':key,
             'animation_clock':u32(field(data,a['animation_clock'],4),0)&0xffff,
             'clock_bits':clocks[12:16].hex(),'elapsed':elapsed,'smoothed_dt':dt,'raw_dt':raw_dt,'instances':[],'camera':None}
@@ -314,12 +314,13 @@ class Bridge:
                 'sequence':h['sequence'],'capture_ns':h['capture_ns'],'coverage':h['coverage'],
                 'validation_scope':'Exact original main HUD and post-HUD framebuffer byte writes, including same-value stores.',
                 'missing':[]}
-        supported=pose.get('original_hud_mode') in SUPPORTED_HUD_MODES
-        native_mode=pose['status'] if ready and pose.get('status')=='race' and supported and self.graphics.installed else 'framebuffer'
+        view=pose.get('original_hud_mode')
+        can_render=race_view_supported(view,exact)
+        native_mode=pose['status'] if ready and pose.get('status')=='race' and can_render and self.graphics.installed else 'framebuffer'
         if self.a.diagnostic_read_only and ready and pose.get('status')=='attract':native_mode='attract'
         notice=None
         if pose.get('status')=='race':
-            if not supported:notice='Use F1, F3 or F4 for the high-resolution race view.'
+            if view not in SUPPORTED_HUD_MODES:notice='Use F1 through F4 for the high-resolution race views.'
             elif not exact:notice='Preparing the original dashboard for Metal.'
         decision=self.graphics_decision
         return {'schema':'screamer-live/v1','epoch':self.epoch,'sequence':self.seq,'seq':self.seq,'running':not self.stop,
@@ -330,7 +331,7 @@ class Bridge:
             'status':pose.get('status','loading'),'mode':native_mode,'is_attract':pose.get('status')=='attract',
             'mode_detection':'Original intro caller27747; main-race caller1ff4f; menu caller2aa96. AI autoplay inside main race not separately identified.',
             'original_draw_distance':pose.get('original_draw_distance'),'camera':pose.get('camera'),'sky':pose.get('sky',{'kind':'s1','enabled':False,'ground_rgb':[0,0,0],'flat_rgb':[0,0,0],'center_y':260,'view_last_y':400}),'instances':pose.get('instances',[]),'assets':self.assets if ready else None,
-            'assets_ready':ready,'pose_age_ms':age*1000,'framebuffer':self.frame,'hud':hud,'original_hud_mode':pose.get('original_hud_mode'),'renderer_notice':notice,
+            'assets_ready':ready,'pose_age_ms':age*1000,'framebuffer':self.frame,'hud':hud,'original_hud_mode':view,'renderer_notice':notice,
             'track_id':pose.get('track_id'),'world_name':pose.get('world_name'),'real_clock':pose.get('elapsed'),'simulation_clock':pose.get('elapsed'),
             'animation_clock':pose.get('animation_clock',0),
             'consistency':'atomic-cpu-step-at-original-two-tick-frame-wait','pose_sequence':self.transitions,
@@ -341,7 +342,7 @@ class Bridge:
             'metrics':{'distinct_physics_clock_states':self.transitions,'observed_clock_hz':(self.transitions-1)/((self.last_time-self.first_time)/1e9) if self.transitions>1 else 0,
                 'completed_frame_wait_misses':self.wait_misses},
             'last_wait_status':self.last_wait_status,
-            'error':self.last_error,'limitations':['Native gameplay currently supports original digital HUD mode2; other views retain the original framebuffer. Original sky assets and atomic sky state are published for native composition.',
+            'error':self.last_error,'limitations':['Native racing supports the cockpit and digital HUD. Other views retain the original framebuffer.',
                 'E0 SMG fades and C0 destination shading are reconstructed before palette quantization. Native camera verified against original projected vertices.',
                 'Mode guard identifies original scene frame but does not yet distinguish player race from automatic intro/demo.']}
 

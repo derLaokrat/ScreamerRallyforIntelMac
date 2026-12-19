@@ -11,7 +11,9 @@ import sys
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[1]
 S2 = ROOT / 'Games/screamer2/Runtime'
-sys.path[:0] = [str(S2 / 'bridge'), str(ROOT / 'Conditions'), str(S2 / 'extractor')]
+sys.path[:0] = [str(S2 / 'bridge'), str(ROOT / 'Conditions'), str(S2 / 'extractor'),
+                str(ROOT / 'Games/screamer/Runtime/Tools')]
+from native_graphics_policy import COCKPIT_HUD, race_view_supported
 from live_bridge import cockpit_center
 from guest_memory import Snapshot
 from rally import export_night_cars
@@ -20,10 +22,14 @@ from effect_meshes import append_effects
 # Build 18 did not save the car's view height. These values come from
 # paired runs with the same selections, sampled from the owner at +0x1c.
 HEIGHTS = {'s2-a': 266, 's2-b': 268, 's2-c': 266, 's2-d': 266}
+COCKPITS = {'s1-a': [29, 31, 33, 35, 36, 37, 38], 's1-b': [32, 34, 35],
+            's1-c': [40, 41, 42, 43, 45]}
 CASES = {'s2-a': [39, 41, 43, 46, 47, 48, 52], 's2-b': [39, 40, 42],
          's2-c': [52, 54, 56, 57, 58], 's2-d': [1, 6, 8, 10, 11, 14, 16],
          'sr-d': [9, 23], 'sr-a': [87],
-         's1-a': [3], 's1-b': [4], 's1-c': [0]}
+         's1-a': [3, 13], 's1-b': [4], 's1-c': [0]}
+for session, cockpit_frames in COCKPITS.items():
+    CASES[session].extend(cockpit_frames)
 
 
 def check(condition, message):
@@ -70,6 +76,15 @@ def prepare(run, number, source, out, game):
     audit = frame['audit']
     check(audit['same'] and audit['first_ns'] <= audit['frame_ns'] <= audit['next_ns'],
           f'Unmatched original frame in {shot}')
+    if number in COCKPITS.get(run, ()):
+        # Build 18 saved the original F2 camera and alpha layer even when
+        # the old adapter chose to show the software framebuffer.
+        hud = frame['hud']
+        check(frame['status'] == 'race' and frame['original_hud_mode'] == COCKPIT_HUD
+              and hud['coverage'] == 'original-ram-byte-writes' and hud['complete']
+              and race_view_supported(frame['original_hud_mode'], hud['complete']),
+              f'Missing original cockpit in {shot}')
+        frame.update(mode='race', test_wide=True)
     check(frame['mode'] == 'race' and (frame['framebuffer']['width'], frame['framebuffer']['height'])
           == (640, 480), f'Unexpected capture format in {shot}')
     if run in HEIGHTS:
@@ -124,6 +139,27 @@ def compare(path):
     stands = {'s1-a': (111, 216, 162, 242), 's1-b': (541, 210, 610, 231),
               's1-c': (491, 195, 547, 213)}
     if case[0].startswith('s1'):
+        if case == ('s1-a', '013'):
+            # Car 57 on the left. The rear arch panel used to cover the
+            # rim and the front tire cap shared its plane with the hub.
+            rear = error(original, actual, (145, 313, 175, 349))
+            front = error(original, actual, (228, 294, 247, 319))
+            check(rear < 20 and front < 27, f'{path}: wheel errors {rear:.2f}, {front:.2f}')
+            return {'rear_wheel': round(rear, 3), 'front_wheel': round(front, 3)}
+        if int(case[1]) in COCKPITS.get(case[0], ()):
+            layer, = frame['hud']['layers']
+            instruments = (128, 300, 512, 470)
+            cropped = region(Path(layer['path']).read_bytes(), instruments)
+            check(all(v == 255 for v in cropped[3::4]) and cropped == region(actual, instruments),
+                  f'{path}: original instruments changed')
+            seam = dashboard_error(path, actual)
+            check(seam < 6, f'{path}: dashboard seam error {seam:.2f}')
+            # The Palm Town capture runs up against a striped barrier.
+            # Sub-frame motion there produces larger differences.
+            road = error(original, actual, (138, 97, 441, 263))
+            limit = 56 if case[0] == 's1-a' else 32
+            check(road < limit, f'{path}: cockpit road error {road:.2f}')
+            return {'dashboard': round(seam, 3), 's1_instruments': True, 'cockpit': round(road, 3)}
         if int(case[1]) not in CASES.get(case[0], []):
             return {}
         box = stands[case[0]]
@@ -173,15 +209,21 @@ def compare(path):
 def complete_set(root):
     cases = {}
     baselines = {}
+    cockpits = set()
     with (root / 'measurements.csv').open() as stream:
         for row in csv.DictReader(stream):
-            if row['mae'] and row['in_bracket'] == 'True' and row['route'] == 'race':
-                run, number = row['id'].rsplit('-', 1)
+            if row['in_bracket'] != 'True':
+                continue
+            run, number = row['id'].rsplit('-', 1)
+            if row['route'] == 'framebuffer' and int(number) in COCKPITS.get(run, ()):
+                cases.setdefault(run, set()).add(int(number))
+                cockpits.add(row['id'])
+            elif row['mae'] and row['route'] == 'race':
                 check(run in (*HEIGHTS, 's1-a', 's1-b', 's1-c', 's1-d',
                               'sr-a', 'sr-b', 'sr-c', 'sr-d'), 'Unexpected audit session')
                 cases.setdefault(run, set()).add(int(number))
                 baselines[row['id']] = int(row['pixels']), float(row['mae'])
-    check(sum(map(len, cases.values())) == 359 and
+    check(len(baselines) == 359 and len(cockpits) == 15 and
           all(set(numbers) <= cases.get(run, set()) for run, numbers in CASES.items()),
           'Incomplete build 18 comparison set')
     return {run: sorted(numbers) for run, numbers in cases.items()}, baselines
@@ -192,7 +234,7 @@ def main():
     parser.add_argument('captures', type=Path)
     parser.add_argument('output', type=Path, help='Fresh private directory under NativeRenderer/build-*')
     parser.add_argument('--s2-game', type=Path, required=True, help='Private S2 directory containing GFX')
-    parser.add_argument('--all', action='store_true', help='Replay all 359 native pairs in measurements.csv')
+    parser.add_argument('--all', action='store_true', help='Replay 359 native pairs plus 15 original F2 captures')
     args = parser.parse_args()
     out = args.output.resolve()
     relative = out.relative_to(ROOT)
@@ -212,7 +254,7 @@ def main():
             result = compare(path)
             key = f'{run}-{path.parent.name}'
             metrics = json.loads(path.with_name('render.json').read_text())
-            if args.all:
+            if args.all and key in baselines:
                 count, previous = baselines[key]
                 check(metrics['pixels'] == count, f'{key}: changed scene mask')
                 check(metrics['mae'] <= previous + 1, f'{key}: scene error {metrics["mae"]:.3f} vs {previous}')

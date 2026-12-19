@@ -39,6 +39,15 @@ class WaitRetryTests(unittest.TestCase):
   self.assertEqual(session.last_pose['sample_monotonic_ns'],959_000_000)
  @patch('live_bridge.now_ns',return_value=1_000_000_000)
  @patch('live_bridge.time.sleep')
+ def test_event_timeout_does_not_start_another_blocking_read(self,sleep,clock):
+  session=self.fixture(80_000_000)
+  session.feed.api.frame_sync=True
+  with self.assertRaises(NotReady):session.read_pose()
+  session.feed.read.assert_called_once_with()
+  sleep.assert_not_called()
+  self.assertEqual(session.last_pose['sample_monotonic_ns'],920_000_000)
+ @patch('live_bridge.now_ns',return_value=1_000_000_000)
+ @patch('live_bridge.time.sleep')
  def test_bounded_retry_keeps_pause_and_legacy_guards(self,sleep,clock):
   for session,attempts in [(self.fixture(80_000_000),2),(self.fixture(15_000_000),1),
                            (self.fixture(160_000_000),1),(self.fixture(80_000_000,atomic=False),1),

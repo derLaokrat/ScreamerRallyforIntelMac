@@ -34,6 +34,15 @@ int main() {
     near(decalDepthBias(@"mark",BlendMode::Opaque,smokeExtent),16);
     near(decalDepthBias(@"shadow",BlendMode::Alpha,chip),16);
     near(decalDepthBias(@"smoke",BlendMode::Alpha,chip),0);
+    @autoreleasepool {
+        NSDictionary *car=@{@"model":@378,@"wheel":@YES};
+        NSDictionary *panel=@{@"model":@378,@"id":@"rear",@"part_names":@[@"fai"]};
+        NSDictionary *rim=@{@"model":@378,@"id":@"outer",@"part_names":@[@"blx"]};
+        NSDictionary *prop=@{@"model":@376,@"id":@"prop",@"part_names":@[@"fai"]};
+        NSDictionary *scene=@{@"dynamic_instances":@[car],@"instances":@[panel,rim,prop]};
+        assert([s1WheelWellIDs(scene) isEqual:[NSSet setWithObject:@"rear"]]);
+        assert(s1WheelWellIDs(@{}).count==0);
+    }
     auto crowd=[](int track,int offset,int kind=16){
         return isGrandstand(@{@"source_track":@(track), @"source_material_offset":@(offset),
                              @"source_material_type":@(kind)});
@@ -126,6 +135,17 @@ int main() {
     assert(!extendDashboard(paired,dash,0));
     assert(!extendDashboard(paired,{0,0,640,200,"center"},160));
     paired.cameraMode=4;
+    assert(!extendDashboard(paired,dash,160));
+    paired.screamer2=false;
+    paired.cameraMode=1;
+    assert(!extendDashboard(paired,dash,160)); // Rally
+    paired.skyKind="s1";
+    assert(!extendDashboard(paired,dash,160));
+    paired.cameraMode=-1;paired.screamerHudMode=1;
+    assert(extendDashboard(paired,dash,160));
+    paired.hudComplete=false;
+    assert(!extendDashboard(paired,dash,160));
+    paired.hudComplete=true;paired.screamerHudMode=2;
     assert(!extendDashboard(paired,dash,160));
     checkProjectionMath(); // Existing checks execute the actual source function.
     HudLayer hud{{1,2,16,8,"left"},@"a.bgra",@"bgra8",64};
