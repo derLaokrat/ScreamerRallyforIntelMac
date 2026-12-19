@@ -87,8 +87,16 @@ eligibility. The engine only skips the software polygon pass in digital HUD mode
 In F2 (mode 1) the engine still draws a complete fallback frame. Metal uses
 the original projected camera, sky and transparent dashboard over the native
 world, including curved trim outside the centered 4:3 art. Changing HUD mode
-resets pose interpolation. A missing, stale or mismatched cockpit layer
-keeps the software frame visible until the instruments are ready.
+resets pose interpolation. If a fresh dashboard and camera arrive out of order,
+the bridge can leave the last complete pair visible for up to two HUD polls
+without refreshing its timestamps. Missing or stale instruments and transitions
+that exceed that limit fall back to the original framebuffer.
+
+Read each layer from its published path. The capture worker rotates among four
+files and skips the current capture and the two most recently selected paths.
+This keeps both the outgoing and incoming dashboards intact while the bridge
+replaces the state file, even if capture sequence numbers skip ahead.
+
 Normal intro/attract modes also use original rendering; diagnostic read-only
 attract geometry remains available for the existing offscreen validation tools.
 
