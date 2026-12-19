@@ -52,6 +52,7 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     int partSlot=-1;
     float decalBias=0;
     float particleBias=0;
+    bool grandstand=false;
     int32_t animation=-1;
     std::vector<float4x4> placements={};
     std::vector<NSInteger> animationTextures={};
@@ -73,6 +74,21 @@ static float decalDepthBias(NSString *effect, BlendMode mode, float3 extent) {
     if ([effect isEqual:@"mark"] && mode == BlendMode::Opaque && simd_reduce_max(extent) <= 32)
         return 384.f;
     return [effect isEqual:@"mark"] || [effect isEqual:@"shadow"] ? 16.f : 0.f;
+}
+
+// S1 source material offsets survive texture deduplication and the switch
+// to the night bank. Only these opaque crowd atlases lose their fine rows
+// when the steep banking selects a blurred mip level.
+static bool isGrandstand(NSDictionary *batch) {
+    if ([batch[@"source_material_type"] intValue] != 0x10) return false;
+    int offset = [batch[@"source_material_offset"] intValue];
+    switch ([batch[@"source_track"] intValue]) {
+        case 1: case 4: return offset == 1312;
+        case 2: return offset == 848;
+        case 3: return offset == 1936;
+        case 6: return offset == 432;
+        default: return false;
+    }
 }
 
 struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312,nearZ=128; };
@@ -580,7 +596,7 @@ struct State {
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
     id<MTLSamplerState> sampler;
-    id<MTLSamplerState> skySampler;
+    id<MTLSamplerState> skySampler,grandstandSampler;
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
     NSMutableArray<id<MTLTexture>> *textures;
     id<MTLTexture> whiteTexture,depthTexture;
@@ -705,6 +721,7 @@ struct State {
         s.batches.back().center=(low+high)*.5f;
         s.batches.back().s1Reflection=s1ReflectionBatch(b,j);s.batches.back().doubleSided=[b[@"double_sided"] boolValue];
         auto &world=s.batches.back();
+        world.grandstand=isGrandstand(b);
         world.placements=placementFrames(b[@"transform_frames"],placementBudget);
         world.animationTextures=textureFrames(b[@"animation_textures"],[j[@"textures"] count],0);
         if(b[@"animation"])world.animation=integerField(b[@"animation"]);
@@ -818,6 +835,9 @@ struct State {
     MTLDepthStencilDescriptor *dd=[MTLDepthStencilDescriptor new];dd.depthCompareFunction=MTLCompareFunctionLessEqual;dd.depthWriteEnabled=YES;s.depthState=[s.device newDepthStencilStateWithDescriptor:dd];
     dd.depthWriteEnabled=NO;s.blendDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
     MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];sd.minFilter=MTLSamplerMinMagFilterLinear;sd.magFilter=MTLSamplerMinMagFilterLinear;sd.mipFilter=MTLSamplerMipFilterLinear;sd.sAddressMode=MTLSamplerAddressModeClampToEdge;sd.tAddressMode=MTLSamplerAddressModeClampToEdge;s.sampler=[s.device newSamplerStateWithDescriptor:sd];
+    sd.mipFilter=MTLSamplerMipFilterNotMipmapped;
+    s.grandstandSampler=[s.device newSamplerStateWithDescriptor:sd];
+    sd.mipFilter=MTLSamplerMipFilterLinear;
     sd.sAddressMode=MTLSamplerAddressModeRepeat;sd.tAddressMode=MTLSamplerAddressModeRepeat;s.skySampler=[s.device newSamplerStateWithDescriptor:sd];
     if (replay) {
         NSDictionary *r=jsonFile(replay);double previous=-1;
@@ -1296,7 +1316,9 @@ struct State {
             [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];[e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
-            [e setFragmentSamplerState:b.s1Reflection?s.skySampler:s.sampler atIndex:0];
+            id<MTLSamplerState> sampler=b.s1Reflection?s.skySampler:s.sampler;
+            if(b.grandstand)sampler=s.grandstandSampler;
+            [e setFragmentSamplerState:sampler atIndex:0];
             [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
             [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:s.indexBuffer indexBufferOffset:(NSUInteger)b.first*4];
         };

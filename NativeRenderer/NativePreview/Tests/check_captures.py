@@ -21,7 +21,8 @@ from effect_meshes import append_effects
 HEIGHTS = {'s2-a': 266, 's2-b': 268, 's2-c': 266, 's2-d': 266}
 CASES = {'s2-a': [39, 41, 43, 46, 47, 48, 52], 's2-b': [39, 40, 42],
          's2-c': [52, 54, 56, 57, 58], 's2-d': [1, 6, 8, 10, 11, 14, 16],
-         'sr-d': [9, 23], 'sr-a': [87]}
+         'sr-d': [9, 23], 'sr-a': [87],
+         's1-a': [3], 's1-b': [4], 's1-c': [0]}
 
 
 def check(condition, message):
@@ -81,12 +82,29 @@ def prepare(run, number, source, out, game):
     return path
 
 
+def row_contrast(data, box):
+    # Moving subpixel-scale spectators need a detail measure. Compare
+    # adjacent rows rather than expecting identical rasterization.
+    span = region(data, box)
+    stride = (box[2] - box[0]) * 4
+    total = sum(abs(a - b) for c in range(3)
+                for a, b in zip(span[c::4], span[stride+c::4]))
+    return total / ((len(span) - stride) * .75)
+
+
 def compare(path):
     frame = json.loads(path.read_text())
     original = Path(frame['framebuffer']['path']).read_bytes()
     actual = path.with_name('render.bgra').read_bytes()
     check(len(original) == len(actual) == 640 * 480 * 4, 'Invalid frame size')
     case = (path.parent.parent.name, path.parent.name)
+    stands = {'s1-a': (111, 216, 162, 242), 's1-b': (541, 210, 610, 231),
+              's1-c': (491, 195, 547, 213)}
+    if case[0] in stands:
+        box = stands[case[0]]
+        ratio = row_contrast(actual, box) / row_contrast(original, box)
+        check(.75 <= ratio <= 1.25, f'{path}: spectator contrast {ratio:.2f}')
+        return {'crowd_contrast_ratio': round(ratio, 3)}
     clouds = {('s2-a', '052'): ((176, 349, 448, 468), 12),
               ('sr-d', '009'): ((196, 368, 439, 466), 12),
               ('sr-d', '023'): ((194, 380, 302, 460), 10),

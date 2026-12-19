@@ -34,6 +34,12 @@ int main() {
     near(decalDepthBias(@"mark",BlendMode::Opaque,smokeExtent),16);
     near(decalDepthBias(@"shadow",BlendMode::Alpha,chip),16);
     near(decalDepthBias(@"smoke",BlendMode::Alpha,chip),0);
+    auto crowd=[](int track,int offset,int kind=16){
+        return isGrandstand(@{@"source_track":@(track), @"source_material_offset":@(offset),
+                             @"source_material_type":@(kind)});
+    };
+    assert(crowd(1,1312) && crowd(4,1312) && crowd(2,848) && crowd(3,1936) && crowd(6,432));
+    assert(!crowd(1,848) && !crowd(5,1312) && !crowd(4,1312,64) && !isGrandstand(@{}));
     auto sprite=billboardRotation((float3){0,0,0},matrix_identity_float3x3);
     near(sprite.columns[2].z,-1);
     near(sprite.columns[1].y,1);
