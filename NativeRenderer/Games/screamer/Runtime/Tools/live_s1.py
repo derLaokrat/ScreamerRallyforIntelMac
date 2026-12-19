@@ -16,8 +16,10 @@ from export_dynamic import actors,part_pose,actor_pointer,actor_slots
 import original_draw_distance
 from s1_native_client import S1NativeGraphics
 from s1_sky import ranges as sky_ranges,sky_state
-from native_graphics_policy import GraphicsPolicy,frontend_heartbeat,exact_hud_ready,SUPPORTED_HUD_MODES,race_view_supported
+from native_graphics_policy import GraphicsPolicy,frontend_heartbeat,exact_hud_ready,SUPPORTED_HUD_MODES,race_view_supported,POSE_MAX_AGE_NS
 
+
+HUD_POLL_HZ=30
 
 def atomic(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -89,7 +91,7 @@ class Bridge:
         self.graphics_status=None;self.graphics_error=None;self.bootstrap_sent=None
         self.graphics_decision={'ready':False,'phase':'fallback','reason':'Waiting for original S1 layout','renew':True}
         self.hud_wake=threading.Event()
-        self.hud_changed=threading.Condition()
+        self.last_pair=None
         self.exact_hud=None;self.exact_hud_error=None;self.assets_since=0;self.sky_palette=None
         self.generation=0
         self.retry_after=0
@@ -106,7 +108,7 @@ class Bridge:
                 except subprocess.TimeoutExpired:process.kill();process.wait(timeout=2)
             log.close();self.job=None
         self.cached_actors=[];self.model_bases=[];self.scene_key=None;self.assets=None;self.pose=None
-        self.exact_hud=None;self.assets_since=now_ns();self.sky_palette=None
+        self.last_pair=None;self.exact_hud=None;self.assets_since=now_ns();self.sky_palette=None
         self.last_error=reason
 
     def guard_actor(self,actor,current,model_pointer,model_id):
@@ -190,11 +192,9 @@ class Bridge:
                     if (assets is self.assets and meta['capture_ns']>=self.assets_since
                             and (not previous or meta['sequence']>previous['sequence'])):
                         path=self.a.state.parent/'frames'/f"hud-{meta['sequence']%4}.bgra";atomic(path,raw)
-                        with self.hud_changed:
-                            if assets is self.assets:
-                                self.exact_hud=dict(meta,path=str(path),assets_epoch=epoch)
-                                self.exact_hud_error=None
-                                self.hud_changed.notify_all()
+                        if assets is self.assets:
+                            self.exact_hud=dict(meta,path=str(path),assets_epoch=epoch)
+                            self.exact_hud_error=None
                 except (OSError,ValueError,KeyError) as e:self.exact_hud_error=str(e)
             try:
                 raw,meta=api.frame()
@@ -202,7 +202,7 @@ class Bridge:
                     path=self.a.state.parent/'frames'/f"frame-{meta['sequence']%4}.bgra";atomic(path,raw)
                     self.frame=dict(meta,path=str(path));self.frame_error=None
             except (OSError,ValueError,KeyError) as e:self.frame_error=str(e)
-            self.hud_wake.wait(max(.002,1/30-(time.monotonic()-before)))
+            self.hud_wake.wait(max(.002,1/HUD_POLL_HZ-(time.monotonic()-before)))
 
     def accept_pose(self,pose,clock_changed):
         previous=self.pose
@@ -215,18 +215,33 @@ class Bridge:
             # A view change alone does not advance the simulation clock.
             pose=dict(pose,sample_monotonic_ns=previous['sample_monotonic_ns'])
         self.pose=pose
-        if (not switching or mode not in SUPPORTED_HUD_MODES or pose['status']!='race'
-                or self.a.diagnostic_read_only or not self.assets or not self.graphics.installed):
-            return
-        # Wake the sole HUD writer immediately. Wait at most one display period
-        # on the host side only. A miss still takes the normal guarded fallback.
-        epoch=self.assets['epoch']
-        def matched():
-            return exact_hud_ready(self.exact_hud,mode,epoch,self.assets_since,now_ns())
-        with self.hud_changed:
-            if not matched():
-                self.hud_wake.set()
-                self.hud_changed.wait_for(matched,timeout=1/60)
+
+    def defer_transition(self,pose,hud,exact,ready,now):
+        """Coalesce a camera/HUD mismatch without blocking pose acquisition.
+
+        Leave the last complete pair on disk for at most two HUD polls.
+        Never publish an old layer with a new camera or renew old timestamps.
+        """
+        previous=self.last_pair
+        self.last_pair=None
+        mode=pose.get('original_hud_mode')
+        if (not ready or self.stop or self.a.diagnostic_read_only or not self.graphics.installed
+                or pose['status']!='race' or mode not in SUPPORTED_HUD_MODES):
+            return False
+        if exact:
+            self.last_pair=(self.assets,pose['sample_monotonic_ns'],hud,now)
+            return False
+        if previous is None or not hud:return False
+        assets,stamp,old_hud,published=previous
+        other=hud.get('original_hud_mode')
+        if (assets is not self.assets or other not in SUPPORTED_HUD_MODES or other==mode
+                or not 0<=now-published<2_000_000_000//HUD_POLL_HZ or not 0<=now-stamp<POSE_MAX_AGE_NS
+                or not exact_hud_ready(old_hud,old_hud['original_hud_mode'],assets['epoch'],self.assets_since,now)
+                or not exact_hud_ready(hud,other,assets['epoch'],self.assets_since,now)):
+            return False
+        self.last_pair=previous
+        self.hud_wake.set()
+        return True
 
     def load_layout(self):
         if self.layout or not self.a.layout.is_file():return
@@ -275,7 +290,7 @@ class Bridge:
         from Conditions.s1 import build_variants
         self.assets['condition_variants']=build_variants(self.a.game_root,int(key[0][-1]),folder/'Conditions',
                                                         world,folder/'Dynamic/scene.json')
-        self.assets_since=now_ns();self.exact_hud=None
+        self.assets_since=now_ns();self.last_pair=None;self.exact_hud=None
 
     def read_pose(self):
         a=self.address
@@ -331,12 +346,13 @@ class Bridge:
             for slot in range(actor['parts']):value['instances'].append(part_pose(raw,updated,slot,cam['angles']))
         return value
 
-    def state(self):
+    def state(self,*,synchronize=False):
         pose=self.pose or {};now=now_ns();age=(now-pose.get('sample_monotonic_ns',now))/1e9
         ready=bool(self.assets and pose.get('camera') and pose.get('status') in {'race','attract'} and age<.15)
         h=self.exact_hud
         exact=exact_hud_ready(h,pose.get('original_hud_mode'),
             self.assets.get('epoch') if self.assets else None,self.assets_since,now)
+        if synchronize and self.defer_transition(pose,h,exact,ready,now):return None
         hud={'complete':False,'primary_hud_validated':False,'rects':[],'layers':[],
              'missing':['Waiting for exact original HUD byte-write coverage.']}
         if exact:
@@ -409,7 +425,10 @@ class Bridge:
                     self.last_error=str(e)
                     if isinstance(e,(ValueError,KeyError,struct.error)) and self.layout:
                         self.invalidate_scene(str(e))
-                self.seq+=1;publish(self.a.state,self.state());time.sleep(max(.001,.01-(time.monotonic()-before)))
+                self.seq+=1
+                value=self.state(synchronize=True)
+                if value is not None:publish(self.a.state,value)
+                time.sleep(max(.001,.01-(time.monotonic()-before)))
         finally:
             self.stop=True
             if inp:inp.join(timeout=2)

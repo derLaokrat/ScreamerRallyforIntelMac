@@ -28,37 +28,43 @@ class Guards(unittest.TestCase):
     @patch('live_s1.now_ns',return_value=1_000_000_000)
     def test_view_switch_wakes_worker_and_accepts_only_matching_capture(self,clock):
         b,pose=self.transition()
-        def arrival(predicate,timeout):
-            self.assertLessEqual(timeout,1/60)
-            self.assertTrue(b.hud_wake.is_set())
-            self.assertFalse(predicate())
-            b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit',assets_epoch='wrong')
-            self.assertFalse(predicate())
-            b.exact_hud=dict(b.exact_hud,assets_epoch='old',capture_ns=995_000_000)
-            self.assertTrue(predicate())
-            return True
-        with patch.object(b.hud_changed,'wait_for',side_effect=arrival) as wait:
-            b.accept_pose(pose,True)
-            b.accept_pose(pose,True)
-            wait.assert_called_once()
-        state=b.state()
+        self.assertEqual(b.state(synchronize=True)['mode'],'race')
+        b.accept_pose(pose,True)
+        self.assertIsNone(b.state(synchronize=True))
+        self.assertTrue(b.hud_wake.is_set())
+        clock.return_value+=40_000_000
+        self.assertIsNone(b.state(synchronize=True))
+        b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit')
+        state=b.state(synchronize=True)
         self.assertEqual(state['mode'],'race')
         self.assertEqual(state['hud']['layers'][0]['path'],'cockpit')
 
     @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_hud_can_lead_camera_but_invalid_pairs_never_delay_fallback(self,clock):
+        b,pose=self.transition()
+        b.state(synchronize=True)
+        b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit')
+        self.assertIsNone(b.state(synchronize=True))
+        b.accept_pose(pose,True)
+        self.assertTrue(b.state(synchronize=True)['hud']['complete'])
+        b.exact_hud=dict(b.exact_hud,assets_epoch='wrong',original_hud_mode=2)
+        self.assertEqual(b.state(synchronize=True)['mode'],'framebuffer')
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
     def test_view_only_switch_timeout_cannot_reuse_digital_or_advance_clock(self,clock):
         b,pose=self.transition()
-        with patch.object(b.hud_changed,'wait_for',return_value=False) as wait:
-            b.accept_pose(pose,False)
-            b.accept_pose(pose,False)
-            wait.assert_called_once()
-        state=b.state()
+        b.state(synchronize=True)
+        b.accept_pose(pose,False)
+        b.accept_pose(pose,False)
+        self.assertIsNone(b.state(synchronize=True))
+        clock.return_value+=70_000_000
+        state=b.state(synchronize=True)
         self.assertEqual(state['sample_monotonic_ns'],980_000_000)
         self.assertEqual(state['original_hud_mode'],1)
         self.assertEqual(state['mode'],'framebuffer')
         self.assertFalse(state['hud']['complete'])
         b.exact_hud=dict(b.exact_hud,sequence=10,original_hud_mode=1,path='cockpit')
-        self.assertEqual(b.state()['mode'],'race')
+        self.assertEqual(b.state(synchronize=True)['mode'],'race')
 
     def test_same_map_actor_pointer_replacement_invalidates_all_assets(self):
         b=self.bridge();old=b.scene_key
