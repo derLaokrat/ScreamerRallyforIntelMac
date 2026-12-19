@@ -51,10 +51,30 @@ enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multipl
 struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque;
     int partSlot=-1;
     float decalBias=0;
+    float particleBias=0;
     int32_t animation=-1;
     std::vector<float4x4> placements={};
     std::vector<NSInteger> animationTextures={};
 };
+// The original smoke, dust and impact sprites represent a volume around
+// the wheel. Test the front of that volume, keeping the billboard itself
+// in the original position. Never change depth policy for the whole pass.
+static float particleDepthBias(NSString *effect, BlendMode mode, float3 extent) {
+    // One sprite width covers the captured tyre plumes. Cap the bias at
+    // the largest observed width so distant occluders still reject them.
+    if ([effect isEqual:@"smoke"] && mode == BlendMode::Alpha)
+        return std::clamp(std::max(extent.x,extent.y), 0.f, 600.f);
+    return 0;
+}
+
+// The small aztri / az1tri chips use the same pool as surface marks.
+// Retain the normal surface offset for shadows and larger road geometry.
+static float decalDepthBias(NSString *effect, BlendMode mode, float3 extent) {
+    if ([effect isEqual:@"mark"] && mode == BlendMode::Opaque && simd_reduce_max(extent) <= 32)
+        return 384.f;
+    return [effect isEqual:@"mark"] || [effect isEqual:@"shadow"] ? 16.f : 0.f;
+}
+
 struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312,nearZ=128; };
 struct ViewCamera {
     bool valid=false;
@@ -746,7 +766,8 @@ struct State {
             s.batches.back().blendMode=blendMode;
             auto &b=s.batches.back();
             NSString *effect=batch[@"effect"];
-            if([effect isEqual:@"mark"]||[effect isEqual:@"shadow"])b.decalBias=16.f;
+            b.decalBias=decalDepthBias(effect,blendMode,high-low);
+            b.particleBias=particleDepthBias(effect,blendMode,high-low);
             if(b.decalBias||[effect isEqual:@"smoke"]||s.cars.at(b.instance).captured.billboard)b.doubleSided=true;
             if(batch[@"part_slot"]){
                 b.partSlot=integerField(batch[@"part_slot"],0,64);
@@ -1266,7 +1287,7 @@ struct State {
             }
             BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
             uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
-            float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias,0};
+            float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias+b.particleBias,0};
             if(!rear&&b.s1Reflection)s.reflectionDraws++;
             uniforms.model=batchModel(b);
             // Source-authored zero/folded-normal exceptions retain their previous
