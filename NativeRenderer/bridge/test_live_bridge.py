@@ -263,6 +263,21 @@ class StateRegressionTests(unittest.TestCase):
             self.assertTrue(s.state(pose)['hud']['complete'])
             publish.assert_called_once()
 
+    def test_split_screen_keeps_both_views_even_with_complete_cached_hud(self):
+        s=self.session
+        s.overlay_metadata=dict(s.frame,complete=True)
+        s.overlay_raw=b'single'
+        s.diagnostic_native_attract=True
+        with patch('live_bridge.now_ns',return_value=1_020_000_000),patch.object(s.hud_publisher,'publish') as publish:
+            for flags in (0x40,0x41,0xc0):
+                value=s.state(dict(self.pose,flags=flags))
+                self.assertTrue(value['is_split_screen'])
+                self.assertEqual(value['mode'],'framebuffer')
+                self.assertIs(value['framebuffer'],s.frame)
+                self.assertIsNone(value['assets'])
+                self.assertNotIn('hud',value)
+            publish.assert_not_called()
+
     def test_fresh_race_publishes_canonical_asset_keys(self):
         with patch("live_bridge.now_ns",return_value=1_010_000_000):value=self.session.state(self.pose)
         self.assertEqual(value["mode"],"race")

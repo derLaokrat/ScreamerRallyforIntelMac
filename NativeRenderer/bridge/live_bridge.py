@@ -48,6 +48,8 @@ LINK = {"helper":0x504DC,"pending":0x50512,"clocks":0x1469D0,"track":0x1435BC,
         "step":0x1469C4,"raw_step":0x1469C8,"rows":0x123720,"models":0x147390,"view":VIEW_CAMERAS,"scene":SCENE}
 CAR_SIZE=0xCC8
 MAX_CLOCK_INTERVAL_NS=150_000_000
+# Observed at 0x1436DC in an original two-player China race (two stacked views).
+SPLIT_SCREEN=0x40
 
 
 def integer(value):
@@ -228,12 +230,18 @@ class PoseFeed:
                "guest_tick":pending,"real_clock":real_clock,"simulation_clock":simulation_clock,
                "frame_clock_bits":clocks.hex(),
                "consistency":"atomic-cpu-step-at-frame-wait" if self.api.native_batch else "before-after-wait-and-clock-guard",
-               "camera":None,"instances":[],"hidden_instance_ids":[]}
+               "camera":None,"mirror_camera":None,"instances":[],"hidden_instance_ids":[]}
         player=struct.unpack("<I",data[a["player_index"]])[0]
         value["animation_clock"] = struct.unpack("<I", data[self.layout.link(ANIMATION_CLOCK, 4)])[0] & 0xffff
         value["sky"]=sky_state.state(self.layout,data)
         value["original_draw_distance"]=original_draw_distance.distance(self.layout,data,'screamerrally')
         value["player_telemetry"]=None
+        if flags_value&SPLIT_SCREEN:
+            # Discard single-camera pointers, even on a same-track transition.
+            if self.epoch_key is not None:
+                self.invalidate()
+                value["cache_generation"]=self.cache_generation
+            return value
         if phase=="race" and not flags_value&0x80 and player<min(car_count,8):
             raw=data[a["cars"]];base=player*CAR_SIZE
             speed=struct.unpack_from("<f",raw,base+0x500)[0]
@@ -397,7 +405,8 @@ class Session:
         attract=bool(pose.get("flags",0)&0x80)
         if phase=="race" and attract:phase="attract"
         if phase=="race" and age>.15:phase="paused"
-        native_phase=phase=="race" or (self.diagnostic_native_attract and phase=="attract")
+        split=bool(pose.get("flags",0)&SPLIT_SCREEN)
+        native_phase=not split and (phase=="race" or (self.diagnostic_native_attract and phase=="attract"))
         ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
                    and fresh_display(self.frame,self.overlay_metadata,now))
         assets=dict(self.assets) if ready else None
@@ -409,7 +418,7 @@ class Session:
                "timestamp_monotonic":pose.get("sample_monotonic_ns",now)/1e9,"physics_period_ms":30,
                "physics_period_source":"configured three100Hz timer ticks; observed clock changes measured separately",
                "status":phase,"mode":"race" if ready else "framebuffer","running":not self.stop,
-               "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"race_flags":pose.get("flags"),
+               "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"is_split_screen":split,"race_flags":pose.get("flags"),
                "diagnostic_native_attract":self.diagnostic_native_attract,
                "race_state":pose.get("race_state"),"player_telemetry":pose.get("player_telemetry"),
                "camera_mode":pose.get("camera_mode"),"mirror_camera":pose.get("mirror_camera"),
@@ -477,7 +486,14 @@ class Session:
 
     def handle_pose(self,pose,now):
         attract=bool(pose.get("flags",0)&0x80)
-        eligible=pose["status"]=="race" and (not attract or self.diagnostic_native_attract)
+        split=bool(pose.get("flags",0)&SPLIT_SCREEN)
+        if split:
+            # Always use the original combined framebuffer. Reacquire assets
+            # and the single-view overlay on return to a one-player race.
+            self.scene_key=self.race_epoch=self.assets=None
+            self.capture_pending=False
+            self.overlay_raw=self.overlay_metadata=None
+        eligible=pose["status"]=="race" and not split and (not attract or self.diagnostic_native_attract)
         if eligible:self.note_scene(pose,attract)
         # Consume the phase transition while keeping pending capture state.
         # A transient NotReady below must not create a fresh UUID on each retry.

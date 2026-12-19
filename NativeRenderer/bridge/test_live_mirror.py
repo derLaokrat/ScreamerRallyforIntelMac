@@ -71,11 +71,18 @@ class RearCameraTests(unittest.TestCase):
         self.feed.invalidate()
         self.assertIsNone(self.feed.mirror)
 
+    def test_split_screen_replaces_both_native_cameras_with_combined_frame(self):
+        self.data[self.feed.address['flags']] = struct.pack('<I', 0x40)
+        pose = self.feed.read()
+        self.assertIsNone(pose['mirror_camera'])
+        self.assertIsNone(pose['camera'])
+        self.assertIsNone(self.feed.mirror)
+
     def test_disabled_offline_or_invalid_rear_record_keeps_primary_view(self):
         feed = self.feed
         for address, value in [(feed.address['mirror_enabled'], 0), (feed.owner + 0xae4, 1),
                                (feed.mirror.slot, self.rear + 4), (self.rear + 0x1c, 0),
-                               (feed.address['flags'], 0x80), (feed.address['flags'], 0x40)]:
+                               (feed.address['flags'], 0x80)]:
             with self.subTest(address=address):
                 old = self.data[address]
                 self.data[address] = struct.pack('<I', value)
