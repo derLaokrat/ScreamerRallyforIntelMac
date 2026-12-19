@@ -59,6 +59,16 @@ class InvalidatedPointerTests(unittest.TestCase):
         self.assertNotIn(0x500a64,{address for address,_ in ranges})
         return pose
 
+    def test_split_entry_retires_single_view_even_when_camera_pointer_matches(self):
+        feed,values=cached_feed()
+        values[feed.address['flags']]=struct.pack('<I',0x40)
+        pose=feed.read()
+        self.assert_dropped(feed)
+        self.assertIsNone(pose['camera'])
+        self.assertIsNone(pose['player_telemetry'])
+        self.assertEqual(pose['instances'],[])
+        self.assertEqual(feed.read()['cache_generation'],1)
+
     def test_unchanged_car_and_camera_still_emit_actual_pose(self):
         feed,_=cached_feed();pose=feed.read()
         self.assertIsNotNone(pose['camera'])
@@ -122,6 +132,17 @@ class PendingCaptureTests(unittest.TestCase):
         self.feed.capture_race=capture
 
     def tearDown(self):self.temp.cleanup()
+
+    def test_split_screen_skips_capture_and_same_track_return_reloads(self):
+        self.session.overlay_raw=b'old HUD'
+        self.session.overlay_metadata={'sequence':1}
+        self.session.handle_pose(dict(self.pose,flags=0x40),101)
+        self.assertIsNone(self.session.assets)
+        self.assertIsNone(self.session.overlay_metadata)
+        self.assertEqual(self.captures,[])
+        self.session.handle_pose(self.pose,102)
+        self.assertEqual(len(self.captures),1)
+        self.assertNotEqual(self.session.race_epoch,'old')
 
     def assert_throttle_then_capture(self,pose):
         self.session.handle_pose(pose,100.1)
