@@ -10,14 +10,17 @@ import sys
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[1]
 S2 = ROOT / 'Games/screamer2/Runtime'
-sys.path[:0] = [str(S2 / 'bridge'), str(ROOT / 'Conditions')]
+sys.path[:0] = [str(S2 / 'bridge'), str(ROOT / 'Conditions'), str(S2 / 'extractor')]
 from live_bridge import cockpit_center
+from guest_memory import Snapshot
+from rally import export_night_cars
+from effect_meshes import append_effects
 
 # Build 18 did not save the car's view height. These values come from
 # paired runs with the same selections, sampled from the owner at +0x1c.
 HEIGHTS = {'s2-a': 266, 's2-b': 268, 's2-c': 266, 's2-d': 266}
-CASES = {'s2-a': [39, 41, 43], 's2-b': [39, 40, 42],
-         's2-c': [52, 54, 56, 57, 58], 's2-d': [10, 11, 14, 16]}
+CASES = {'s2-a': [39, 41, 43, 46, 47, 48, 52], 's2-b': [39, 40, 42],
+         's2-c': [52, 54, 56, 57, 58], 's2-d': [1, 6, 8, 10, 11, 14, 16]}
 
 
 def check(condition, message):
@@ -38,7 +41,27 @@ def error(original, actual, box):
     return sum(abs(x - y) for c in range(3) for x, y in zip(a[c::4], b[c::4])) / (len(a) * .75)
 
 
-def prepare(run, number, source, out):
+def rebuild_cars(frame, out, game):
+    # Start at the pre-export snapshot to exercise the production team lookup.
+    bank = Path(frame['assets']['cars_scene']).parent.parent
+    directory = out / bank.name
+    result = directory / 'cars/scene.json'
+    if not result.exists():
+        directory.mkdir(parents=True)
+        for name in ('ram.bin', 'metadata.json', 'world'):
+            (directory / name).symlink_to(bank / name)
+        ram, metadata = directory / 'ram.bin', directory / 'metadata.json'
+        subprocess.run([sys.executable, '-B', S2 / 'extractor/extract_cars.py',
+                        '--ram', ram, '--metadata', metadata, '--output', directory / 'base'],
+                       check=True, stdout=subprocess.DEVNULL)
+        export_night_cars(game, directory / 'base/scene.json', directory / 'cars',
+                          game='screamer2', track_id=frame['track_id'],
+                          capture=Snapshot.load(ram, metadata), condition=0)
+        append_effects(directory, {}, 'screamer2')
+    frame['assets']['cars_scene'] = str(result)
+
+
+def prepare(run, number, source, out, game):
     shot = source / run / 'shots' / f'{number:03}'
     frame = json.loads((shot / 'shot.json').read_text())
     audit = frame['audit']
@@ -47,8 +70,9 @@ def prepare(run, number, source, out):
     check(frame['mode'] == 'race' and (frame['framebuffer']['width'], frame['framebuffer']['height'])
           == (640, 480), f'Unexpected capture format in {shot}')
     if run in HEIGHTS:
-        check(frame['camera_mode'] == 6, 'Expected S2 cockpit')
-        frame['camera']['projection']['cy'] = cockpit_center(HEIGHTS[run])
+        rebuild_cars(frame, out / run, game)
+        if frame['camera_mode'] == 6:
+            frame['camera']['projection']['cy'] = cockpit_center(HEIGHTS[run])
     directory = out / run / shot.name
     directory.mkdir(parents=True)
     path = directory / 'fixture.json'
@@ -61,6 +85,12 @@ def compare(path):
     original = Path(frame['framebuffer']['path']).read_bytes()
     actual = path.with_name('render.bgra').read_bytes()
     check(len(original) == len(actual) == 640 * 480 * 4, 'Invalid frame size')
+    if frame['camera_mode'] in (3, 4):
+        # Team artwork above the smoke plume or on the hood.
+        box = (278, 270, 360, 330) if frame['camera_mode'] == 3 else (218, 367, 430, 452)
+        score = error(original, actual, box)
+        check(score < 36, f'{path}: team paint error {score:.2f}')
+        return round(score, 3)
     # Exclude the instrumentation at the sides and the entire dashboard.
     score = error(original, actual, (106, 42, 534, 280))
     check(score < 25, f'{path}: cockpit road error {score:.2f}')
@@ -71,6 +101,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('captures', type=Path)
     parser.add_argument('output', type=Path, help='Fresh private directory under NativeRenderer/build-*')
+    parser.add_argument('--s2-game', type=Path, required=True, help='Private S2 directory containing GFX')
     args = parser.parse_args()
     out = args.output.resolve()
     relative = out.relative_to(ROOT)
@@ -83,7 +114,7 @@ def main():
                     '-framework', 'QuartzCore'], check=True)
     results = {}
     for run, numbers in CASES.items():
-        paths = [prepare(run, n, args.captures.resolve(), out) for n in numbers]
+        paths = [prepare(run, n, args.captures.resolve(), out, args.s2_game.resolve()) for n in numbers]
         subprocess.run([binary, ROOT / 'NativePreview/Sources/World.metal', *paths], check=True)
         for path in paths:
             results[f'{run}-{path.parent.name}'] = compare(path)

@@ -75,11 +75,12 @@ original build 18 audit directory still in place. Use a new output name each tim
 
 ```sh
 python3 -B NativeRenderer/NativePreview/Tests/check_captures.py \
-  NativeRenderer/build-visual-audit-b18 NativeRenderer/build-visual-check-01
+  NativeRenderer/build-visual-audit-b18 NativeRenderer/build-visual-check-01 \
+  --s2-game "/Applications/Screamer 2.app/Contents/Resources/game"
 ```
 
 Each case needs its original `shots/NNN/shot.json`, framebuffer, alpha layers
-and the referenced scene cache. The runner checks the bracket of matching game
+and the referenced scene cache. The S2 cases also need the race snapshots and matching game archives to regenerate car artwork. The runner checks the bracket of matching game
 reads, freezes one live pose, requires native output and measures RGB differences
 in selected regions against the guest framebuffer. It never launches the game.
 Keep all inputs, generated PNGs and raw frames private and outside Git. Hosted CI

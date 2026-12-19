@@ -104,15 +104,24 @@ class CarIdentityTests(unittest.TestCase):
 
     def test_s2_matches_auto_number_configuration_and_preserves_mesh_identity(self):
         class Capture:
+            records = [(0, 1), (1, 2), (2, 3), (3, 0)]
             def link(self, address, size=4): return address
             def rd32(self, address):
-                self.last = address
-                return 2
+                if address == 0x151680:
+                    return len(self.records)
+                index, offset = divmod(address - 0x151690, 44)
+                return self.records[index][offset // 4]
+
         memory = Capture()
-        root = {'id': 'scene:41', 'model': 628, 'name': 'auto3'}
-        self.assertEqual(car_choices(memory, [root], 'screamer2'), {'scene:41': (2, 3)})
-        self.assertEqual(memory.last, 0x151690 + 2 * 44)
-        self.assertEqual(root['model'], 628)
+        roots = [{'id': f'scene:{i}', 'model': 628+i, 'name': f'auto{i+1}'} for i in range(4)]
+        self.assertEqual(car_choices(memory, roots[::-1], 'screamer2'),
+                         {'scene:0': (3, 1), 'scene:1': (0, 2),
+                          'scene:2': (1, 3), 'scene:3': (2, 4)})
+        self.assertEqual(roots[0]['model'], 628)
+        for invalid in ([(0, 1)] * 4, [(0, 1)], [(0, 1), (1, 2), (2, 3), (3, 7)]):
+            memory.records = invalid
+            with self.assertRaises(ValueError):
+                car_choices(memory, roots, 'screamer2')
 
     def test_stadium_original_fog_survives_missing_night_and_needs_no_dpt_file(self):
         class Capture:

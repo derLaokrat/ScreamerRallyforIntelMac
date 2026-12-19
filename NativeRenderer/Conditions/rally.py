@@ -33,13 +33,24 @@ def car_choices(capture, instances, game):
             require(identifier not in result, 'Original Rally car scene roots overlap')
             result[identifier] = (model, number + 1)
     elif game == 'screamer2':
+        # Race order changes with the chosen car. Each record pairs a CARS
+        # archive with a zero-based AUTO entry. Scene names identify the
+        # latter, while the guest mesh index belongs to the loaded track.
+        count = capture.rd32(capture.link(0x151680, 4))
+        require(1 <= count <= 8 and count == len(instances), 'Unexpected original S2 car count')
+        archives = {}
+        for index in range(count):
+            record = 0x151690 + index * 0x2c
+            number = capture.rd32(capture.link(record + 4, 4)) + 1
+            require(number not in archives, 'Ambiguous S2 car selection')
+            archives[number] = capture.rd32(capture.link(record, 4))
         for instance in instances:
             name = instance['name']
             require(name.startswith('auto') and name[4:].isdigit(), 'Unknown original S2 car scene name')
             number = int(name[4:])
             require(1 <= number <= 8, 'Original S2 car configuration exceeds bound')
-            model = capture.rd32(capture.link(0x151690 + (number - 1) * 0x2c, 4))
-            result[instance['id']] = (model, number)
+            require(number in archives and instance['id'] not in result, 'Unmatched S2 car selection')
+            result[instance['id']] = (archives.pop(number), number)
     else:
         raise ValueError('Unknown original 3dfx car profile')
     require(set(result) == {value['id'] for value in instances}, 'Original car configurations do not match captured roots')
