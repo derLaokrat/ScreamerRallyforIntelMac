@@ -28,6 +28,7 @@ sys.dont_write_bytecode=True
 from asset_jobs import AssetJobs, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
 from live_mirror import LiveMirror
+from live_display import fresh_display
 import original_draw_distance
 import sky_state
 from hud_layers import HudPublisher
@@ -397,7 +398,8 @@ class Session:
         if phase=="race" and attract:phase="attract"
         if phase=="race" and age>.15:phase="paused"
         native_phase=phase=="race" or (self.diagnostic_native_attract and phase=="attract")
-        ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15)
+        ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
+                   and fresh_display(self.frame,self.overlay_metadata,now))
         assets=dict(self.assets) if ready else None
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))
@@ -428,9 +430,8 @@ class Session:
                "asset_error":self.jobs.error,"error":self.last_error}
         if ready:
             value["scene_dir"]=str(Path(self.assets["scene"]).parent);value["cars_dir"]=str(Path(self.assets["cars"]).parent)
-        overlay_meta=getattr(self,"overlay_metadata",None)
-        if ready and self.frame and overlay_meta and overlay_meta["sequence"]==self.frame["sequence"]:
-            value["hud"]=self.hud_publisher.publish(self.overlay_raw,overlay_meta,
+        if ready and self.overlay_raw is not None and self.overlay_metadata is not None:
+            value["hud"]=self.hud_publisher.publish(self.overlay_raw,self.overlay_metadata,
                 mirror_enabled=pose.get("mirror_enabled",False),camera_mode=pose.get("camera_mode"))
         return value
 

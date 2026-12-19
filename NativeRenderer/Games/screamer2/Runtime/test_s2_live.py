@@ -133,7 +133,7 @@ class Protocol(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
   args=SimpleNamespace(base_url='http://127.0.0.1:1234',input=self.root/'input.json',state=self.root/'state.json',cache_root=self.root/'assets',extractor_dir=self.root/'extractor',hud_profile=Path(__file__).parent/'hud-profile.json',read_only=True)
-  self.s=Session(args);self.s.race_epoch='world1';self.s.assets={'epoch':'world1','scene':str(self.root/'world/scene.json'),'cars':str(self.root/'cars/scene.json')};self.s.frame={'width':640,'height':480}
+  self.s=Session(args);self.s.race_epoch='world1';self.s.assets={'epoch':'world1','scene':str(self.root/'world/scene.json'),'cars':str(self.root/'cars/scene.json')};self.s.frame={'width':640,'height':480,'sequence':1,'capture_ns':1_000_000_000}
   self.pose={'status':'race','flags':0x80,'sample_monotonic_ns':1_000_000_000,'camera':camera_from_pose([1,2,3],[0,0,0]),'instances':[],'frame_clock_bits':'a','scene_key':(0,0,2,4),'camera_owner':0x300000}
  def tearDown(self):self.temp.cleanup()
  def test_honest_attract_mode_and_period_with_read_only_input(self):
@@ -144,6 +144,20 @@ class Protocol(unittest.TestCase):
   self.pose['flags']=1
   with patch('live_bridge.now_ns',return_value=1_020_000_000):v=self.s.state(self.pose)
   self.assertEqual(v['status'],'race');self.assertFalse(v['hud']['complete']);self.assertTrue(v['hud']['primary_hud_validated']);self.assertTrue(v['hud']['missing'])
+ def test_fresh_camera_cannot_revive_old_exact_or_profile_hud(self):
+  pose=dict(self.pose,flags=1,sample_monotonic_ns=1_990_000_000)
+  with patch('live_bridge.now_ns',return_value=2_000_000_000):
+   for overlay in (None,dict(self.s.frame)):
+    self.s.overlay_metadata=overlay
+    self.s.overlay_raw=b'overlay' if overlay else None
+    state=self.s.state(pose)
+    self.assertEqual(state['mode'],'framebuffer')
+    self.assertNotIn('hud',state)
+   self.s.frame.update(sequence=2,capture_ns=1_990_000_000)
+   self.assertNotIn('hud',self.s.state(pose))
+   self.s.overlay_metadata=dict(self.s.frame)
+   with patch.object(self.s.hud_publisher,'publish',return_value={'complete':True}):
+    self.assertTrue(self.s.state(pose)['hud']['complete'])
  def test_split_screen_profile_guard_falls_back(self):
   self.pose['flags']=0x41
   with patch('live_bridge.now_ns',return_value=1_020_000_000):v=self.s.state(self.pose)
