@@ -97,6 +97,16 @@ int main() {
     assert(paired.pose.rear.valid&&paired.cameraMode==2&&paired.pose.eye.x==1&&paired.pose.rear.eye.x==4);
     assert(paired.projection.height==480&&paired.pose.rear.projection.height==70);
     assert(paired.rearHidden.count("scene:2")&&paired.rearHidden.count("fx:3:0")&&!paired.hiddenInstanceIds.count("scene:2"));
+    HudRect dash{0,0,640,480,"center"};
+    paired.frameWidth=640;paired.frameHeight=480;paired.hudComplete=true;
+    paired.cameraMode=6;
+    assert(!extendDashboard(paired,dash,160)); // Rally close chase
+    paired.screamer2=true;
+    assert(extendDashboard(paired,dash,160));
+    assert(!extendDashboard(paired,dash,0));
+    assert(!extendDashboard(paired,{0,0,640,200,"center"},160));
+    paired.cameraMode=4;
+    assert(!extendDashboard(paired,dash,160));
     checkProjectionMath(); // Existing checks execute the actual source function.
     HudLayer hud{{1,2,16,8,"left"},@"a.bgra",@"bgra8",64};
     std::vector<HudLayer> previous{hud,hud},current=previous;

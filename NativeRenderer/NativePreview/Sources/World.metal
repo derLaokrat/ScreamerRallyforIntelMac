@@ -109,6 +109,20 @@ fragment float4 framebufferFragment(FramebufferOut v [[stage_in]],texture2d<floa
 fragment float4 overlayFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],sampler sampling [[sampler(0)]]) {
     return tex.sample(sampling,v.uv);
 }
+// Outside the 4:3 cockpit, continue a few columns of the original trim.
+// Alpha follows the live silhouette. Curve and darken it towards the doors
+// without copying a dial or stretching the center of the dashboard.
+fragment float4 dashboardSideFragment(FramebufferOut v [[stage_in]],
+                                       texture2d<float> tex [[texture(0)]],
+                                       sampler sampling [[sampler(0)]]) {
+    bool left = v.uv.x < 0.0;
+    float distance = saturate(left ? -v.uv.x : v.uv.x - 1.0);
+    float inset = (0.5 + 5.0 * smoothstep(0.0, 0.65, distance)) / 640.0;
+    float2 uv = float2(left ? inset : 1.0 - inset, v.uv.y - 0.04 * distance * distance);
+    float4 trim = tex.sample(sampling, uv);
+    trim.rgb *= 1.0 - 0.60 * smoothstep(0.0, 1.0, distance);
+    return trim;
+}
 fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4 &color [[buffer(0)]],constant Uniforms &u [[buffer(1)]],texture2d<float> tex [[texture(0)]],sampler sampling [[sampler(0)]]) {
     float4 result=color.a>=0 ? color : float4(tex.sample(sampling,v.uv).rgb,1);
     return float4(conditionsSkyRGB(result.rgb,u.conditions),result.a);
