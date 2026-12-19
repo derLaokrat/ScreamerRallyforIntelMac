@@ -5,6 +5,41 @@
 #include "../Sources/NativePreview.mm"
 #undef main
 
+// Use the same mask as the comparison set. Copied instrumentation should
+// never lower the error of a scene rendered with the wrong camera or model.
+static NSDictionary *sceneError(const LiveFrame &frame, NSData *pixels) {
+    constexpr size_t w = 640, h = 480;
+    NSData *reference = [NSData dataWithContentsOfFile:frame.framePath];
+    if (frame.frameWidth != w || frame.frameHeight != h ||
+        reference.length != w*h*4 || pixels.length != reference.length)
+        throw std::runtime_error("Unexpected comparison dimensions");
+    std::vector<bool> skip(w*h, false);
+    auto mask = [&](const HudRect &r, const uint8_t *layer, size_t stride) {
+        for (int y = 0; y < int(r.height); ++y)
+            for (int x = 0; x < int(r.width); ++x)
+                if (!layer || layer[y*stride + 4*x + 3])
+                    skip.at((int(r.y)+y)*w + int(r.x)+x) = true;
+    };
+    for (const auto &r : frame.hud) mask(r, nullptr, 0);
+    for (const auto &layer : frame.hudLayers) {
+        NSData *data = [NSData dataWithContentsOfFile:layer.path];
+        if (data.length != layer.stride * NSUInteger(layer.rect.height))
+            throw std::runtime_error("Incomplete comparison mask");
+        mask(layer.rect, static_cast<const uint8_t *>(data.bytes), layer.stride);
+    }
+    auto a = static_cast<const uint8_t *>(reference.bytes);
+    auto b = static_cast<const uint8_t *>(pixels.bytes);
+    size_t count = 0, difference = 0;
+    for (size_t i = 0; i < w*h; ++i) {
+        if (skip[i]) continue;
+        ++count;
+        for (int c = 0; c < 3; ++c)
+            difference += std::abs(a[4*i+c] - b[4*i+c]);
+    }
+    if (!count) throw std::runtime_error("Empty comparison");
+    return @{@"pixels": @(count), @"mae": @(difference / (3.0 * count))};
+}
+
 static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame frame, bool wide) {
     State &s = *renderer->state;
     s.livePath = path;
@@ -41,6 +76,12 @@ static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame f
         fromRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0];
     if (![pixels writeToFile:[out stringByAppendingPathExtension:@"bgra"] atomically:YES])
         throw std::runtime_error("Could not write capture");
+    if (!wide) {
+        NSData *metrics = [NSJSONSerialization dataWithJSONObject:sceneError(frame, pixels)
+            options:0 error:nil];
+        if (![metrics writeToFile:[out stringByAppendingPathExtension:@"json"] atomically:YES])
+            throw std::runtime_error("Could not write scene metrics");
+    }
     savePNG(target, [out stringByAppendingPathExtension:@"png"]);
 }
 

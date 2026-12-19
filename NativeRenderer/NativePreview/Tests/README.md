@@ -80,8 +80,24 @@ python3 -B NativeRenderer/NativePreview/Tests/check_captures.py \
 ```
 
 Each case needs its original `shots/NNN/shot.json`, framebuffer, alpha layers
-and the referenced scene cache. The S2 cases also need the race snapshots and matching game archives to regenerate car artwork. The runner checks the bracket of matching game
-reads, freezes one live pose, requires native output and measures RGB differences
-in selected regions against the guest framebuffer. It never launches the game.
-Keep all inputs, generated PNGs and raw frames private and outside Git. Hosted CI
-uses synthetic tests and can compile the harness without the private captures.
+and referenced scene cache. Screamer 2 also needs the race snapshots and
+matching game archives to regenerate car artwork. The original capture omitted
+the active cockpit height. For these fixtures the runner supplies the measured
+height for each selection to the production projection function.
+
+The default run checks 28 focused frames. It freezes each matched pose and
+requires native Metal output. The tests compare the road, team paint, particles,
+window tint and HUD shading against the original framebuffer. Spectator detail
+uses adjacent-row contrast. A separate 1280 × 720 render tests both dashboard
+seams and outer edges because the original has no widescreen reference.
+
+Add `--all` to replay all 359 matched race frames in `measurements.csv`.
+The runner checks the position strip in every Screamer 2 and Rally frame. For
+every game it excludes HUD rectangles and nontransparent layer pixels, checks
+the remaining pixel count and rejects any frame whose mean absolute RGB error
+exceeds build 18 by more than one level on a 0–255 scale. The output directory
+contains `results.json`, rendered PNGs and raw frames.
+
+Keep these files private and outside Git. Hosted CI runs synthetic tests and
+compiles the harness without the private captures. Replay does not launch a game
+or measure live frame rates.

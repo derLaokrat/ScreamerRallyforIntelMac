@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Replay the private build 18 comparison set. No game executable or input API."""
 import argparse
+import csv
 import json
 from pathlib import Path
 import subprocess
@@ -122,7 +123,9 @@ def compare(path):
     case = (path.parent.parent.name, path.parent.name)
     stands = {'s1-a': (111, 216, 162, 242), 's1-b': (541, 210, 610, 231),
               's1-c': (491, 195, 547, 213)}
-    if case[0] in stands:
+    if case[0].startswith('s1'):
+        if int(case[1]) not in CASES.get(case[0], []):
+            return {}
         box = stands[case[0]]
         ratio = row_contrast(actual, box) / row_contrast(original, box)
         check(.75 <= ratio <= 1.25, f'{path}: spectator contrast {ratio:.2f}')
@@ -131,13 +134,25 @@ def compare(path):
               ('sr-d', '009'): ((196, 368, 439, 466), 12),
               ('sr-d', '023'): ((194, 380, 302, 460), 10),
               ('sr-a', '087'): ((276, 348, 452, 446), 18)}
-    scores = {}
+    top = 10 if case[0].startswith('s2') else 14
+    score = error(original, actual, (216, top, 425, top+15))
+    check(score < 12, f'{path}: position strip error {score:.2f}')
+    scores = {'position_strip': round(score, 3)}
+    glass = {('s2-d', '001'): ((287, 288, 350, 313), 6),
+             ('sr-d', '009'): ((285, 291, 353, 312), 4.7),
+             ('sr-d', '023'): ((267, 302, 347, 328), 4.6),
+             ('sr-a', '087'): ((297, 277, 398, 345), 14)}
+    if case in glass:
+        box, limit = glass[case]
+        score = error(original, actual, box)
+        check(score < limit, f'{path}: glass tint error {score:.2f}')
+        scores['glass'] = round(score, 3)
     if case in clouds:
         box, limit = clouds[case]
         score = error(original, actual, box)
         check(score < limit, f'{path}: foreground particle error {score:.2f}')
         scores['particles'] = round(score, 3)
-    if case[0].startswith('sr'):
+    if case[0].startswith('sr') or frame['camera_mode'] == 2:
         return scores
     if frame['camera_mode'] in (3, 4):
         # Team artwork above the smoke plume or on the hood.
@@ -151,7 +166,25 @@ def compare(path):
     check(score < 25, f'{path}: cockpit road error {score:.2f}')
     seam = dashboard_error(path, actual)
     check(seam < 6, f'{path}: dashboard seam error {seam:.2f}')
-    return {'cockpit': round(score, 3), 'dashboard': round(seam, 3)}
+    scores.update(cockpit=round(score, 3), dashboard=round(seam, 3))
+    return scores
+
+
+def complete_set(root):
+    cases = {}
+    baselines = {}
+    with (root / 'measurements.csv').open() as stream:
+        for row in csv.DictReader(stream):
+            if row['mae'] and row['in_bracket'] == 'True' and row['route'] == 'race':
+                run, number = row['id'].rsplit('-', 1)
+                check(run in (*HEIGHTS, 's1-a', 's1-b', 's1-c', 's1-d',
+                              'sr-a', 'sr-b', 'sr-c', 'sr-d'), 'Unexpected audit session')
+                cases.setdefault(run, set()).add(int(number))
+                baselines[row['id']] = int(row['pixels']), float(row['mae'])
+    check(sum(map(len, cases.values())) == 359 and
+          all(set(numbers) <= cases.get(run, set()) for run, numbers in CASES.items()),
+          'Incomplete build 18 comparison set')
+    return {run: sorted(numbers) for run, numbers in cases.items()}, baselines
 
 
 def main():
@@ -159,6 +192,7 @@ def main():
     parser.add_argument('captures', type=Path)
     parser.add_argument('output', type=Path, help='Fresh private directory under NativeRenderer/build-*')
     parser.add_argument('--s2-game', type=Path, required=True, help='Private S2 directory containing GFX')
+    parser.add_argument('--all', action='store_true', help='Replay all 359 native pairs in measurements.csv')
     args = parser.parse_args()
     out = args.output.resolve()
     relative = out.relative_to(ROOT)
@@ -170,11 +204,21 @@ def main():
                     '-framework', 'AppKit', '-framework', 'Metal', '-framework', 'MetalKit',
                     '-framework', 'QuartzCore'], check=True)
     results = {}
-    for run, numbers in CASES.items():
+    cases, baselines = complete_set(args.captures) if args.all else (CASES, {})
+    for run, numbers in cases.items():
         paths = [prepare(run, n, args.captures.resolve(), out, args.s2_game.resolve()) for n in numbers]
         subprocess.run([binary, ROOT / 'NativePreview/Sources/World.metal', *paths], check=True)
         for path in paths:
-            results[f'{run}-{path.parent.name}'] = compare(path)
+            result = compare(path)
+            key = f'{run}-{path.parent.name}'
+            metrics = json.loads(path.with_name('render.json').read_text())
+            if args.all:
+                count, previous = baselines[key]
+                check(metrics['pixels'] == count, f'{key}: changed scene mask')
+                check(metrics['mae'] <= previous + 1, f'{key}: scene error {metrics["mae"]:.3f} vs {previous}')
+            result['scene'] = round(metrics['mae'], 3)
+            results[key] = result
+        print(f'{run} passed {len(paths)} comparisons', flush=True)
     (out / 'results.json').write_text(json.dumps(results, indent=2))
     print(f'{len(results)} private comparisons passed')
 
