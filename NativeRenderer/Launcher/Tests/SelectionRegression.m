@@ -19,17 +19,41 @@ static BOOL saveView(NSView *view,NSString *path){
 }
 
 int main(int argc,const char **argv){@autoreleasepool{
-    if(argc!=4)return fail(1,@"Expected resources, pending JSON, and preview PNG paths");
+    BOOL expectPack=argc==5&&!strcmp(argv[4],"--expect-pack");
+    if(argc!=4&&!expectPack)return fail(1,@"Expected resources, pending JSON, and preview PNG paths");
     NSDictionary *legacy=@{@"mode":@"classic",@"render_4k":@YES,@"widescreen":@NO,@"extended_distance":@NO,@"selection_accepted":@YES,@"unknown":@1};
     NSDictionary *normalized=options(legacy);
     if(normalized.count!=1||![normalized[@"mode"] isEqual:@"classic"])return fail(2,@"Old preferences must retain only mode");
     if(![options(@{}) isEqual:@{@"mode":@"upgraded"}]||![options(@{@"mode":@"invalid"}) isEqual:@{@"mode":@"upgraded"}])return fail(3,@"Default and invalid modes must use Upgraded");
     if(![options(@{@"mode":@"upgraded",@"render_4k":@NO,@"widescreen":@NO,@"extended_distance":@NO}) isEqual:@{@"mode":@"upgraded"}])return fail(4,@"Old graphics choices must not survive normalization");
-    [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyRegular;
+    [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyProhibited;
     GameSelection *selection=[GameSelection new];selection.resources=[NSString stringWithUTF8String:argv[1]];selection.output=[NSString stringWithUTF8String:argv[2]];selection.settings=[normalized mutableCopy];
     NSData *pending=[NSJSONSerialization dataWithJSONObject:legacy options:NSJSONWritingPrettyPrinted error:nil];
     if(![pending writeToFile:selection.output atomically:YES])return fail(5,@"Cannot create isolated pending options");
-    [selection applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
+    [selection configureWindow];
+    if(expectPack){
+        if(!selection.hdCars||selection.hdCars.state!=NSControlStateValueOff||!selection.hdCars.hidden)
+            return fail(23,@"Car textures must start off and stay hidden in Classic");
+        selection.mode.selectedSegment=1;[selection modeChanged:nil];
+        if(selection.hdCars.hidden||NSIntersectsRect(selection.hdCars.frame,selection.featureSummary.frame))
+            return fail(24,@"Car texture option must be visible below the Upgraded summary");
+        if(!saveView(selection.window.contentView,[NSString stringWithUTF8String:argv[3]]))
+            return fail(25,@"Cannot save pack preview");
+        selection.hdCars.state=NSControlStateValueOn;
+        [selection cancel:nil];
+        if(![[NSData dataWithContentsOfFile:selection.output] isEqual:pending])
+            return fail(26,@"Cancel must not save the car texture choice");
+        [selection start:nil];
+        GameSelection *restored=[GameSelection new];
+        restored.resources=selection.resources;restored.output=selection.output;
+        restored.settings=options(readJSON(selection.output));[restored configureWindow];
+        if(restored.hdCars.state!=NSControlStateValueOn||restored.hdCars.hidden)
+            return fail(27,@"Remember the explicit opt-in");
+        restored.hdCars.state=NSControlStateValueOff;[restored start:nil];
+        if(readJSON(selection.output)[@"hd_cars"])return fail(28,@"Opt-out must restore the original setting");
+        printf("HD car texture selection, cancellation and persistence passed\n");
+        return 0;
+    }
     if(selection.mode.segmentCount!=2||![[selection.mode labelForSegment:0] isEqual:@"Classic"]||![[selection.mode labelForSegment:1] isEqual:@"Upgraded"]||selection.mode.selectedSegment!=0)return fail(6,@"Only Classic and Upgraded should be selectable, with saved mode preserved");
     NSUInteger buttons=0,selectors=0;
     for(NSView *view in selection.window.contentView.subviews){

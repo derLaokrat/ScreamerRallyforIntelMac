@@ -12,7 +12,14 @@ static NSDictionary *readJSON(NSString *path) {
 static NSMutableDictionary *options(NSDictionary *saved) {
     NSMutableDictionary *result=[@{@"mode":@"upgraded"} mutableCopy];
     if([@[@"classic",@"upgraded"] containsObject:saved[@"mode"]])result[@"mode"]=saved[@"mode"];
+    // Only a literal JSON true is an opt-in. Keep legacy launch plans unchanged.
+    if(saved[@"hd_cars"]==(__bridge id)kCFBooleanTrue)result[@"hd_cars"]=@YES;
     return result;
+}
+static BOOL hasRallyCarPack(NSDictionary *profile,NSString *resources) {
+    if(![profile[@"game"] isEqual:@"screamerrally"])return NO;
+    NSDictionary *pack=readJSON([resources stringByAppendingPathComponent:@"RallyCarsHD/manifest.json"]);
+    return [pack[@"format"] isEqual:@"rally-cars-rgba8-8x-v1"];
 }
 
 @interface SelectionBackground : NSView
@@ -43,6 +50,7 @@ static NSMutableDictionary *options(NSDictionary *saved) {
 @property(strong) NSMutableDictionary *settings;
 @property(strong) NSWindow *window;
 @property(strong) NSSegmentedControl *mode;
+@property(strong) NSButton *hdCars;
 @property(strong) NSTextField *explanation,*featureSummary;
 @property BOOL accepted;
 @end
@@ -54,6 +62,7 @@ static NSMutableDictionary *options(NSDictionary *saved) {
 }
 - (void)modeChanged:(id)sender {
     (void)sender;BOOL upgraded=self.mode.selectedSegment==1;
+    self.hdCars.hidden=!upgraded;
     self.explanation.stringValue=upgraded?@"High resolution at your window or display’s pixel size.":@"The original graphics and presentation.";
     NSString *features=upgraded?@"High-resolution graphics\n16:9 widescreen — a wider view\nFull-track draw distance":@"Original graphics\nOriginal 4:3 view\nOriginal draw distance";
     NSMutableParagraphStyle *paragraph=[NSMutableParagraphStyle new];paragraph.lineSpacing=10;
@@ -61,6 +70,7 @@ static NSMutableDictionary *options(NSDictionary *saved) {
 }
 - (void)start:(id)sender {
     (void)sender;self.settings=options(@{@"mode":self.mode.selectedSegment==1?@"upgraded":@"classic"});
+    if(self.hdCars.state==NSControlStateValueOn)self.settings[@"hd_cars"]=@YES;
     self.settings[@"selection_accepted"]=@YES;
     NSData *data=[NSJSONSerialization dataWithJSONObject:self.settings options:NSJSONWritingPrettyPrinted error:nil];
     self.accepted=[data writeToFile:self.output atomically:YES];[NSApp stop:nil];
@@ -68,8 +78,8 @@ static NSMutableDictionary *options(NSDictionary *saved) {
 - (void)cancel:(id)sender {(void)sender;[NSApp stop:nil];}
 - (void)windowWillClose:(NSNotification *)note {(void)note;[NSApp stop:nil];}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {[self cancel:sender];return NSTerminateCancel;}
-- (void)applicationDidFinishLaunching:(NSNotification *)note {
-    (void)note;NSDictionary *profile=readJSON([self.resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
+- (void)configureWindow {
+    NSDictionary *profile=readJSON([self.resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
     NSString *title=profile[@"title"]?:@"Screamer";
     NSMenu *menu=[NSMenu new],*appMenu=[NSMenu new];NSMenuItem *root=[NSMenuItem new];root.submenu=appMenu;[menu addItem:root];
     NSMenuItem *quit=[appMenu addItemWithTitle:[@"Quit " stringByAppendingString:title] action:@selector(cancel:) keyEquivalent:@"q"];quit.target=self;NSApp.mainMenu=menu;
@@ -89,10 +99,21 @@ static NSMutableDictionary *options(NSDictionary *saved) {
     self.mode.frame=NSMakeRect(x,382,388,32);self.mode.selectedSegment=[self.settings[@"mode"] isEqual:@"classic"]?0:1;[background addSubview:self.mode];
     self.explanation=[self label:@"" frame:NSMakeRect(x,327,388,44) size:14 weight:NSFontWeightRegular alpha:.78];
     self.featureSummary=[self label:@"" frame:NSMakeRect(x,195,388,112) size:16 weight:NSFontWeightMedium alpha:.95];
+    if(hasRallyCarPack(profile,self.resources)){
+        self.featureSummary.frame=NSMakeRect(x,209,388,98);
+        self.hdCars=[NSButton checkboxWithTitle:@"High-resolution car textures" target:nil action:nil];
+        self.hdCars.frame=NSMakeRect(x,179,388,26);
+        self.hdCars.state=self.settings[@"hd_cars"]?NSControlStateValueOn:NSControlStateValueOff;
+        self.hdCars.toolTip=@"Use the experimental artwork for your car and opponents. Turn off to use the original textures.";
+        [background addSubview:self.hdCars];
+    }
     [self label:@"Original game physics in both modes." frame:NSMakeRect(x,129,388,35) size:12 weight:NSFontWeightRegular alpha:.65];
     NSButton *start=[NSButton buttonWithTitle:@"Start game" target:self action:@selector(start:)];start.frame=NSMakeRect(x+218,61,170,38);start.bezelStyle=NSBezelStyleRounded;start.keyEquivalent=@"\r";[background addSubview:start];
     NSButton *cancel=[NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];cancel.frame=NSMakeRect(x,61,106,38);cancel.bezelStyle=NSBezelStyleRounded;cancel.keyEquivalent=@"\033";[background addSubview:cancel];
-    [self modeChanged:nil];[self.window center];[self.window makeKeyAndOrderFront:nil];
+    [self modeChanged:nil];
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;[self configureWindow];[self.window center];[self.window makeKeyAndOrderFront:nil];
     if(@available(macOS 14.0,*))[NSApp activate];else [NSApp activateIgnoringOtherApps:YES];
 }
 @end
@@ -137,6 +158,7 @@ int main(int argc,const char **argv) {
         }
         if((dryRun&&(importSource||validateImport))||(validateImport&&(importSource||glide)))return failure(@"Choose one import or dry-run operation at a time.");
         settings=options(readJSON(settingsPath));if(explicitMode)settings[@"mode"]=explicitMode;
+        if(!hasRallyCarPack(profile,resources))[settings removeObjectForKey:@"hd_cars"];
         BOOL requiresImport=[profile[@"requires_import"] boolValue];
         BOOL bundled=[profile[@"bundled_content"] boolValue];
         if(bundled&&requiresImport)return failure(@"The game configuration specifies two content locations.");
@@ -190,6 +212,8 @@ int main(int argc,const char **argv) {
         }else{
             executable=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/MacOS/RallyMetalPreview"];
             arguments=@[@"--window-resolution",@"--widescreen",@"--extended-distance"];
+            if(settings[@"hd_cars"]&&hasRallyCarPack(profile,resources))
+                arguments=[arguments arrayByAddingObject:@"--hd-cars"];
         }
         if(![NSFileManager.defaultManager isExecutableFileAtPath:executable])return failure(@"The selected game runtime is missing.");
         if(dryRun){NSMutableDictionary *result=[@{@"executable":executable,@"arguments":arguments,@"settings":settings} mutableCopy];if(requiresImport||bundled){result[@"content_root"]=content;result[@"import_required"]=@NO;}NSData *data=[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);return 0;}
