@@ -373,6 +373,12 @@ static void checkRallyPanes() {
     assert(prepareRallyGlass(batches,0,v,indices,normals,{2,3,4})==1);
     assert(batches[1].combinedGlass&&batches[0].glassEnvironment==1);
     assert(!batches[0].blend&&normals[2]==1&&normals[5]==1&&normals[8]==1);
+    reflection.partSlot=0;
+    pane.partSlot=2; // wheel
+    batches={pane,reflection};
+    assert(!prepareRallyGlass(batches,0,v,indices,normals,{2,3,4}));
+    batches[0].partSlot=1; // hatch
+    assert(prepareRallyGlass(batches,0,v,indices,normals,{2,3,4})==1);
 }
 
 int main() {

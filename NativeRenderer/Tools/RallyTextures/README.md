@@ -29,7 +29,10 @@ the matching unlit or undamaged panel. Modes include `normal`, `lit`,
 `damage`, `wheel`, `spin`, `trim`, `glass`, `hatch`, `frontStrip` and `redStrip`.
 Trim can use an empty art name. The compiler reads environment frames from
 each original track bank and preserves the game's selection and scroll.
-It skips additive lights. A kit must cover the selected model banks in full.
+It skips additive lights. A kit must cover both car banks for AUTO1 through AUTO5. Shared materials
+use one recipe. The two hatchback models split their panes across both
+body slots. The renderer only combines hatch glass with the main reflection
+mesh when the same vehicle supplies every matching vertex.
 
 For standalone development use `compile_pack.py --game-root /path/to/SR
 --artwork /path/to/kit --output /fresh/path/RallyCarsHD`. See the
