@@ -59,6 +59,8 @@ Set `FIXTURE` to the absolute path of a private race state with readable assets.
 
 The probe sends no game input. A separate test controller can read the temporary readiness fields from `<report>.ready` to maintain the Screamer HUD lease. Keep reports, captures, and session files outside the tracked source tree.
 
+The measured interval reports `held_ticks` for callbacks that kept the previous image and `fallback_ticks` for original frames. Neither counts toward `native_completions`. A hold still fails the strict 1,800-frame test. The CPU geometry suite replays the camera ages from the three brief Screamer 2 interruptions and checks the 250 ms cutoff.
+
 ### Frame timing
 
 Compile `FrameMetrics.cpp` as C++17 and run it without a display. The test covers

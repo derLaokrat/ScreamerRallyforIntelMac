@@ -62,6 +62,39 @@ static void checkS1Palette() {
     assert(rejected([&]{S1Palette::validateRows(rows,4,2,2);}));
 }
 
+static void checkS2CameraGaps(NSDictionary *camera) {
+    NSMutableDictionary *message=[@{@"schema":@"screamer-live/v1",@"epoch":@"session",@"seq":@1,
+        @"timestamp_monotonic":@1,@"mode":@"race",@"status":@"race",@"profile":@"screamer2-3dfx-v1",
+        @"running":@YES,@"scene_epoch":@"race1",@"assets":@{@"epoch":@"race1"},
+        @"framebuffer":@{@"width":@640,@"height":@480,@"stride":@2560},
+        @"instances":@[],@"camera_mode":@3,@"camera":camera,@"error":NSNull.null,
+        @"hud":@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]}} mutableCopy];
+    auto sample=[&]{return liveFrameFromJSON(message,@"/tmp").s2Sample;};
+    auto shown=sample();
+    assert(!shown.canHold(sample(),.149,.01));
+    assert(shown.canHold(sample(),.150,.09)); // timeout still pending
+    assert(!shown.canHold(sample(),.160,.150)); // stalled publisher
+    message[@"mode"]=@"framebuffer";
+    message[@"status"]=@"paused";
+    assert(!shown.canHold(sample(),.160,.01)); // no confirmed wait miss
+    message[@"camera_wait_missed"]=@YES;
+    // The three bursts from the 5K camera-switch run. A heartbeat must
+    // neither advance the sample nor keep extending a pause.
+    for (double ms : {160.09,177.05,191.60,210.69,158.37,175.55,190.55,209.37,226.37,240.21,162.30})
+        assert(shown.canHold(sample(),ms/1000.,.02));
+    assert(!shown.canHold(sample(),.250,0));
+    for (NSDictionary *change in @[@{@"epoch":@"another"},@{@"scene_epoch":@"race2"},
+            @{@"status":@"menu"},@{@"camera_mode":@4},@{@"timestamp_monotonic":@2},
+            @{@"running":@NO},@{@"profile":@"rally"},@{@"error":@"stopped"},
+            @{@"camera":NSNull.null},@{@"asset_error":@"invalid"}]) {
+        NSString *key=change.allKeys.firstObject;
+        id previous=message[key];
+        message[key]=change[key];
+        assert(!shown.canHold(sample(),.160,.01));
+        message[key]=previous;
+    }
+}
+
 int main() {
     checkS1Palette();
     float3 smokeExtent={600,580,0};
@@ -158,6 +191,7 @@ int main() {
     near(hudLeft({161,34,320,84,"center"},1.5,640,1280),401.5);
     NSDictionary *primary=@{@"position":@[@1,@2,@3],@"rotation":@[@-1,@0,@0,@0,@-1,@0,@0,@0,@-1],
         @"projection":@{@"width":@640,@"height":@480,@"fx":@256,@"fy":@307.2,@"cx":@319,@"cy":@312,@"near":@128}};
+    checkS2CameraGaps(primary);
     NSDictionary *rearCamera=@{@"source_view":@"mirror",@"position":@[@4,@5,@6],@"rotation":@[@1,@0,@0,@0,@-1,@0,@0,@0,@1],
         @"projection":@{@"width":@640,@"height":@70,@"fx":@256,@"fy":@128,@"cx":@319,@"cy":@45,@"near":@128},
         @"hidden_instance_ids":@[@"scene:2",@"fx:3:0"]};

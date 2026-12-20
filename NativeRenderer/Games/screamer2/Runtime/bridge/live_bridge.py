@@ -28,12 +28,12 @@ sys.dont_write_bytecode=True
 from asset_jobs import AssetJobs, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
 from live_mirror import LiveMirror
-from live_display import fresh_display
+from live_display import DISPLAY_MAX_AGE_NS, fresh_display
 import original_draw_distance
 import s2_sky_state
 from s2_sky_assets import export_sky
 from s2_overlay_api import paired_display
-from s2_hud import HudPublisher
+from s2_hud import HudPublisher, PROFILE as HUD_PROFILE
 from clock_shared import now_ns
 from guest_memory import Snapshot, SnapshotError, SUPPORTED_EXECUTABLES
 from input_lease import InputLease, KeyboardOutput
@@ -376,9 +376,10 @@ class Session:
         self.frame=None;self.last_frame_poll=0;self.last_frame_seq=None
         self.overlay_raw=self.overlay_metadata=None;self.overlay_supported=None
         self.hud_publisher=HudPublisher(args.state.parent/"hud")
-        self.sky_assets={};self.sky_error=None
+        self.sky_assets={};self.sky_error=None;self.prepared_epoch=None
         self.last_layout_check=0;self.last_capture_try=0;self.last_pose=None
         self.pose_sequence=0
+        self.wait_missed=False
         self.started=time.monotonic();self.last_error=None
         self.frame_directory=args.state.parent/"frames"
         self.hud=json.loads(args.hud_profile.read_text()) if args.hud_profile else None
@@ -428,6 +429,15 @@ class Session:
             self.sky_assets[key]=str(root/descriptor["path"])
         return self.sky_assets[key]
 
+    def refresh_after_wait(self):
+        # Keep display I/O off the usual capture-to-publish path. A slow
+        # synchronized read can spend 65 ms waiting for the game, by which
+        # point the pair fetched before the read may already be too old.
+        now=now_ns()
+        if (self.frame and (not fresh_display(self.frame,self.overlay_metadata,now)
+                            or now-self.frame["capture_ns"] >= DISPLAY_MAX_AGE_NS//2)):
+            self.poll_frame(time.monotonic())
+
     def state(self,pose=None):
         now=now_ns();pose=pose or self.last_pose or {}
         phase=pose.get("status","loading" if self.layout else "offline")
@@ -474,6 +484,16 @@ class Session:
                           "observed_clock_transitions":self.feed.clock_transitions if self.feed else 0,
                           "observed_clock_transitions_hz":self.feed.clock_transitions/(self.feed.active_race_ns/1e9) if self.feed and self.feed.active_race_ns else 0},
                "asset_error":self.jobs.error,"error":self.last_error}
+        # Only a timed-out synchronized read of the same active race can
+        # explain this pause. Never relabel the old pose or publish its HUD.
+        if (phase=="paused" and self.wait_missed and not attract and not self.stop
+                and not self.last_error and not self.jobs.error and not self.sky_error
+                and self.assets and self.assets["epoch"]==self.race_epoch
+                and pose.get("camera") and not pose.get("flags",0)&0x40
+                and fresh_display(self.frame,self.overlay_metadata,now)
+                and self.overlay_metadata and self.overlay_metadata.get("complete") is True
+                and self.overlay_metadata.get("coverage_profile")==HUD_PROFILE):
+            value["camera_wait_missed"]=True
         if ready:
             value["scene_dir"]=str(Path(self.assets["scene"]).parent);value["cars_dir"]=str(Path(self.assets["cars"]).parent)
         if not ready:return value
@@ -525,14 +545,17 @@ class Session:
         # original 20 ms loop. Offset one additional atomic read only when
         # two ticks have passed without a fresh pose. Never reuse old data
         # as a new sample or bypass the original wait and scene guards.
+        self.wait_missed = False
         misses = self.feed.not_ready
         try:
             return self.feed.read()
         except NotReady:
+            if self.feed.not_ready != misses and getattr(self.feed.api, "frame_sync", False):
+                self.wait_missed = True
+                raise
             previous = self.last_pose or {}
             age = now_ns() - previous.get("sample_monotonic_ns", 0)
             if (self.feed.not_ready == misses or not self.feed.api.native_batch
-                    or getattr(self.feed.api, "frame_sync", False)
                     or previous.get("status") != "race" or not previous.get("camera")
                     or not 40_000_000 <= age < 140_000_000):
                 raise
@@ -552,7 +575,17 @@ class Session:
                 memory=self.feed.capture_race(pose)
                 self.jobs.start(self.race_epoch,memory.data,memory.metadata)
                 self.capture_pending=False
-            self.assets=self.jobs.poll(self.race_epoch)
+            assets=self.jobs.poll(self.race_epoch)
+            if assets and self.prepared_epoch!=self.race_epoch:
+                # Scene validation and initial DAT decoding can each cost
+                # several ticks. Finish both before taking the first live pose.
+                try:
+                    self.sky_asset(pose)
+                except (ValueError,OSError,KeyError,TypeError) as error:
+                    self.sky_error=str(error)
+                self.prepared_epoch=self.race_epoch
+                assets=None
+            self.assets=assets
         self.retain_pose(pose)
 
     def run(self):
@@ -569,6 +602,7 @@ class Session:
                     try:os.kill(self.args.parent_pid,0)
                     except ProcessLookupError:break
                 self.last_error=None
+                self.wait_missed=False
                 self.poll_frame(now)
                 try:
                     self.load_layout(now)
@@ -580,6 +614,7 @@ class Session:
                         self.assets=None
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     self.last_error=str(error)
+                self.refresh_after_wait()
                 self.seq+=1;atomic_json(self.args.state,self.state())
                 due+=1/self.args.poll_hz
                 delay=due-time.monotonic()
