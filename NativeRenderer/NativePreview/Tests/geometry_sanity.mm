@@ -381,7 +381,26 @@ static void checkRallyPanes() {
     assert(prepareRallyGlass(batches,0,v,indices,normals,{2,3,4})==1);
 }
 
+static void checkRallyTerrain() {
+    Vertex v[3]={};
+    v[1].x=1400;v[2].z=1000;
+    uint32_t indices[24];
+    for(int i=0;i<24;i++)indices[i]=i%3;
+    Batch ground={0,24,1,0};
+    assert(rallyTerrain(ground,v,indices));
+    v[2].z=0;v[2].y=1000;
+    assert(!rallyTerrain(ground,v,indices));
+    v[2].z=1000;v[2].y=0;
+    ground.alphaTest=.5f;
+    assert(!rallyTerrain(ground,v,indices));
+    ground.alphaTest=0;ground.instance=2;
+    assert(!rallyTerrain(ground,v,indices));
+    ground.instance=-1;ground.animationTextures={1,2};
+    assert(!rallyTerrain(ground,v,indices));
+}
+
 int main() {
+    checkRallyTerrain();
     checkRallyPanes();
     checkS1Palette();
     checkWeatherChanges();

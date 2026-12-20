@@ -59,6 +59,8 @@ def check_dispatch(binary, output):
     profile.mkdir()
     pack = resources / 'RallyCarsHD'
     pack.mkdir()
+    terrain = resources / 'RallyTracksHD'
+    terrain.mkdir()
     for game, installed, choice, mode, expected in [
             ('screamerrally', False, True, 'upgraded', False),
             ('screamerrally', True, None, 'upgraded', False),
@@ -73,14 +75,23 @@ def check_dispatch(binary, output):
             'game': game, 'title': 'Test', 'support_name': 'Selection Test'}))
         (pack / 'manifest.json').write_text(json.dumps({
             'format': 'rally-cars-rgba8-8x-v1' if installed else 'unsupported'}))
+        (terrain / 'manifest.json').write_text(json.dumps({
+            'format': 'rally-terrain-v1' if installed else 'unsupported'}))
         settings = {'mode': mode}
         if choice is not None:
+            settings['hd_tracks'] = choice
             settings['hd_cars'] = choice
         (profile / 'LaunchOptions.json').write_text(json.dumps(settings))
         plan = json.loads(subprocess.check_output(
             [launcher, '--dry-run', '--support-directory', profile], timeout=10))
         assert ('--hd-cars' in plan['arguments']) == expected, plan
+        assert ('--hd-tracks' in plan['arguments']) == expected, plan
         assert plan['settings']['mode'] == mode, plan
+    for flag in ('cars', 'tracks'):
+        (profile / 'LaunchOptions.json').write_text(json.dumps({'mode': 'upgraded', 'hd_' + flag: True}))
+        plan = json.loads(subprocess.check_output(
+            [launcher, '--dry-run', '--support-directory', profile], timeout=10))
+        assert [s for s in plan['arguments'] if s.startswith('--hd-')] == ['--hd-' + flag], plan
     return results
 
 
@@ -116,12 +127,15 @@ def main():
             pack = resources / 'RallyCarsHD'
             pack.mkdir()
             (pack / 'manifest.json').write_text(json.dumps({'format': 'rally-cars-rgba8-8x-v1'}))
+            terrain = resources / 'RallyTracksHD'
+            terrain.mkdir()
+            (terrain / 'manifest.json').write_text(json.dumps({'format': 'rally-terrain-v1'}))
             subprocess.run([binary, resources, resources / 'pack-choices.json',
                             resources / 'pack.png', '--expect-pack'], check=True, timeout=15)
             results[-1]['previews'].append('pack.png')
     report = {'passed': True, 'games': results, 'dispatch': dispatch,
               'checks': ['Exactly two modes with no extra controls in standard builds',
-                         'Rally HD car textures require a compatible pack and an explicit opt-in',
+                         'Car and track textures require separate compatible packs and explicit opt-ins',
                          'Mode descriptions change and wrapping copy fits',
                          'Legacy graphics preferences ignored; saved mode preserved',
                          'Standard builds persist only mode',

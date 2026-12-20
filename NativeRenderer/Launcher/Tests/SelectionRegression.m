@@ -34,9 +34,13 @@ int main(int argc,const char **argv){@autoreleasepool{
     if(expectPack){
         if(!selection.hdCars||selection.hdCars.state!=NSControlStateValueOff||!selection.hdCars.hidden)
             return fail(23,@"Car textures must start off and stay hidden in Classic");
+        if(!selection.hdTracks||selection.hdTracks.state!=NSControlStateValueOff||!selection.hdTracks.hidden)
+            return fail(29,@"Track textures must start off and stay hidden in Classic");
         selection.mode.selectedSegment=1;[selection modeChanged:nil];
         if(selection.hdCars.hidden||NSIntersectsRect(selection.hdCars.frame,selection.featureSummary.frame))
             return fail(24,@"Car texture option must be visible below the Upgraded summary");
+        if(selection.hdTracks.hidden||NSIntersectsRect(selection.hdCars.frame,selection.hdTracks.frame))
+            return fail(30,@"Track textures must have an independent checkbox");
         if(!saveView(selection.window.contentView,[NSString stringWithUTF8String:argv[3]]))
             return fail(25,@"Cannot save pack preview");
         selection.hdCars.state=NSControlStateValueOn;
@@ -49,8 +53,11 @@ int main(int argc,const char **argv){@autoreleasepool{
         restored.settings=options(readJSON(selection.output));[restored configureWindow];
         if(restored.hdCars.state!=NSControlStateValueOn||restored.hdCars.hidden)
             return fail(27,@"Remember the explicit opt-in");
+        if(restored.hdTracks.state!=NSControlStateValueOff)return fail(31,@"Car preference enabled terrain");
+        restored.hdTracks.state=NSControlStateValueOn;
         restored.hdCars.state=NSControlStateValueOff;[restored start:nil];
         if(readJSON(selection.output)[@"hd_cars"])return fail(28,@"Opt-out must restore the original setting");
+        if(![readJSON(selection.output)[@"hd_tracks"] boolValue])return fail(32,@"Track choice was lost");
         printf("HD car texture selection, cancellation and persistence passed\n");
         return 0;
     }

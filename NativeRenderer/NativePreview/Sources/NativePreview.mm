@@ -56,6 +56,7 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     float layerBias=0;
     NSInteger glassEnvironment=-1;
     bool combinedGlass=false;
+    bool groundDetail=false;
     bool grandstand=false;
     int32_t animation=-1;
     std::vector<float4x4> placements={};
@@ -397,6 +398,33 @@ static id<MTLTexture> loadSceneTexture(id metadata,NSString *base,id<MTLDevice> 
 }
 // Set once while parsing argv, before starting the renderer or asset workers.
 static bool hdCarsRequested=false;
+static bool hdTracksRequested=false;
+
+// Restrict the detail pass to large, mostly horizontal static terrain. Do
+// this once at load time, retaining the original draw order and index buffer.
+static bool rallyTerrain(const Batch &b,const Vertex *v,const uint32_t *idx) {
+    if(b.instance>=0||b.texture<0||b.alphaTest||b.blend||b.s1Reflection||b.grandstand||
+       b.count<24||!b.placements.empty()||!b.animationTextures.empty())return false;
+    auto position=[&](size_t i){auto &p=v[idx[i]];return float3{p.x,p.y,p.z};};
+    double horizontal=0,total=0;
+    for(size_t j=b.first;j<size_t(b.first)+b.count;j+=3){
+        auto normal=simd_cross(position(j+1)-position(j),position(j+2)-position(j));
+        horizontal+=std::fabs(normal.y);
+        total+=simd_length(normal);
+    }
+    return horizontal>=8000000 && horizontal>=.5*total;
+}
+
+static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader) {
+    NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyTracksHD"];
+    NSString *path=[root stringByAppendingPathComponent:name];
+    auto attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    if(!attributes.fileSize || attributes.fileSize>16*1024*1024)return nil;
+    id<MTLTexture> tile=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:path]
+        options:@{MTKTextureLoaderOptionSRGB:@NO,MTKTextureLoaderOptionGenerateMipmaps:@YES} error:nil];
+    if(!tile||tile.width!=tile.height||tile.width<512||tile.width>2048)return nil;
+    return tile;
+}
 
 // The optional private pack stores straight RGBA by original texture digest.
 // Texture order varies with the track, weather, player and animation state.
@@ -827,7 +855,10 @@ struct State {
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
     NSMutableArray<id<MTLTexture>> *textures;
     NSUInteger hdCarTextures=0,hdPanes=0;
-    id<MTLRenderPipelineState> glassPipeline;
+    id<MTLRenderPipelineState> glassPipeline,terrainPipeline;
+    id<MTLTexture> gravel,verge;
+    id<MTLSamplerState> terrainSampler;
+    NSUInteger hdTerrainBatches=0;
     id<MTLTexture> whiteTexture,depthTexture,stripShade;
     bool positionStrip=false;
     id<MTLTexture> render4KTexture;
@@ -1041,6 +1072,17 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
         [s.textures addObject:texture];
     };
     for(id texture in j[@"textures"])appendTexture(texture,base);
+    if(hdTracksRequested && [s.sceneName isEqual:@"Screamer Rally: captured original track"]){
+        s.gravel=rallyTile(@"gravel.png",loader);
+        s.verge=rallyTile(@"verge.png",loader);
+        if(s.gravel && s.verge)for(auto &batch:s.batches){
+            if(!rallyTerrain(batch,vv,indices) || (NSUInteger)batch.texture>=s.textures.count)continue;
+            auto map=s.textures[(NSUInteger)batch.texture];
+            if(map.width<32 || map.height<32)continue;
+            batch.groundDetail=true;
+            ++s.hdTerrainBatches;
+        }
+    }
     for(const Batch &b:s.batches)if(b.texture>=0 && b.texture>=(NSInteger)s.textures.count)throw std::runtime_error("Texture index out of bounds");
     if(cars){
         s.carsPath=cars;NSDictionary *cj=jsonFile(cars);s.independentParts=[cj[@"statistics"][@"dynamic_part_instances"] unsignedIntegerValue]>0;NSString *carBase=cars.stringByDeletingLastPathComponent;
@@ -1139,6 +1181,18 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     vd.layouts[0].stride=sizeof(Vertex);pd.vertexDescriptor=vd;
     s.pipeline=[s.device newRenderPipelineStateWithDescriptor:pd error:&error];
     if (!s.pipeline) throw std::runtime_error(error.localizedDescription.UTF8String);
+    if(s.hdTerrainBatches){
+        MTLRenderPipelineDescriptor *terrain=[pd copy];
+        terrain.fragmentFunction=[library newFunctionWithName:@"rallyTerrainFragment"];
+        s.terrainPipeline=[s.device newRenderPipelineStateWithDescriptor:terrain error:&error];
+        if(!s.terrainPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        MTLSamplerDescriptor *tile=[MTLSamplerDescriptor new];
+        tile.minFilter=tile.magFilter=MTLSamplerMinMagFilterLinear;
+        tile.mipFilter=MTLSamplerMipFilterLinear;
+        tile.sAddressMode=tile.tAddressMode=MTLSamplerAddressModeMirrorRepeat;
+        tile.maxAnisotropy=4;
+        s.terrainSampler=[s.device newSamplerStateWithDescriptor:tile];
+    }
     if(s.hdPanes){
         MTLRenderPipelineDescriptor *glass=[pd copy];
         [glass setVertexFunction:[library newFunctionWithName:@"rallyGlassVertex"]];
@@ -1382,6 +1436,9 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
         State &source=*preparedAssets->state;
         s.vertexBuffer=source.vertexBuffer;s.indexBuffer=source.indexBuffer;s.normalBuffer=source.normalBuffer;s.reflectionTriangles=source.reflectionTriangles;s.textures=source.textures;s.batches=source.batches;s.cars=source.cars;
         s.paletteTables=source.paletteTables;s.palettePipeline=source.palettePipeline;
+        s.hdTerrainBatches=source.hdTerrainBatches;
+        s.terrainPipeline=source.terrainPipeline;s.terrainSampler=source.terrainSampler;
+        s.gravel=source.gravel;s.verge=source.verge;
         s.hdCarTextures=source.hdCarTextures;s.hdPanes=source.hdPanes;s.glassPipeline=source.glassPipeline;
         s.worldClock=source.worldClock;s.carClock=source.carClock;
         s.independentParts=source.independentParts;s.articulatedCars=source.articulatedCars;s.vertices=source.vertices;s.triangles=source.triangles;s.carTriangles=source.carTriangles;s.center=source.center;s.radius=source.radius;
@@ -1704,7 +1761,12 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
             // two-sided rendering without disabling culling for the rest of a material.
             [e setCullMode:worldCullMode(s.cullBackFaces,b.doubleSided)];
             auto palette=s.paletteTables.find(texture);
-            if(b.glassEnvironment>=0){
+            if(b.groundDetail){
+                [e setRenderPipelineState:s.terrainPipeline];
+                [e setFragmentTexture:s.gravel atIndex:1];
+                [e setFragmentTexture:s.verge atIndex:2];
+                [e setFragmentSamplerState:s.terrainSampler atIndex:1];
+            }else if(b.glassEnvironment>=0){
                 const auto &env=s.batches.at(b.glassEnvironment);
                 NSInteger index=reflectionTexture(env,carPhases.at(b.instance));
                 [e setRenderPipelineState:s.glassPipeline];
@@ -1907,6 +1969,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     auto intervals=s.presentedTimes.intervals();
     NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(s.presentedTimes.session.count),@"presented_fps":@(s.presentedTimes.session.hz()),@"recent_presented_fps":@(s.presentedTimes.recentHz()),@"metrics_window_samples":@(FrameMetrics::window),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(s.gpuMs.mean()),@"gpu_p95_ms":@(percentile(s.gpuMs.values(),.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs.values(),.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(std::count_if(s.cars.begin(),s.cars.end(),[](const auto &c){return !c.effect;})),@"visible_cars":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
     result[@"conditions_preset"]=[NSString stringWithUTF8String:Conditions::key(s.conditionsTransition.target)];
+    result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);
     result[@"hd_car_textures"]=@(s.hdCarTextures);
     result[@"hd_window_batches"]=@(s.hdPanes);
     result[@"conditions_night_weight"]=@(s.conditionsWeights.x);result[@"conditions_fog_weight"]=@(s.conditionsWeights.y);
@@ -2224,6 +2287,7 @@ int main(int argc,const char **argv) {
             std::string a=argv[i];
             auto next=[&](){if(i+1>=argc)throw std::runtime_error("Missing command argument");return [NSString stringWithUTF8String:argv[++i]];};
             if(a=="--scene")scene=next();else if(a=="--shader")shader=next();else if(a=="--replay")replay=next();else if(a=="--cars")cars=next();else if(a=="--live")live=next();else if(a=="--input")input=next();else if(a=="--no-cars")noCars=true;else if(a=="--live-scene-only")liveSceneOnly=true;else if(a=="--render-4k")render4K=1;else if(a=="--window-resolution")render4K=0;else if(a=="--widescreen")widescreen=true;else if(a=="--original-aspect")widescreen=false;else if(a=="--extended-distance")extendedDistance=true;else if(a=="--standard-distance")extendedDistance=false;else if(a=="--allow-partial-hud")allowPartialHud=true;else if(a=="--report")report=next();else if(a=="--offscreen")offscreen=next();
+            else if(a=="--hd-tracks")hdTracksRequested=true;
             else if(a=="--hd-cars")hdCarsRequested=true;
             else if(a=="--conditions"){if(!Conditions::fromString(next().UTF8String,requestedConditions))throw std::runtime_error("Conditions must be day, night or fog");}
             else if(a=="--width")width=std::stoi(next().UTF8String);else if(a=="--height")height=std::stoi(next().UTF8String);else if(a=="--frames")frames=std::stoi(next().UTF8String);else if(a=="--duration")duration=std::stod(next().UTF8String);else if(a=="--time")fixedTime=std::stod(next().UTF8String);else throw std::runtime_error("Unknown command argument");
