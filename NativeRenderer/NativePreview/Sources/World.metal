@@ -463,11 +463,96 @@ float4 rallyInterface(texture2d<float> tex,float2 uv,bool overlay) {
     }
     return result;
 }
-fragment float4 rallyMenuFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]]) {
-    return rallyInterface(tex,v.uv,false);
+// The material sheet is divided into vinyl, carbon, steel and woven red cloth.
+// Inset the sampling window so filtering cannot pick up the next quadrant.
+float3 cabinMaterial(texture2d<float> sheet,float2 cell,float2 uv) {
+    constexpr sampler detail(filter::linear,coord::normalized,address::clamp_to_edge);
+    return sheet.sample(detail,.5f*cell+.008f+.484f*fract(uv),level(0.f)).rgb;
 }
-fragment float4 rallyOverlayFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]]) {
-    return rallyInterface(tex,v.uv,true);
+fragment float4 rallyMenuFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],
+                                  texture2d<float> sheet [[texture(1)]]) {
+    float x=abs(v.uv.x-.5f)-.5f;
+    if(x<=0.f)return rallyInterface(tex,v.uv,false);
+    float2 uv=float2(x*1.33333f,v.uv.y);
+    float3 carbon=cabinMaterial(sheet,float2(1,0),uv*1.55f);
+    float3 belt=cabinMaterial(sheet,float2(1,1),float2(uv.x,uv.y+uv.x*.38f)*1.9f);
+    float d=abs(uv.y+uv.x*.38f-.795f);
+    float3 panel=mix(.47f*carbon,belt*.78f,1.f-smoothstep(.034f,.036f,d));
+    panel+=.44f*(1.f-smoothstep(.001f,.0025f,abs(d-.044f)));
+    panel*=.47f+.53f*smoothstep(0.f,.04f,x);
+    panel+=float3(.96f,.32f,.09f)*(1.f-smoothstep(.001f,.002f,abs(x-.005f)));
+    return float4(panel,1.f);
+}
+
+// Seven straight strokes in instrument coordinates. These are fixed scale
+// markings only. RPM, speed, units and gear are always supplied by the game.
+float dialGlyph(float2 p,int digit,float aa) {
+    const ushort segments[11]={63,6,91,79,102,109,125,7,127,111,63};
+    int mask=segments[clamp(digit,0,10)];
+    float2 q=abs(p);
+    float h=max(q.x-1.55f,0.f);
+    float upper=abs(p.y+3.f),lower=abs(p.y-3.f);
+    float dx=abs(q.x-1.8f),dy=max(abs(q.y-1.5f)-1.15f,0.f);
+    int side=p.x>0.f?(p.y<0.f?2:4):(p.y<0.f?32:16);
+    float distanceToStroke=(mask&side)?length(float2(dx,dy)):12.f;
+    float bar=min((mask&1)?upper:12.f,(mask&8)?lower:12.f);
+    if(mask&64)bar=min(bar,q.y);
+    distanceToStroke=min(distanceToStroke,length(float2(h,bar)));
+    return 1.f-smoothstep(.5f-aa,.5f+aa,distanceToStroke);
+}
+float4 rallyInstrument(float4 source,float2 point,texture2d<float> sheet,float aa) {
+    // Original LFB rows are vertically expanded from 400 to 480.
+    float2 q=(point-float2(544.f,406.f))/float2(1.f,1.2f);
+    float r=length(q);
+    if(point.x>=527.f && point.y>=418.f){
+        // Metal lip outside the digital figures and unit labels.
+        float2 u=abs(point-float2(576,437))-float2(43,12);
+        float rim=abs(length(max(u,0.f))+min(max(u.x,u.y),0.f)-4.f);
+        float3 steel=cabinMaterial(sheet,float2(0,1),point/123.f);
+        source.rgb=mix(source.rgb,.6f*steel*source.a,1.f-smoothstep(.45f,.45f+aa,rim));
+        return source;
+    }
+    if(r<49.f || r>70.f || q.y>47.f)return source;
+    float a=atan2(q.x,-q.y);
+    if(a< -2.37f || a>1.75f)return source;
+    const float pitch=.392699082f;
+    float index=a/pitch+6.f;
+    float marks=abs(index*4.f-round(index*4.f))*pitch*r*.25f;
+    bool major=abs(index-round(index))<.12f;
+    float3 steel=cabinMaterial(sheet,float2(0,1),point/160.f);
+    float3 face=mix(float3(.56f)+steel*.32f,float3(.94f,.16f,.035f),smoothstep(7.45f,7.5f,index));
+    face*=.97f-.16f*q.x/r;
+    float band=smoothstep(53.f-aa,53.f+aa,r)*(1.f-smoothstep(66.3f-aa,66.3f+aa,r));
+    float3 dial=mix(float3(.052f,.063f,.073f),face,band);
+    float tick=(1.f-smoothstep(.34f-aa,.34f+aa,marks))*(1.f-smoothstep(major?56.5f:54.7f,major?57.f:55.2f,r));
+    dial=mix(dial,float3(.034f),tick);
+    int label=clamp(int(round(.5f*index))*2,0,10);
+    float theta=(label-6)*pitch;
+    float2 glyph=q-61.3f*float2(sin(theta),-cos(theta));
+    float ink=label==10 ? max(dialGlyph(glyph+float2(3.5f,0),1,aa),dialGlyph(glyph-float2(1.7f,0),0,aa)):
+                         dialGlyph(glyph,label,aa);
+    dial=mix(dial,float3(.025f),ink);
+    // Retain the live silhouette, including the transparent center and
+    // any part of the blue moving hand that crosses the inner tick ring.
+    float needle=smoothstep(.055f,.21f,source.b-max(source.r,source.g));
+    source.rgb=mix(dial*source.a,source.rgb,needle);
+    return source;
+}
+fragment float4 rallyOverlayFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],
+                                     texture2d<float> sheet [[texture(1)]],constant float4 &layout [[buffer(0)]]) {
+    float2 p=layout.xy+v.uv*float2(tex.get_width(),tex.get_height());
+    float aa=clamp(.55f*fwidth(p.x),.07f,.6f);
+    float4 color=rallyInterface(tex,v.uv,true);
+    if(layout.z>0.f && p.x>472.f && p.y>320.f)return rallyInstrument(color,p,sheet,aa);
+    if(layout.w>0.f && p.y>245.f && color.a>.995f){
+        float hi=max(max(color.r,color.g),color.b),lo=min(min(color.r,color.g),color.b);
+        float trim=smoothstep(.026f,.095f,lo)*(1.f-smoothstep(.28f,.46f,hi))*(1.f-smoothstep(.05f,.12f,hi-lo));
+        float carbon=smoothstep(74.f,106.f,abs(p.x-320.f));
+        float3 grain=mix(cabinMaterial(sheet,float2(0,0),p/158.f),cabinMaterial(sheet,float2(1,0),p/189.f),carbon);
+        float relief=clamp(dot(grain,float3(.3f,.6f,.1f))-.15f,-.11f,.11f);
+        color.rgb=clamp(color.rgb+trim*relief*.62f,0.f,color.a);
+    }
+    return color;
 }
 
 float edgeLuma(float3 rgb){return dot(rgb,float3(.25f,.62f,.13f));}

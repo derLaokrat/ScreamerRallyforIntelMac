@@ -577,6 +577,22 @@ static float hudLeft(const HudRect &rect,float scale,float sourceWidth,float wid
     return rect.x*scale;
 }
 
+// Match the live transparent overlay, not a particular track, car or RPM.
+// A different layout or a covered instrument keeps its own raster artwork.
+static bool hasRallyDial(const HudLayer &layer, NSData *pixels) {
+    const auto &r=layer.rect;
+    if(r.anchor=="stretch" || floorf(r.x)!=r.x || floorf(r.y)!=r.y ||
+       r.x>476 || r.y>326 || r.x+r.width<614 || r.y+r.height<452 ||
+       layer.stride<4*r.width || pixels.length!=layer.stride*(NSUInteger)r.height)return false;
+    auto at=[&](int x,int y){
+        return static_cast<const uint8_t *>(pixels.bytes)+(y-(int)r.y)*layer.stride+4*(x-(int)r.x);
+    };
+    auto light=[&](int x,int y){auto p=at(x,y);return p[3]==255 && p[0]>135 && p[1]>135 && p[2]>135;};
+    auto red=[&](int x,int y){auto p=at(x,y);return p[3]==255 && p[2]>p[1]+50;};
+    return light(479,402) && light(521,332) && red(584,352) && red(602,390) &&
+           !at(513,398)[3] && !at(572,379)[3] && at(534,422)[3] && at(613,451)[3];
+}
+
 // The position strip is darkened by the original 3D pass. LFB coverage
 // contains its markers and solid three-row baseline. Only shade a verified
 // strip, never copy the old sky into the live view.
@@ -892,7 +908,8 @@ struct State {
     id<MTLRenderPipelineState> framebufferPipeline;
     id<MTLRenderPipelineState> presentationPipeline;
     id<MTLRenderPipelineState> hdResolve,hdOverlay,hdMenu;
-    id<MTLTexture> hdTarget;
+    id<MTLTexture> hdTarget,interior;
+    NSInteger dialLayer=-1;
     id<MTLSamplerState> roadSampler;
     bool hdAAActive=false,hdInterfaceActive=false;
     id<MTLRenderPipelineState> overlayPipeline,skyPipeline,dashboardPipeline;
@@ -1297,6 +1314,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             pass.fragmentFunction=[library newFunctionWithName:name];
             return pass.fragmentFunction?[s.device newRenderPipelineStateWithDescriptor:pass error:nil]:nil;
         };
+        s.interior=rallyTile(@"interior.png",loader,false);
         s.hdMenu=hd(@"rallyMenuFragment");
         s.hdResolve=hd(@"rallyResolve");
     }
@@ -1576,15 +1594,17 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if(texture){s.skyTexture=texture;s.loadedSkyPath=frame.skyPath;}
     }
     if(frame.hudLayers.empty()){
-        s.positionStrip=false;s.hudTextures=nil;s.loadedHudLayout.clear();s.hudLayersReady=true;return;
+        s.dialLayer=-1;s.positionStrip=false;s.hudTextures=nil;s.loadedHudLayout.clear();s.hudLayersReady=true;return;
     }
     if(s.hudLayersReady&&frame.hudSequence==s.loadedHudSequence&&[epoch isEqual:s.hudEpoch]
        &&s.hudTextures.count==frame.hudLayers.size()&&sameHudLayout(frame.hudLayers,s.loadedHudLayout))return;
     s.positionStrip=false;
-    s.hudLayersReady=false;NSMutableArray<id<MTLTexture>> *textures=[NSMutableArray array];
+    s.dialLayer=-1;s.hudLayersReady=false;NSMutableArray<id<MTLTexture>> *textures=[NSMutableArray array];
     for(const auto &layer:frame.hudLayers){
         NSData *pixels=[NSData dataWithContentsOfFile:layer.path];NSUInteger width=(NSUInteger)layer.rect.width,height=(NSUInteger)layer.rect.height;
         if(pixels.length!=layer.stride*height)return;
+        if(s.interior && frame.rally && frame.frameWidth==640 && frame.frameHeight==480 &&
+           hasRallyDial(layer,pixels))s.dialLayer=(NSInteger)textures.count;
         if(frame.frameWidth==640 && frame.frameHeight==480 && frame.skyKind!="s1" &&
            hasPositionStrip(layer,pixels,frame.screamer2))s.positionStrip=true;
         MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];d.storageMode=MTLStorageModeShared;
@@ -1994,10 +2014,20 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 quad((w-sourceW*scale)*.5f+216*scale,(latest.screamer2?10:14)*scale,
                      209*scale,15*scale,(float4){0,0,1,1});
             }
-            if(s.hdInterfaceActive)[e setRenderPipelineState:s.hdOverlay];
+            if(s.hdInterfaceActive){
+                [e setRenderPipelineState:s.hdOverlay];
+                [e setFragmentTexture:s.interior?:s.whiteTexture atIndex:1];
+            }
             for(size_t n=0;n<latest.hudLayers.size();n++){const auto &layer=latest.hudLayers[n];const auto &rect=layer.rect;
                 float x=hudLeft(rect,scale,sourceW,w);
                 [e setFragmentTexture:s.hudTextures[n] atIndex:0];
+                if(s.hdInterfaceActive){
+                    bool instruments=s.interior && latest.mode=="race" && latest.hudComplete;
+                    bool trim=instruments && rect.width>=400 && rect.height>=48 &&
+                              (latest.cameraMode==2 || latest.cameraMode==5);
+                    float4 layout={rect.x,rect.y,instruments && (NSInteger)n==s.dialLayer?1.f:0.f,trim?1.f:0.f};
+                    [e setFragmentBytes:&layout length:sizeof(layout) atIndex:0];
+                }
                 if(extendDashboard(latest,rect,x)){
                     // Extend only the lower half into the two unused margins.
                     // The original center, instruments and HUD keep their scale.
@@ -2009,7 +2039,16 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 quad(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,(float4){0,0,1,1});
             }
         }
-        else if(!s.liveNative){float scale=std::min(w/sourceW,h/sourceH);rectangle((w-sourceW*scale)*.5f,(h-sourceH*scale)*.5f,sourceW*scale,sourceH*scale,0,0,sourceW,sourceH);}
+        else if(!s.liveNative){
+            float scale=std::min(w/sourceW,h/sourceH),cw=sourceW*scale,ch=sourceH*scale;
+            if(s.hdInterfaceActive)[e setFragmentTexture:s.interior?:s.whiteTexture atIndex:1];
+            if(s.hdInterfaceActive && s.interior && (latest.status=="menu" || latest.status=="loading") && w>cw+1){
+                // Extend the menu backing only. The actual content and cursor
+                // keep their original centered transform.
+                float margin=(w-cw)*.5f/cw;
+                quad(0,(h-ch)*.5f,w,ch,(float4){-margin,0,1+2*margin,1});
+            }else rectangle((w-cw)*.5f,(h-ch)*.5f,cw,ch,0,0,sourceW,sourceH);
+        }
     }
     [e endEncoding];
     if(drawable&&target!=drawable.texture){

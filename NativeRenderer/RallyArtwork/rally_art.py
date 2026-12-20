@@ -10,6 +10,7 @@ PUBLIC_ART = {
     'gravel.png': '57d16c1c7c3b67860fe91767a0e0a4cf1ffa8475b83d0e4c18c10fdef1c7a231',
     'hillside.png': '78812211005448ae85b0048c04ff9a87c563e1402afe38b9d2c7f0c2425f5d7c',
     'hinterland.png': '2d5e24d4e26425cbbc008f7812e2196e038308d0a279f14cd68c0673116a6661',
+    'interior.png': '655dccef8139f684a229497ab16d93a7169665828f53540e5ccccad85eae53b5',
     'karst.png': '7ffa6ba16ca3be68559a239fd95cad3d3d4ba7cb46c4bd8f61c1ef373f3f1a9c',
     'lowlands.png': 'fac7dc5e96c95a855457425d974d4239f7a80f22a94a1b858f9ddf0437bdf9d3',
     'mesas.png': '5778a2da631fc3b0e4e11f64370ae229f817d7d828fcbf0f72911bcb9b323bda',
