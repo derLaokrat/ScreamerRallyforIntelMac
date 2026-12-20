@@ -239,6 +239,9 @@ struct LiveFrame {
     std::set<std::string> rearHidden;
     int cameraMode=-1, screamerHudMode=-1;
     bool screamer2=false,rally=false;
+    // The second camera slot is either a mirror or player two, never both.
+    bool split=false;
+    int secondMode=-1;
     RaceCameraSample raceSample;
     NightAssets night;
     FogAssets fog;
@@ -859,7 +862,42 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.projection=main.projection;frame.hasCamera=true;
         if(j[@"animation_clock"])frame.pose.animationClock=integerField(j[@"animation_clock"],0,65535);
         NSDictionary *mirror=j[@"mirror_camera"];
-        if([mirror isKindOfClass:NSDictionary.class]&&[mirror[@"source_view"] isEqual:@"mirror"]){
+        bool splitFlag=frame.rally && [j[@"race_flags"] isKindOfClass:NSNumber.class] && ([j[@"race_flags"] intValue]&0x40);
+        if(frame.rally && (splitFlag || [j[@"is_split_screen"] isEqual:@YES])){
+            frame.hasCamera=false;
+            NSDictionary *second=j[@"second_camera"];
+            auto grid=[](const Projection &p){
+                return p.width==640 && p.height==240 && p.fx==256 && fabsf(p.fy-307.2f)<.001f &&
+                       p.cx==319 && p.cy==156 && p.nearZ==128;
+            };
+            bool upper=false,lower=false;
+            for(const auto &layer:frame.hudLayers){
+                if(layer.rect.anchor!="center")continue;
+                upper|=layer.rect.y<240;
+                lower|=layer.rect.y+layer.rect.height>240;
+            }
+            if(upper && lower && splitFlag && [j[@"is_split_screen"] isEqual:@YES] && [j[@"is_attract"] isEqual:@NO] &&
+               !([j[@"race_flags"] intValue]&0x80) && frame.status=="race" && frame.mode=="race" &&
+               frame.hudComplete && frame.hud.empty() && frame.frameWidth==640 && frame.frameHeight==480 &&
+               frame.cameraMode>=0 && frame.cameraMode<=6 && grid(main.projection) &&
+               [camera[@"source_view"] isEqual:@"player_one"] && [second isKindOfClass:NSDictionary.class] &&
+               [second[@"source_view"] isEqual:@"player_two"] && [second[@"camera_mode"] isKindOfClass:NSNumber.class]){
+                try {
+                    auto view=readCamera(second);
+                    int mode=integerField(second[@"camera_mode"],0,6);
+                    if(grid(view.projection)){
+                        readHidden(second,frame.rearHidden);
+                        frame.secondMode=mode;
+                        frame.pose.rear=view;
+                        frame.split=frame.hasCamera=true;
+                    }
+                }catch(const std::exception &){
+                    // A malformed secondary view must not leave a single
+                    // camera covering both players or revive an earlier pair.
+                    frame.rearHidden.clear();
+                }
+            }
+        }else if([mirror isKindOfClass:NSDictionary.class]&&[mirror[@"source_view"] isEqual:@"mirror"]){
             auto rear=readCamera(mirror);
             const Projection &p=rear.projection;
             if(p.width==640&&p.height==70&&p.nearZ==128&&p.fx==256&&p.fy==128&&p.cx==319&&p.cy==45){
@@ -936,7 +974,7 @@ struct State {
     NSString *loadedSkyPath=nil,*hudEpoch=nil;uint64_t loadedHudSequence=UINT64_MAX;
     NSMutableArray<id<MTLTexture>> *hudTextures;
     std::vector<HudLayer> loadedHudLayout;
-    bool hudLayersReady=false,skyActive=false,mirrorActive=false;
+    bool hudLayersReady=false,skyActive=false,mirrorActive=false,splitActive=false;
     bool cullBackFaces=false,diagnosticCapture=false;
     bool render4K=false,widescreen=true,extendedDistance=true;float activeFarPlane=0;
     Conditions::Transition displayedConditions;
@@ -1454,6 +1492,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         // Never blend a bumper camera with a frame where its car was visible.
         if(!s.liveFrames.empty()&&(frame.hiddenInstanceIds!=s.liveFrames.back().hiddenInstanceIds||
                 frame.rearHidden!=s.liveFrames.back().rearHidden||frame.cameraMode!=s.liveFrames.back().cameraMode||
+                frame.split!=s.liveFrames.back().split||frame.secondMode!=s.liveFrames.back().secondMode||
                 frame.screamerHudMode!=s.liveFrames.back().screamerHudMode||
                 frame.assetsEpoch!=s.liveFrames.back().assetsEpoch||frame.mode!=s.liveFrames.back().mode))
             s.liveFrames.clear();
@@ -1680,6 +1719,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.livePartialHud=!latest.hudComplete&&latest.hudPrimaryValidated&&s.allowPartialHud;
         s.cullBackFaces=latest.cullBackFaces;s.diagnosticCapture=latest.diagnosticCapture;
         s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&(latest.hudComplete||s.livePartialHud||s.liveSceneOnly)&&s.hudLayersReady&&s.hudTextures.count==latest.hudLayers.size()&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
+        if(latest.split && (!hdTracksRequested || liveSamples.empty() || target.height<2))s.liveNative=false;
         s.projection=latest.projection;if(s.liveAge>.75&&s.inputFocused)[self releaseInput];
     }else {s.liveNative=false;s.liveAssetsReady=false;s.requestedAssets=nil;preparedAssets=nil;}
     const auto &samples=s.livePath?liveSamples:s.replay;
@@ -1741,7 +1781,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     // A recorded tick (including zero) takes precedence over both.
     const AnimationClock worldClock=sampleClock?sampleClock:s.worldClock;
     const AnimationClock carClock=sampleClock?sampleClock:s.carClock;
+    s.splitActive=s.liveNative && latest.split;
     auto renderView=[&](bool rear,MTLViewport viewport){
+        const bool mirror=rear && !s.splitActive;
+        const int viewMode=rear && s.splitActive?latest.secondMode:latest.cameraMode;
         float3 eye;float4x4 rotation;simd::float3x3 properCamera=matrix_identity_float3x3;
         if (replaying) {
             eye=simd_mix(samples[sampleA].eye,samples[sampleB].eye,replayAlpha);
@@ -1769,8 +1812,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         float farPlane=s.radius*12.f;
         if(replaying&&!s.extendedDistance&&latest.originalDrawDistance>0)farPlane=latest.originalDrawDistance+128.f;
         s.activeFarPlane=farPlane;
-        float4x4 projection=replaying ? replayProjection(s.projection,aspect,farPlane) : perspective(0.82f,aspect,std::max(16.f,s.radius/3000.f),s.radius*12.f);
-        if(rear)projection=mirrorProjection(latest.pose.rear.projection,farPlane);
+        float viewAspect=s.splitActive?(float)(viewport.width/viewport.height):aspect;
+        float4x4 projection=replaying ? replayProjection(s.projection,viewAspect,farPlane) : perspective(0.82f,aspect,std::max(16.f,s.radius/3000.f),s.radius*12.f);
+        if(!s.splitActive){
+            if(rear)projection=mirrorProjection(latest.pose.rear.projection,farPlane);
+        }
         // S1 texgen uses the original, unflipped view basis and unshifted camera origin.
         // Projection's eye includes +128 along camera Z; reflection input does not.
         float4x4 reflectionView=matrix_identity_float4x4;
@@ -1780,7 +1826,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if(replaying)reflectionView.columns[3].z+=128.f;
         s.conditionsWeights=(hasLive?s.displayedConditions:s.conditionsTransition).sample(cpu);
         // S2 23535 and Rally 23575 select black haze by view, independently of clipping.
-        int nightFar=latest.cameraMode==1?27000:static_cast<int>(latest.night.fogFar);
+        int nightFar=viewMode==1?27000:static_cast<int>(latest.night.fogFar);
         float2 visualWeights=s.conditionsWeights;
         if(hasLive){
             if(!latest.night.fogEnabled||(!s.nightActive&&!s.originalNight))visualWeights.x=0;
@@ -1860,7 +1906,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         }
         contacts.info.x=(float)groupCount;
         if(!rear)s.contactWheels=4*groupCount;
-        bool capture=!rear && s.reflectionMap && s.liveNative && s.hdAAActive && s.hdPanes &&
+        bool capture=!mirror && s.reflectionMap && s.liveNative && s.hdAAActive && s.hdPanes &&
                      s.visibleCars && !s.fogActive && !s.originalFog;
         float4 sceneRegion={0,0,0,0};
         MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
@@ -1872,7 +1918,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         }
         e=[cb renderCommandEncoderWithDescriptor:pass];
         [e setViewport:viewport];
-        if(rear){
+        if(rear || s.splitActive){
             NSUInteger x=floor(viewport.originX),y=floor(viewport.originY);
             [e setScissorRect:(MTLScissorRect){x,y,(NSUInteger)ceil(viewport.originX+viewport.width)-x,
                                                    (NSUInteger)ceil(viewport.originY+viewport.height)-y}];
@@ -1904,15 +1950,15 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                     uv=(float4){(float)((512+s0-extension)/1536),(float)(fabs(h)*.5/256),(float)((320+2*extension)/1536),(float)(rows*.5/256)};
                 }else{
                     double s0=fmod(2047-heading,1024);if(s0<0)s0+=1024;s0*=.25;
-                    double rows=rear?70:400;
-                    double center=rear?latest.pose.rear.projection.cy:s.projection.cy/1.2;
+                    double rows=mirror?70:s.splitActive?200:400;
+                    double center=mirror?latest.pose.rear.projection.cy:s.projection.cy/1.2;
                     double h=128*sinePitch+center-470,rawBottom=511-fabs(h),bottom=std::min(rawBottom,rows-1);
                     double te=std::max(0.0,(rawBottom-(rows-1))*.5);
                     horizon=std::clamp((float)(bottom/rows*viewHeight),0.f,(float)viewHeight);
-                    double extension=rear?0:159*(aspect/(4.f/3.f)-1)*.5;
+                    double extension=mirror?0:159*(aspect/(4.f/3.f)-1)*.5;
                     uv=(float4){(float)((s0-extension)/256),(float)(fabs(h)*.5/256),(float)((159+2*extension)/256),(float)((255-te-fabs(h)*.5)/256)};
                 }
-                if(rear){uv.x+=uv.z;uv.z=-uv.z;}
+                if(mirror){uv.x+=uv.z;uv.z=-uv.z;}
                 // Keep the original camera, horizon, UV progression and fog sky-off rule.
                 bool night=s.nightActive || (s.originalNight&&s.displayedConditions.target==Conditions::Preset::Day);
                 id<MTLTexture> panorama=night?s.scenery.night:s.scenery.day;
@@ -1928,7 +1974,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             }else {float3 flat=s.liveNative&&latest.hasSky?latest.skyFlat:(float3){.26f,.42f,.58f};background(0,viewHeight,(float4){0,0,1,1},(float4){flat.x,flat.y,flat.z,1},nil);}
         }
         [e setRenderPipelineState:s.pipeline];[e setDepthStencilState:s.depthState];
-        [e setFrontFacingWinding:worldWinding(rear)];
+        [e setFrontFacingWinding:worldWinding(mirror)];
         [e setCullMode:worldCullMode(s.cullBackFaces,false)];
         if(!rear)s.reflectionDraws=0;
         [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
@@ -2006,7 +2052,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 [compute setTexture:s.reflectionMap atIndex:2];
                 float2 depthTerms={projection.columns[3].z,projection.columns[2].z};
                 [compute setBytes:&depthTerms length:sizeof(depthTerms) atIndex:0];
-                [compute dispatchThreads:MTLSizeMake(s.reflectionMap.width,s.reflectionMap.height,1)
+                uint32_t row=(uint32_t)viewport.originY/2;
+                NSUInteger rows=((NSUInteger)(viewport.originY+viewport.height)+1)/2-row;
+                [compute setBytes:&row length:sizeof(row) atIndex:1];
+                [compute dispatchThreads:MTLSizeMake(s.reflectionMap.width,rows,1)
                    threadsPerThreadgroup:MTLSizeMake(8,8,1)];
                 [compute endEncoding];
                 sceneRegion=(float4){(float)viewport.originX,(float)viewport.originY,(float)viewport.width,(float)viewport.height};
@@ -2017,7 +2066,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             pass.depthAttachment.storeAction=MTLStoreActionDontCare;
             e=[cb renderCommandEncoderWithDescriptor:pass];
             [e setViewport:viewport];
-            [e setFrontFacingWinding:worldWinding(rear)];
+            if(s.splitActive)[e setScissorRect:(MTLScissorRect){0,(NSUInteger)viewport.originY,target.width,(NSUInteger)viewport.height}];
+            [e setFrontFacingWinding:worldWinding(mirror)];
             [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];
             [e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];
             if(s.hdTerrainBatches)[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
@@ -2031,13 +2081,19 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         std::sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
         for(const Batch *b:transparent)drawBatch(*b);
     };
-    renderView(false,{0,0,(double)target.width,(double)target.height,0,1});
+    double divider=s.splitActive?(double)(target.height/2):0;
+    if(s.splitActive){
+        renderView(false,{0,0,(double)target.width,divider,0,1});
+        renderView(true,{0,divider,(double)target.width,(double)target.height-divider,0,1});
+        [e setViewport:(MTLViewport){0,0,(double)target.width,(double)target.height,0,1}];
+        [e setScissorRect:(MTLScissorRect){0,0,target.width,target.height}];
+    }else renderView(false,{0,0,(double)target.width,(double)target.height,0,1});
     s.mirrorActive=false;
     // A selected weather bank or replacement pack also applies to the rear
     // camera. Leave the original HUD crop intact without a valid rear pose.
     const bool changedWeather=(s.nightActive&&!s.originalNight)||(s.fogActive&&!s.originalFog);
     const bool hdMirror=s.scenery.materials>0 || s.hdCarTextures>0 || s.hdTerrainBatches>0;
-    if(s.liveNative&&!s.liveSceneOnly&&(changedWeather||hdMirror)&&latest.pose.rear.valid&&!samples.empty()){
+    if(s.liveNative&&!s.splitActive&&!s.liveSceneOnly&&(changedWeather||hdMirror)&&latest.pose.rear.valid&&!samples.empty()){
         for(const auto &rect:latest.hud)if(isRearView(rect)){
             float scale=(float)target.height/s.framebufferTexture.height;
             double x=hudLeft(rect,scale,s.framebufferTexture.width,target.width),y=rect.y*scale;
@@ -2064,7 +2120,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         [e setRenderPipelineState:s.hdResolve];
         [e setFragmentTexture:worldTarget atIndex:0];
         float night=(s.nightActive || s.originalNight) && !s.fogActive && !s.originalFog ? 1.f:0.f;
-        [e setFragmentBytes:&night length:sizeof(night) atIndex:0];
+        float2 resolveOptions={night,(float)divider};
+        [e setFragmentBytes:&resolveOptions length:sizeof(resolveOptions) atIndex:0];
         FramebufferUniforms quad{(float4){0,0,1,1},(float4){0,0,1,1}};
         [e setVertexBytes:&quad length:sizeof(quad) atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
@@ -2085,7 +2142,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             float x=hudLeft(rect,scale,sourceW,w);
             rectangle(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,rect.x,rect.y,rect.width,rect.height);}
             [e setRenderPipelineState:s.overlayPipeline];
-            if(s.positionStrip && latest.mode=="race" && latest.hudComplete){
+            if(!s.splitActive && s.positionStrip && latest.mode=="race" && latest.hudComplete){
                 [e setFragmentTexture:s.stripShade atIndex:0];
                 quad((w-sourceW*scale)*.5f+216*scale,(latest.screamer2?10:14)*scale,
                      209*scale,15*scale,(float4){0,0,1,1});
@@ -2098,7 +2155,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 float x=hudLeft(rect,scale,sourceW,w);
                 [e setFragmentTexture:s.hudTextures[n] atIndex:0];
                 if(s.hdInterfaceActive){
-                    bool instruments=s.interior && latest.mode=="race" && latest.hudComplete;
+                    bool instruments=s.interior && !s.splitActive && latest.mode=="race" && latest.hudComplete;
                     bool trim=instruments && rect.width>=400 && rect.height>=48 &&
                               (latest.cameraMode==2 || latest.cameraMode==5);
                     float4 layout={rect.x,rect.y,instruments && (NSInteger)n==s.dialLayer?1.f:0.f,trim?1.f:0.f};
@@ -2244,6 +2301,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     auto intervals=s.presentedTimes.intervals();
     NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(s.presentedTimes.session.count),@"presented_fps":@(s.presentedTimes.session.hz()),@"recent_presented_fps":@(s.presentedTimes.recentHz()),@"metrics_window_samples":@(FrameMetrics::window),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(s.gpuMs.mean()),@"gpu_p95_ms":@(percentile(s.gpuMs.values(),.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs.values(),.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(std::count_if(s.cars.begin(),s.cars.end(),[](const auto &c){return !c.effect;})),@"visible_cars":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
     result[@"conditions_preset"]=[NSString stringWithUTF8String:Conditions::key(s.conditionsTransition.target)];
+    result[@"native_split_active"]=@(s.splitActive);
     result[@"hd_aa_active"]=@(s.hdAAActive);
     result[@"hd_interface_active"]=@(s.hdInterfaceActive);
     result[@"hd_road_anisotropy"]=@(s.roadSampler && s.hdTerrainBatches?8:0);
@@ -2557,6 +2615,7 @@ static NSDictionary *prepareBundledSession(NSString *resources) {
     task.qualityOfService=NSQualityOfServiceUserInitiated;
     task.arguments=@[[resources stringByAppendingPathComponent:@"Live/Session.py"],@"--resources",resources,@"--session-dir",session,
         @"--data-dir",[support stringByAppendingPathComponent:@"GameData"],@"--parent-pid",[NSString stringWithFormat:@"%d",getpid()]];
+    if(hdTracksRequested)task.arguments=[task.arguments arrayByAddingObject:@"--hd-split"];
     NSMutableDictionary *environment=[NSProcessInfo.processInfo.environment mutableCopy];
     [environment removeObjectForKey:@"PYTHONPATH"];[environment removeObjectForKey:@"__PYVENV_LAUNCHER__"];
     environment[@"PYTHONHOME"]=[resources stringByAppendingPathComponent:@"Python"];environment[@"PYTHONNOUSERSITE"]=@"1";

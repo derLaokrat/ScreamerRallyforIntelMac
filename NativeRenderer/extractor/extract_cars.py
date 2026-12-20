@@ -49,8 +49,9 @@ class CarExtractor(TrackExtractor):
                    'position': [0, 0, 0], 'angles': [0, 0, 0],
                    'animation': r.i32(instance + 0x20)}
         self.counts['car_instances'] = count
-        if count != 6:
-            raise ValueError(f'Expected six race cars in the captured scene, found {count}')
+        expected = r.metadata.get('rally_split_roster', 6)
+        if type(expected) is not int or not 2 <= expected <= 6 or count != expected:
+            raise ValueError(f'Expected {expected} race cars in the captured scene, found {count}')
 
     def placement(self, model, slot):
         if self.current_parts_b is None:
@@ -70,6 +71,8 @@ class CarExtractor(TrackExtractor):
     def extract(self, output, provenance):
         scene = super().extract(output, provenance)
         scene['title'] = 'Screamer Rally: six captured original car meshes'
+        if self.counts['car_instances'] != 6:
+            scene['title'] = 'Screamer Rally: split-screen car meshes'
         scene['prototype'] = 'Optional local car meshes for root-pose replay; requires instance transforms and material pipelines.'
         scene['dynamic_instances'] = []
         for instance in self.instances:

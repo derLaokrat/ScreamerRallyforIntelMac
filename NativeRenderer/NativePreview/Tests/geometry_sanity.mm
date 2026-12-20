@@ -595,6 +595,25 @@ int main() {
     assert(paired.pose.rear.valid&&paired.cameraMode==2&&paired.pose.eye.x==1&&paired.pose.rear.eye.x==4);
     assert(paired.projection.height==480&&paired.pose.rear.projection.height==70);
     assert(paired.rearHidden.count("scene:2")&&paired.rearHidden.count("fx:3:0")&&!paired.hiddenInstanceIds.count("scene:2"));
+    // Both cameras must use the stacked projection. A mirror, partial HUD
+    // or missing second view can never become a full-screen primary camera.
+    NSDictionary *grid=@{@"width":@640,@"height":@240,@"fx":@256,@"fy":@307.2,@"cx":@319,@"cy":@156,@"near":@128};
+    NSMutableDictionary *one=[primary mutableCopy],*two=[rearCamera mutableCopy];
+    one[@"projection"]=grid;one[@"source_view"]=@"player_one";
+    two[@"projection"]=grid;two[@"source_view"]=@"player_two";two[@"camera_mode"]=@5;
+    NSMutableDictionary *stacked=[@{@"schema":@"screamer-live/v1",@"epoch":@"two",@"seq":@1,@"timestamp_monotonic":@1,
+        @"profile":@"screamerrally-3dfx-v1",@"mode":@"race",@"status":@"race",@"instances":@[],
+        @"race_flags":@65,@"is_split_screen":@YES,@"is_attract":@NO,@"camera_mode":@3,
+        @"camera":one,@"second_camera":two,@"framebuffer":@{@"width":@640,@"height":@480},
+        @"hud":@{@"complete":@YES,@"layers":@[@{@"width":@640,@"height":@480,@"stride":@2560,@"path":@"pair.bgra"}]}} mutableCopy];
+    auto players=[&]{return liveFrameFromJSON(stacked,@"/tmp");};
+    auto splitFrame=players();
+    assert(splitFrame.hasCamera && splitFrame.split && splitFrame.pose.rear.valid);
+    assert(splitFrame.pose.rear.eye.x==4 && splitFrame.rearHidden.count("scene:2"));
+    two[@"projection"]=rearCamera[@"projection"];assert(!players().hasCamera);
+    two[@"projection"]=grid;
+    [stacked removeObjectForKey:@"hud"];assert(!players().hasCamera);
+    [stacked removeObjectForKey:@"second_camera"];assert(!players().hasCamera);
     HudRect dash{0,0,640,480,"center"};
     paired.frameWidth=640;paired.frameHeight=480;paired.hudComplete=true;
     paired.cameraMode=6;
