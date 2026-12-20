@@ -178,6 +178,18 @@ class Protocol(unittest.TestCase):
   with patch('live_bridge.now_ns',return_value=1_200_000_000):v=self.s.state(self.pose)
   self.assertEqual(v['status'],'paused');self.assertEqual(v['mode'],'framebuffer');self.assertFalse(v['assets_ready']);self.assertNotIn('hud',v)
  @patch('live_bridge.now_ns',return_value=1_185_000_000)
+ def test_starved_pair_preserves_only_synchronized_race_identity(self,clock):
+  pose=dict(self.pose,flags=1)
+  self.assertNotIn('race_pose_expired',self.s.state(pose))
+  self.s.wait_missed=True
+  state=self.s.state(pose)
+  self.assertTrue(state['race_pose_expired'])
+  self.assertNotIn('camera_wait_missed',state)
+  self.assertIsNone(state['assets'])
+  self.assertNotIn('hud',state)
+  for change in (dict(status='paused'),dict(status='menu'),dict(flags=0x80),dict(flags=0x41)):
+   self.assertNotIn('race_pose_expired',self.s.state(dict(pose,**change)))
+ @patch('live_bridge.now_ns',return_value=1_185_000_000)
  def test_only_confirmed_race_wait_with_fresh_display_can_hold(self,clock):
   pose=dict(self.pose,flags=1)
   self.s.frame.update(capture_ns=1_150_000_000)

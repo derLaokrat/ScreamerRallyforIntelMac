@@ -59,6 +59,11 @@ An interrupted or expired bootstrap cannot restart for the same asset/view. A
 new asset epoch gets a separate bounded attempt. If the bridge/control worker
 stops, the engine's independent lease also expires after 600 ms.
 
+During [CPU stalls](../../bridge/README.md#cpu-stalls), the frontend can leave
+the last complete race picture on screen while readiness is false. The bridge
+retains the scene identity for this check. Asset and exact HUD deadlines stay
+in force. A dashboard still loading after a view change cannot start a wait.
+
 The HUD must be no older than 250 ms, match the current original HUD mode and
 asset epoch, and have been captured after the current assets became ready. HUD
 bytes are published independently from the complete original framebuffer:

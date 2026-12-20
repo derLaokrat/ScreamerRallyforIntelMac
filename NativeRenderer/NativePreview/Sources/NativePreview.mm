@@ -158,26 +158,60 @@ struct FogAssets {
     std::array<uint8_t,64> table=Conditions::originalFogTable();
     float wScale=1,farDistance=25000;
 };
-// A missed wait is not a new camera. Keep the previous presentation for
-// at most 100 ms past the cutoff. Heartbeats cannot restart the interval.
+enum class RaceGame { Screamer, Screamer2, Rally };
+enum class RaceUpdate { Complete, CameraPending, DisplayPending, Expired };
 struct RaceCameraSample {
     std::string session, scene;
     double captured=0;
     int view=-1;
 
-    bool rally=false, waitingForDisplay=false;
+    RaceGame game=RaceGame::Screamer2;
+    RaceUpdate update=RaceUpdate::Complete;
 
+    bool matches(const RaceCameraSample &next) const {
+        return !session.empty() && !scene.empty() && view>=0 && captured>0 &&
+               next.session==session && next.scene==scene && next.view==view && next.game==game;
+    }
+
+    // A missed camera wait on a responsive feed gets 100 ms past the cutoff.
     bool canHold(const RaceCameraSample &next,double poseAge,double publicationAge,bool holding=false) const {
-        if(session.empty()||scene.empty()||view<0||captured<=0||next.rally!=rally||
-           next.session!=session||next.scene!=scene||next.view!=view||publicationAge>=.150)
+        if(!matches(next)||game==RaceGame::Screamer||next.update==RaceUpdate::Expired||publicationAge>=.150)
             return false;
         // A fresh camera may precede its display pair. Only extend an existing
         // Rally hold and keep the deadline anchored to the last drawn pose.
-        if(next.waitingForDisplay){
-            if(!holding||!rally||next.captured<=captured||poseAge>=.150)return false;
+        if(next.update==RaceUpdate::DisplayPending){
+            if(!holding||game!=RaceGame::Rally||next.captured<=captured||poseAge>=.150)return false;
         }else if(next.captured!=captured)return false;
         const double age=poseAge+(next.captured-captured);
         return age>=.150 && age<.250;
+    }
+};
+
+// A starved publisher can miss multiple camera AND display updates. Distinguish
+// this from a paused game, where the bridge keeps publishing on schedule.
+// All times are on the producer's monotonic clock.
+struct RaceFeedGap {
+    static constexpr double late=.075, silenceLimit=.5, recoveryLimit=.250, ageLimit=2.;
+    double lastPublication=0, lastDelay=0;
+    bool active=false;
+
+    bool hold(const RaceCameraSample &shown,const RaceCameraSample &next,
+              double published,double now) {
+        const double age=now-shown.captured;
+        if(!shown.matches(next) || next.captured<shown.captured || published<next.captured ||
+           published<lastPublication || now<published || now-published>=silenceLimit || age>=ageLimit)
+            return false;
+        // Never delay a usable camera. Only an existing hold may wait for
+        // the matching dashboard on the first fresh pose after starvation.
+        if(now-next.captured<.150 && !(active && next.update==RaceUpdate::DisplayPending))return false;
+        // A sequence of fresh timeout notifications cannot start a hold.
+        // Once started, tolerate intermittent progress while the backlog clears.
+        if(!active && now-published<late)return false;
+        if(now-published>=late || published-lastPublication>=late)lastDelay=now;
+        lastPublication=published;
+        if(now-lastDelay>=recoveryLimit)return false;
+        active=true;
+        return true;
     }
 };
 struct LiveFrame {
@@ -296,12 +330,16 @@ static float4x4 poseMatrix(const Pose &a,const Pose &b,float alpha) {
     float4x4 matrix=simd_matrix4x4(rotation);float3 p=simd_mix(a.position,b.position,alpha);
     matrix.columns[3]=(float4){p.x,p.y,p.z,1};return matrix;
 }
-static NSDictionary *jsonFile(NSString *path) {
+static NSDictionary *jsonFile(NSString *path,NSData *__strong *previous=nullptr) {
     NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if(!attributes||[attributes fileSize]>64*1024*1024)throw std::runtime_error("Missing or oversized JSON input");
     NSError *e=nil; NSData *d=[NSData dataWithContentsOfFile:path options:0 error:&e];
+    // The live reader polls at 100 Hz, often seeing the same atomic file.
+    // Compare the bytes before parsing any JSON or building actor maps.
+    if(previous && [d isEqualToData:*previous])return nil;
     id j=d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:&e] : nil;
     if (![j isKindOfClass:NSDictionary.class]) throw std::runtime_error([[NSString stringWithFormat:@"Cannot read JSON %@: %@",path,e.localizedDescription] UTF8String]);
+    if(previous)*previous=d;
     return j;
 }
 static NSString *assetPath(NSString *base, NSString *relative) {
@@ -617,18 +655,32 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
     const bool rally=[j[@"profile"] isEqual:@"screamerrally-3dfx-v1"] &&
                      [j[@"is_split_screen"] isEqual:@NO] && [j[@"is_attract"] isEqual:@NO] &&
                      [j[@"race_flags"] isKindOfClass:NSNumber.class] && !([j[@"race_flags"] intValue]&0xc0);
-    if((frame.screamer2||rally) && [camera isKindOfClass:NSDictionary.class] && [j[@"running"] isEqual:@YES] &&
+    const bool screamer=[j[@"profile"] isEqual:@"screamer1-original"] && frame.skyKind=="s1" &&
+                        [j[@"is_attract"] isEqual:@NO] && (frame.screamerHudMode==1||frame.screamerHudMode==2);
+    const bool s2Race=frame.screamer2 && (!j[@"is_attract"] || [j[@"is_attract"] isEqual:@NO]) &&
+        (!j[@"race_flags"] || ([j[@"race_flags"] isKindOfClass:NSNumber.class] && !([j[@"race_flags"] intValue]&0xc0)));
+    if((s2Race||rally||screamer) && [camera isKindOfClass:NSDictionary.class] && [j[@"running"] isEqual:@YES] &&
        [j[@"scene_epoch"] isKindOfClass:NSString.class] && [j[@"scene_epoch"] length]<=128 &&
        (!j[@"error"] || j[@"error"]==NSNull.null) && (!j[@"asset_error"] || j[@"asset_error"]==NSNull.null)){
         const std::string scene=[j[@"scene_epoch"] UTF8String];
         const bool racing=frame.mode=="race" && frame.status=="race" &&
                           frame.hudComplete && frame.assetsEpoch==scene;
-        const bool missed=frame.mode=="framebuffer" && frame.status=="paused" &&
+        const bool missed=!screamer && frame.mode=="framebuffer" && frame.status=="paused" &&
                           [j[@"camera_wait_missed"] isEqual:@YES];
         const bool pending=rally && frame.mode=="framebuffer" && frame.status=="race" &&
                            [j[@"display_wait_missed"] isEqual:@YES];
-        if(racing||missed||pending)
-            frame.raceSample={frame.epoch,scene,frame.sampleAt,frame.cameraMode,rally,pending};
+        const bool expired=frame.mode=="framebuffer" &&
+            ((screamer && frame.status=="race" && frame.publishedAt-frame.sampleAt>=.150) ||
+             (!screamer && frame.status=="paused" && [j[@"race_pose_expired"] isEqual:@YES]));
+        const bool dashboard=screamer && frame.status=="race" && !frame.hudComplete &&
+            (frame.mode=="race"||frame.mode=="framebuffer") && frame.assetsEpoch==scene;
+        if(racing||missed||pending||expired||dashboard){
+            const auto game=screamer?RaceGame::Screamer:(rally?RaceGame::Rally:RaceGame::Screamer2);
+            const auto update=racing?RaceUpdate::Complete:missed?RaceUpdate::CameraPending:
+                              pending||dashboard?RaceUpdate::DisplayPending:RaceUpdate::Expired;
+            frame.raceSample={frame.epoch,scene,frame.sampleAt,screamer?frame.screamerHudMode:frame.cameraMode,
+                              game,update};
+        }
     }
     if(nativeMode(frame.mode)&&[camera isKindOfClass:NSDictionary.class]){
         auto readCamera=[](NSDictionary *camera){
@@ -734,6 +786,7 @@ struct State {
     NSString *shaderPath,*livePath,*inputPath,*liveEpoch;
     NSTask *sessionTask=nil;NSFileHandle *sessionLog=nil;NSString *sessionDirectory=nil,*startupError=nil;
     dispatch_source_t livePoller=nil,inputHeartbeat=nil;
+    NSData *lastLiveData=nil; // owned by the serial poller
     std::mutex liveLock;
     std::deque<LiveFrame> liveFrames;
     uint64_t liveParseErrors=0,liveStates=0,inputSeq=0,framebufferSeq=UINT64_MAX;
@@ -754,7 +807,8 @@ struct State {
     double started=nowSeconds(),lastTitle=0;
     uint64_t frames=0,nativeFrames=0,fallbackFrames=0,triangles=0,vertices=0;
     RaceCameraSample lastRacePresentation;
-    uint64_t cameraHolds=0;
+    RaceFeedGap feedGap;
+    uint64_t cameraHolds=0,feedHolds=0;
     bool holdingCamera=false;
     NSUInteger renderWidth=0,renderHeight=0;
     NSUInteger drawableWidth=0,drawableHeight=0;double windowContentWidth=0,windowContentHeight=0;
@@ -1126,7 +1180,8 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
 - (void)startLive:(NSString *)path input:(NSString *)input {
     State &s=*state;s.livePath=path;s.inputPath=input;s.followReplay=true;s.replay.clear();s.replayActors.clear();
     __weak PreviewRenderer *weakSelf=self;
-    dispatch_queue_t queue=dispatch_queue_create("local.screamer.live-state-reader",DISPATCH_QUEUE_SERIAL);
+    auto priority=dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0);
+    dispatch_queue_t queue=dispatch_queue_create("local.screamer.live-state-reader",priority);
     s.livePoller=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
     dispatch_source_set_timer(s.livePoller,DISPATCH_TIME_NOW,10*NSEC_PER_MSEC,2*NSEC_PER_MSEC);
     dispatch_source_set_event_handler(s.livePoller,^{@autoreleasepool{PreviewRenderer *r=weakSelf;if(r)[r pollLive];}});dispatch_resume(s.livePoller);
@@ -1138,7 +1193,9 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     State &s=*state;
     try{
         if(![NSFileManager.defaultManager fileExistsAtPath:s.livePath])return;
-        NSDictionary *j=jsonFile(s.livePath);LiveFrame frame=liveFrameFromJSON(j,s.livePath.stringByDeletingLastPathComponent);
+        NSDictionary *j=jsonFile(s.livePath,&s.lastLiveData);
+        if(!j)return;
+        LiveFrame frame=liveFrameFromJSON(j,s.livePath.stringByDeletingLastPathComponent);
         std::lock_guard<std::mutex> guard(s.liveLock);
         if(!s.liveFrames.empty()&&s.liveFrames.back().epoch==frame.epoch&&s.liveFrames.back().seq>=frame.seq)return;
         if(s.liveFrames.empty()||s.liveFrames.back().epoch!=frame.epoch){s.liveFrames.clear();s.liveClockInitialized=false;}
@@ -1179,6 +1236,8 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     State &s=*state;if(!s.livePath||!key.length)return;NSNumber *number=@(code);
     if(down){
         if(s.pressedCodes[number])return;
+        // A quick pause or menu tap can begin and end between display callbacks.
+        if([key isEqual:@"escape"]||[key isEqual:@"p"])s.lastRacePresentation={};
         s.pressedCodes[number]=key;[s.pressedKeys addObject:key];s.pressCounts[key]=@([s.pressCounts[key] unsignedLongLongValue]+1);
     }else{
         NSString *existing=s.pressedCodes[number];if(!existing)return;[s.pressedCodes removeObjectForKey:number];
@@ -1313,27 +1372,44 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
         d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;s.depthTexture=[s.device newTextureWithDescriptor:d];
     }
     float aspect=(float)target.width/(float)target.height;
-    std::deque<LiveFrame> liveFrames;double liveOffset=0;
-    if(s.livePath){std::lock_guard<std::mutex> guard(s.liveLock);liveFrames=s.liveFrames;liveOffset=s.liveClockOffset;}
-    LiveFrame latest;bool hasLive=!liveFrames.empty();std::vector<CameraSample> liveSamples;
-    if(hasLive){
-        latest=liveFrames.back();s.liveAge=std::max(0.0,nowSeconds()-liveOffset-latest.publishedAt);s.livePoseAge=std::max(0.0,nowSeconds()-liveOffset-latest.sampleAt);s.liveDelay=latest.period;
-        if(sameSize && !s.originalView && !s.sessionStopping && !s.liveSceneOnly &&
-           s.lastRacePresentation.canHold(latest.raceSample,s.livePoseAge,s.liveAge,wasHolding)){
-            // No draw, no stale pose or overlay upload, and no credit toward
-            // completed or presented FPS. The next callback retries normally.
-            s.holdingCamera=true;
-            s.cameraHolds++;
-            s.liveNative=s.liveAssetsReady=false;
-            dispatch_semaphore_signal(s.inFlight);
-            return nil;
+    LiveFrame latest,source;double liveOffset=0;
+    std::vector<CameraSample> liveSamples;
+    if(s.livePath){
+        std::lock_guard<std::mutex> guard(s.liveLock);
+        if(!s.liveFrames.empty()){
+            const auto &head=s.liveFrames.back();
+            liveOffset=s.liveClockOffset;
+            const double now=nowSeconds()-liveOffset;
+            s.liveAge=std::max(0.,now-head.publishedAt);
+            s.livePoseAge=std::max(0.,now-head.sampleAt);
+            s.liveDelay=head.period;
+            const bool canWait=sameSize && !s.originalView && !s.sessionStopping && !s.liveSceneOnly &&
+                               ![s.pressedKeys containsObject:@"escape"] && ![s.pressedKeys containsObject:@"p"];
+            const bool starved=canWait && s.feedGap.hold(s.lastRacePresentation,head.raceSample,head.publishedAt,now);
+            if(canWait && (starved || s.lastRacePresentation.canHold(head.raceSample,s.livePoseAge,s.liveAge,wasHolding))){
+                // No snapshot copies, HUD upload or frame credit during a wait.
+                s.holdingCamera=true;
+                s.cameraHolds++;
+                if(starved)s.feedHolds++;
+                s.liveNative=s.liveAssetsReady=false;
+                dispatch_semaphore_signal(s.inFlight);
+                return nil;
+            }
+            source=head;
+            // Weather variants share the original track's actor identities.
+            // Copy the pose history once and leave old HUDs and assets behind.
+            liveSamples.reserve(s.liveFrames.size());
+            for(const auto &frame:s.liveFrames)
+                if(frame.hasCamera && nativeMode(frame.mode) && frame.mode==head.mode && frame.worldScene==head.worldScene)
+                    liveSamples.push_back(frame.pose);
         }
-        s.nightKnown=latest.night.known;s.nightAvailable=latest.night.available;s.originalNight=latest.night.originalNight;s.nightReason=latest.night.reason;
-        s.fogKnown=latest.fog.known;s.fogAvailable=latest.fog.available;s.originalFog=latest.fog.originalFog;s.fogReason=latest.fog.reason;
+    }
+    const bool hasLive=!source.epoch.empty();
+    if(hasLive){
+        s.nightKnown=source.night.known;s.nightAvailable=source.night.available;s.originalNight=source.night.originalNight;s.nightReason=source.night.reason;
+        s.fogKnown=source.fog.known;s.fogAvailable=source.fog.available;s.originalFog=source.fog.originalFog;s.fogReason=source.fog.reason;
         if(s.nightKnown&&!s.nightAvailable&&s.conditionsTransition.target==Conditions::Preset::Night)s.conditionsTransition.setImmediate(Conditions::Preset::Day);
         if(s.fogKnown&&!s.fogAvailable&&s.conditionsTransition.target==Conditions::Preset::Fog)s.conditionsTransition.setImmediate(Conditions::Preset::Day);
-        const std::string originalWorld=latest.worldScene;
-        const LiveFrame &source=liveFrames.back();
         latest=weatherFrame(source,s.conditionsTransition.target);
         [self requestLiveAssets:latest];
         const bool assetsMatch=selectLoadedWeather(s,source,latest,cpu);
@@ -1345,9 +1421,6 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
         s.livePartialHud=!latest.hudComplete&&latest.hudPrimaryValidated&&s.allowPartialHud;
         s.cullBackFaces=latest.cullBackFaces;s.diagnosticCapture=latest.diagnosticCapture;
         s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&(latest.hudComplete||s.livePartialHud||s.liveSceneOnly)&&s.hudLayersReady&&s.hudTextures.count==latest.hudLayers.size()&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
-        // Variant assets share the original track's camera and actor identities.
-        // Keep interpolation on that source clock while the GPU changes resources.
-        for(const auto &frame:liveFrames)if(frame.hasCamera&&nativeMode(frame.mode)&&frame.mode==latest.mode&&frame.worldScene==originalWorld)liveSamples.push_back(frame.pose);
         s.projection=latest.projection;if(s.liveAge>.75&&s.inputFocused)[self releaseInput];
     }else {s.liveNative=false;s.liveAssetsReady=false;s.requestedAssets=nil;preparedAssets=nil;}
     const auto &samples=s.livePath?liveSamples:s.replay;
@@ -1670,7 +1743,8 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
             ss.encodeMs.add(encoded);dispatch_semaphore_signal(ss.inFlight);
         }
     }];
-    s.lastRacePresentation=s.liveNative && latest.hasCamera && !s.liveSceneOnly ? latest.raceSample : RaceCameraSample{};
+    s.feedGap={};
+    s.lastRacePresentation=s.liveNative && latest.hasCamera && latest.hudComplete && !s.liveSceneOnly ? latest.raceSample : RaceCameraSample{};
     if(s.livePath){if(s.liveNative)s.nativeFrames++;else s.fallbackFrames++;}
     s.frames++;[cb commit];return cb;
 }
@@ -1775,7 +1849,9 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
     if(s.diagnosticCapture){result[@"diagnostic_capture_replay"]=@YES;result[@"physics_execution"]=@"none: immutable captured pose used for diagnostic comparison";}
     result[@"camera_hold_callbacks"]=@(s.cameraHolds);
-    if(s.holdingCamera)result[@"presentation_mode"]=s.lastRacePresentation.rally?@"waiting-for-rally-camera":@"waiting-for-s2-camera";
+    result[@"feed_hold_callbacks"]=@(s.feedHolds);
+    if(s.holdingCamera)result[@"presentation_mode"]=s.feedGap.active?@"waiting-for-race-feed":
+        (s.lastRacePresentation.game==RaceGame::Rally?@"waiting-for-rally-camera":@"waiting-for-s2-camera");
     result[@"draw_callbacks"]=@(s.drawTimes.count);
     result[@"draw_callback_hz"]=@(s.drawTimes.hz());
     result[@"drawable_wait_p95_ms"]=@(percentile(s.drawableWaitMs.values(),.95));
@@ -2040,6 +2116,7 @@ static NSDictionary *prepareBundledSession(NSString *resources) {
     if(![NSFileManager.defaultManager createFileAtPath:log contents:NSData.data attributes:nil])throw std::runtime_error("Cannot create the session log");
     NSFileHandle *handle=[NSFileHandle fileHandleForWritingAtPath:log];if(!handle)throw std::runtime_error("Cannot open the session log");
     NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:[resources stringByAppendingPathComponent:@"Python/bin/python3.14"]];
+    task.qualityOfService=NSQualityOfServiceUserInitiated;
     task.arguments=@[[resources stringByAppendingPathComponent:@"Live/Session.py"],@"--resources",resources,@"--session-dir",session,
         @"--data-dir",[support stringByAppendingPathComponent:@"GameData"],@"--parent-pid",[NSString stringWithFormat:@"%d",getpid()]];
     NSMutableDictionary *environment=[NSProcessInfo.processInfo.environment mutableCopy];

@@ -69,6 +69,27 @@ class Guards(unittest.TestCase):
             self.assertLessEqual(len(list((Path(folder)/'frames').glob('hud-*.bgra'))),4)
 
     @patch('live_s1.now_ns',return_value=1_000_000_000)
+    def test_expired_race_keeps_only_scene_identity(self,clock):
+        b,_=self.transition()
+        start=b.state()
+        self.assertEqual(start['profile'],'screamer1-original')
+        self.assertEqual(start['scene_epoch'],start['assets']['epoch'])
+        clock.return_value+=400_000_000
+        old=b.state()
+        self.assertEqual(old['scene_epoch'],start['scene_epoch'])
+        self.assertEqual(old['sample_monotonic_ns'],start['sample_monotonic_ns'])
+        self.assertIsNone(old['assets'])
+        self.assertFalse(old['hud']['complete'])
+        self.assertEqual(old['mode'],'framebuffer')
+        for key,value in [('stop',True),('last_error','read failed'),('assets',None),
+                          ('graphics_error','bad graphics'),('exact_hud_error','bad layer')]:
+            with patch.object(b,key,value):
+                self.assertIsNone(b.state()['scene_epoch'])
+        for change in [dict(status='menu'),dict(status='attract'),dict(original_hud_mode=0),dict(camera=None)]:
+            with patch.dict(b.pose,change):
+                self.assertIsNone(b.state()['scene_epoch'])
+
+    @patch('live_s1.now_ns',return_value=1_000_000_000)
     def test_view_switch_wakes_worker_and_accepts_only_matching_capture(self,clock):
         b,pose=self.transition()
         self.assertEqual(b.state(synchronize=True)['mode'],'race')

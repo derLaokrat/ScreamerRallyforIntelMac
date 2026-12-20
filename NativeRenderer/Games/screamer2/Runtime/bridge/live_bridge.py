@@ -484,16 +484,17 @@ class Session:
                           "observed_clock_transitions":self.feed.clock_transitions if self.feed else 0,
                           "observed_clock_transitions_hz":self.feed.clock_transitions/(self.feed.active_race_ns/1e9) if self.feed and self.feed.active_race_ns else 0},
                "asset_error":self.jobs.error,"error":self.last_error}
-        # Only a timed-out synchronized read of the same active race can
-        # explain this pause. Never relabel the old pose or publish its HUD.
-        if (phase=="paused" and self.wait_missed and not attract and not self.stop
-                and not self.last_error and not self.jobs.error and not self.sky_error
+        # A publisher backlog can expire the display pair as well as the
+        # camera. Identify an elapsed race sample separately from a real pause.
+        if (phase=="paused" and pose.get("status")=="race" and self.wait_missed
+                and not (attract or self.stop or self.last_error or self.jobs.error or self.sky_error)
                 and self.assets and self.assets["epoch"]==self.race_epoch
-                and pose.get("camera") and not pose.get("flags",0)&0x40
-                and fresh_display(self.frame,self.overlay_metadata,now)
-                and self.overlay_metadata and self.overlay_metadata.get("complete") is True
-                and self.overlay_metadata.get("coverage_profile")==HUD_PROFILE):
-            value["camera_wait_missed"]=True
+                and pose.get("camera") and not pose.get("flags",0)&0x40):
+            value["race_pose_expired"]=True
+            if (fresh_display(self.frame,self.overlay_metadata,now)
+                    and self.overlay_metadata and self.overlay_metadata.get("complete") is True
+                    and self.overlay_metadata.get("coverage_profile")==HUD_PROFILE):
+                value["camera_wait_missed"]=True
         if ready:
             value["scene_dir"]=str(Path(self.assets["scene"]).parent);value["cars_dir"]=str(Path(self.assets["cars"]).parent)
         if not ready:return value

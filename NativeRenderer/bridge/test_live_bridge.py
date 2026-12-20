@@ -213,6 +213,25 @@ class StateRegressionTests(unittest.TestCase):
         self.assertEqual(value["status"],"paused")
         self.assertEqual(value["mode"],"framebuffer")
         self.assertFalse(value["assets_ready"])
+    @patch("live_bridge.now_ns",return_value=1_410_000_000)
+    def test_expired_race_is_distinct_from_an_explicit_pause(self,clock):
+        s=self.session
+        s.api.frame_sync=True
+        v=s.state(self.pose)
+        self.assertTrue(v["race_pose_expired"])
+        self.assertEqual((v["status"],v["mode"]),("paused","framebuffer"))
+        self.assertEqual(v["sample_monotonic_ns"],1_000_000_000)
+        self.assertIsNone(v["assets"])
+        self.assertNotIn("camera_wait_missed",v)
+        self.assertNotIn("hud",v)
+        for change in [dict(status="paused"),dict(status="menu"),dict(flags=0x41),
+                       dict(flags=0x81),dict(camera=None)]:
+            self.assertNotIn("race_pose_expired",s.state(dict(self.pose,**change)))
+        for key,value in [("stop",True),("race_epoch","different"),("last_error","bad read")]:
+            with patch.object(s,key,value):
+                self.assertNotIn("race_pose_expired",s.state(self.pose))
+        s.api.frame_sync=False
+        self.assertNotIn("race_pose_expired",s.state(self.pose))
     def test_camera_timeout_preserves_source_clock_and_never_publishes_stale_hud(self):
         session=self.session
         session.api.frame_sync=True
