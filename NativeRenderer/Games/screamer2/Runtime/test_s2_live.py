@@ -43,9 +43,13 @@ class WaitRetryTests(unittest.TestCase):
   session=self.fixture(80_000_000)
   session.feed.api.frame_sync=True
   with self.assertRaises(NotReady):session.read_pose()
+  self.assertTrue(session.wait_missed)
   session.feed.read.assert_called_once_with()
   sleep.assert_not_called()
   self.assertEqual(session.last_pose['sample_monotonic_ns'],920_000_000)
+  session.feed.read=Mock(return_value=session.last_pose)
+  session.read_pose()
+  self.assertFalse(session.wait_missed)
  @patch('live_bridge.now_ns',return_value=1_000_000_000)
  @patch('live_bridge.time.sleep')
  def test_bounded_retry_keeps_pause_and_legacy_guards(self,sleep,clock):
@@ -173,6 +177,40 @@ class Protocol(unittest.TestCase):
  def test_stale_attract_falls_back_to_original_framebuffer(self):
   with patch('live_bridge.now_ns',return_value=1_200_000_000):v=self.s.state(self.pose)
   self.assertEqual(v['status'],'paused');self.assertEqual(v['mode'],'framebuffer');self.assertFalse(v['assets_ready']);self.assertNotIn('hud',v)
+ @patch('live_bridge.now_ns',return_value=1_185_000_000)
+ def test_only_confirmed_race_wait_with_fresh_display_can_hold(self,clock):
+  pose=dict(self.pose,flags=1)
+  self.s.frame.update(capture_ns=1_150_000_000)
+  self.s.overlay_metadata=dict(self.s.frame,complete=True,coverage_profile='screamer2-3dfx-original')
+  self.assertNotIn('camera_wait_missed',self.s.state(pose))
+  self.s.wait_missed=True
+  state=self.s.state(pose)
+  self.assertTrue(state['camera_wait_missed'])
+  self.assertEqual((state['status'],state['mode']),('paused','framebuffer'))
+  self.assertEqual(state['sample_monotonic_ns'],1_000_000_000)
+  self.assertIsNone(state['assets'])
+  self.assertNotIn('hud',state)
+  for changed in (dict(flags=0x80),dict(flags=0x41),dict(status='menu'),dict(camera=None)):
+   self.assertNotIn('camera_wait_missed',self.s.state(dict(pose,**changed)))
+  for key,value in [('stop',True),('assets',None),('race_epoch','other'),('sky_error','bad sky'),
+                    ('overlay_metadata',None),('last_error','read error')]:
+   with patch.object(self.s,key,value):
+    self.assertNotIn('camera_wait_missed',self.s.state(pose))
+  for change in (dict(sequence=2),dict(complete=False),dict(coverage_profile='unknown')):
+   with patch.dict(self.s.overlay_metadata,change):
+    self.assertNotIn('camera_wait_missed',self.s.state(pose))
+ @patch('live_bridge.now_ns',return_value=1_160_000_000)
+ def test_long_wait_refreshes_display_before_publication(self,clock):
+  self.s.args.frame_hz=30
+  pose=dict(self.pose,flags=1,sample_monotonic_ns=1_156_000_000)
+  self.assertEqual(self.s.state(pose)['mode'],'framebuffer')
+  fresh=dict(self.s.frame,sequence=2,capture_ns=1_150_000_000)
+  with patch('live_bridge.paired_display',return_value=(b'pixels',fresh,None,None)) as request:
+   self.s.refresh_after_wait()
+   self.s.refresh_after_wait()
+   request.assert_called_once()
+  self.assertEqual(self.s.state(pose)['mode'],'race')
+  self.assertEqual(self.s.frame['sequence'],2)
  def test_duplicate_frame_retains_original_pose_time(self):
   self.s.retain_pose(self.pose);self.assertFalse(self.s.retain_pose(dict(self.pose,sample_monotonic_ns=1_010_000_000)))
   self.assertEqual(self.s.last_pose['sample_monotonic_ns'],1_000_000_000);self.assertEqual(self.s.pose_sequence,1)
@@ -204,4 +242,16 @@ class Protocol(unittest.TestCase):
   epoch=self.s.race_epoch;self.assertTrue(self.s.capture_pending);self.assertEqual(self.s.previous_phase,'race')
   self.s.handle_pose(self.pose,1.4)
   self.assertEqual(self.s.race_epoch,epoch);self.assertEqual(self.s.feed.capture_race.call_count,2);self.assertFalse(self.s.capture_pending)
+ def test_first_camera_published_after_scene_and_sky_preparation(self):
+  self.prepare_recovery()
+  self.s.previous_attract=False
+  self.s.assets=None
+  self.s.jobs.poll.return_value={'epoch':'world1'}
+  with patch.object(self.s,'sky_asset') as sky:
+   self.s.handle_pose(self.pose,1)
+   self.assertIsNone(self.s.assets)
+   self.s.handle_pose(dict(self.pose,frame_clock_bits='b',sample_monotonic_ns=1_120_000_000),1.12)
+   self.assertEqual(self.s.assets,{'epoch':'world1'})
+   self.assertEqual(self.s.last_pose['sample_monotonic_ns'],1_120_000_000)
+   sky.assert_called_once_with(self.pose)
 if __name__=='__main__':unittest.main(verbosity=2)
