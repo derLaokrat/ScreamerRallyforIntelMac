@@ -49,6 +49,11 @@ vertex VertexOut worldVertex(VertexIn v [[stage_in]], constant Uniforms &u [[buf
         o.position.z -= min(o.position.z, pull * 128.0 / max(o.position.w - pull, 128.0));
     o.uv = v.uv;
     o.color = v.color;
+    if(u.reflectionScroll.w>0.f){
+        // Only opaque, flat-shaded tire barrels carry these coordinates.
+        o.uv=v.position.yz;
+        o.color.a=abs(v.position.x)/u.reflectionScroll.w;
+    }
     if (u.options.w > 0.5) {
         float3 world = (u.localToWorld * float4(v.position, 1.0)).xyz;
         float3 view = (u.reflectionWorldToView * float4(world, 1.0)).xyz;
@@ -89,6 +94,23 @@ fragment float4 worldFragment(VertexOut v [[stage_in]], constant Uniforms &u [[b
                               texture2d<float> tex [[texture(0)]], sampler sampling [[sampler(0)]]) {
     float4 color = v.color;
     if (u.options.x > 0.5) color *= tex.sample(sampling, v.uv);
+    if(u.reflectionScroll.w>0.f){
+        float width=saturate(color.a);
+        float2 phase=u.reflectionScroll.xy;
+        float2 local=float2(dot(v.uv,phase),dot(v.uv,float2(-phase.y,phase.x)));
+        float radius=length(local);
+        float angle=atan2(local.y,local.x+.00001f);
+        // A whole number of herringbone blocks around the circumference.
+        // Use position derivatives to avoid a discontinuity at ±pi.
+        float footprint=max(length(dfdx(local)),length(dfdy(local)))/max(radius,1.f);
+        float fade=1.f-smoothstep(.035f,.14f,footprint);
+        float rib=abs(fract(width*4.f)-.5f);
+        float joint=abs(fract(angle*(28.f/6.2831853f)+abs(width-.5f)*1.55f)-.5f);
+        float groove=max(1.f-smoothstep(.04f,.12f,rib),1.f-smoothstep(.06f,.15f,joint));
+        float tread=fade*smoothstep(70.f,92.f,radius);
+        color.rgb*=1.f+tread*(.16f-.55f*groove);
+        color.a=1.f;
+    }
     if (color.a < u.options.y) discard_fragment();
     // Original textures contain authored shading. Opaque and keyed world
     // materials both write an opaque result after the key test.
@@ -176,6 +198,7 @@ vertex RallyPane rallyGlassVertex(VertexIn v [[stage_in]], constant Uniforms &u 
 }
 fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms &u [[buffer(1)]],
         texture2d<float> paint [[texture(0)]],texture2d<float> sky [[texture(1)]],
+        texture2d<float> panorama [[texture(2)]],
         sampler surface [[sampler(0)]], sampler wrap [[sampler(1)]]) {
     float3 v=in.view*rsqrt(max(dot(in.view,in.view),1e-10f));
     float3 n=in.normal*rsqrt(max(dot(in.normal,in.normal),1e-10f));
@@ -187,8 +210,18 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
     float2 uv=.5f+(in.uv-.5f)*stretch+ray.xz*.16f-u.reflectionScroll.xy;
     float4 tint=paint.sample(surface,in.uv);
     float3 reflected=sky.sample(wrap,uv).rgb;
-    float grazing=powr(saturate(1.f-abs(dot(v,n))),4.f);
-    float visibility=(1.f-tint.a)*(1.f+.20f*grazing);
+    float grazing=powr(saturate(1.f-abs(dot(v,n))),5.f);
+    if(u.reflectionScroll.w<0.f){
+        // Take the sky lobe from the active weather bank, in world space.
+        // Keep the original scrolling environment and lamp reflections.
+        float3 worldRay=(float4(-ray,0.f)*u.reflectionWorldToView).xyz;
+        float2 coord=float2(atan2(worldRay.x,worldRay.z+.00001f)/6.2831853f+.5f,
+                            clamp(.85f-.83f*worldRay.y,.002f,.998f));
+        float3 skyTint=panorama.sample(wrap,coord,level(0.f)).rgb;
+        float coverage=smoothstep(.015f,.38f,worldRay.y);
+        reflected=mix(reflected,skyTint,coverage*(.23f+.15f*grazing));
+    }
+    float visibility=(1.f-tint.a)*(1.f+.48f*grazing);
     float3 rgb=mix(tint.rgb,reflected,saturate(visibility));
     return float4(conditionsWorldRGB(rgb,in.position.w>0 ? 1.f/in.position.w : 0.f,u.conditions),1.f);
 }

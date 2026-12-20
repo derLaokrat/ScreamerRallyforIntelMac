@@ -22,6 +22,25 @@ static double presentedPointAspect(double renderAspect,double drawableW,double d
     return viewW*quadX/(viewH*quadY);
 }
 static void near(double a,double b,double epsilon=1e-3) {assert(std::isfinite(a)&&std::fabs(a-b)<epsilon);}
+static void checkRallyTread() {
+    Pose bind{};
+    bind.parts[0].wheel=true;
+    bind.parts[2].wheel=true;
+    NSArray *parts=@[@"flx",@"rli",@"blx",@"fli",@"fri",@"frx"];
+    assert(pairedWheelFace(parts,3,bind)==0);
+    assert(pairedWheelFace(parts,1,bind)==2);
+    assert(pairedWheelFace(parts,4,bind)==-1);
+    assert(pairedWheelFace(parts,0,bind)==-1);
+    assert(pairedWheelFace(nil,-1,bind)==-1);
+    for(float steer:{.32f,0.f,-.44f})for(float spin:{-2.f,.1f,0.f,1.4f}){
+        float4x4 tire=simd_matrix4x4(simd_quaternion(steer,(float3){0,1,0}));
+        float4x4 face=tire*simd_matrix4x4(simd_quaternion(spin,(float3){1,0,0}));
+        face.columns[3].x=42;
+        auto phase=treadPhase(tire,face);
+        near(phase.x,cosf(spin));near(phase.y,sinf(spin));
+    }
+}
+
 static void checkChinaMaterials() {
     NSMutableDictionary *sky=[@{@"track_id":@2,@"source":@"original-owned-Rally-DAT-BCK-low16"} mutableCopy];
     NSMutableDictionary *scene=[@{@"title":@"Screamer Rally: captured original track",@"sky":sky} mutableCopy];
@@ -447,6 +466,7 @@ static void checkRallyTerrain() {
 int main() {
     checkRallyTerrain();
     checkRallyPanes();
+    checkRallyTread();
     checkChinaMaterials();
     checkS1Palette();
     checkWeatherChanges();
