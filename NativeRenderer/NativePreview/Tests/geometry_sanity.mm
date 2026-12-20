@@ -141,7 +141,7 @@ static void checkS2CameraGaps(NSDictionary *camera) {
         @"framebuffer":@{@"width":@640,@"height":@480,@"stride":@2560},
         @"instances":@[],@"camera_mode":@3,@"camera":camera,@"error":NSNull.null,
         @"hud":@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]}} mutableCopy];
-    auto sample=[&]{return liveFrameFromJSON(message,@"/tmp").s2Sample;};
+    auto sample=[&]{return liveFrameFromJSON(message,@"/tmp").raceSample;};
     auto shown=sample();
     assert(!shown.canHold(sample(),.149,.01));
     assert(shown.canHold(sample(),.150,.09)); // timeout still pending
@@ -165,6 +165,67 @@ static void checkS2CameraGaps(NSDictionary *camera) {
         assert(!shown.canHold(sample(),.160,.01));
         message[key]=previous;
     }
+}
+
+static void checkRallyCameraGaps(NSDictionary *camera) {
+    NSMutableDictionary *message=[@{@"schema":@"screamer-live/v1",@"epoch":@"session",@"seq":@1,
+        @"timestamp_monotonic":@1,@"mode":@"race",@"status":@"race",@"profile":@"screamerrally-3dfx-v1",
+        @"running":@YES,@"scene_epoch":@"race1",@"assets":@{@"epoch":@"race1"},
+        @"framebuffer":@{@"width":@640,@"height":@480,@"stride":@2560},
+        @"instances":@[],@"camera_mode":@2,@"camera":camera,@"race_flags":@1,
+        @"is_split_screen":@NO,@"is_attract":@NO,
+        @"hud":@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]}} mutableCopy];
+    auto sample=[&]{return liveFrameFromJSON(message,@"/tmp").raceSample;};
+    const auto shown=sample();
+    // Measured callback ages in ms, grouped by interruption. A negative
+    // value indicates the bridge had also reported the missed wait.
+    auto replay=[&](std::initializer_list<double> ages){
+        message[@"mode"]=@"race";message[@"status"]=@"race";
+        for(double ms:ages){
+            if(ms<0){
+                message[@"mode"]=@"framebuffer";message[@"status"]=@"paused";
+                message[@"camera_wait_missed"]=@YES;
+            }
+            assert(shown.canHold(sample(),std::abs(ms)*.001,.08));
+        }
+        assert(!shown.canHold(sample(),.250,.02));
+    };
+    // Canada, including the four ticks when the HUD lagged behind the
+    // recovered camera by one poll. The old and new poses were 176.6 ms apart.
+    replay({161.893,176.754});
+    message[@"timestamp_monotonic"]=@1.1766;
+    message[@"mode"]=@"framebuffer";
+    message[@"display_wait_missed"]=@YES;
+    assert(!shown.canHold(sample(),.016491,.01,false));
+    for(double ms:{16.491,33.163,49.272,66.515})
+        assert(shown.canHold(sample(),ms*.001,.01,true));
+    assert(!shown.canHold(sample(),.075,.01,true));
+    message[@"mode"]=@"race";message[@"display_wait_missed"]=@NO;
+    assert(!shown.canHold(sample(),.016,.01,true)); // new complete pose resumes drawing
+    message[@"timestamp_monotonic"]=@1;
+    replay({158.182});
+    replay({162.791,177.679,-193.325});
+    // China
+    replay({153.075,167.783,186.589});
+    replay({158.828,174.042,191.320});
+    replay({153.981,171.047,186.930,204.015,219.979,-237.102});
+    replay({158.242});
+    assert(!shown.canHold(sample(),.140,.02));
+    assert(!shown.canHold(sample(),.160,.150));
+    for(NSDictionary *change in @[@{@"epoch":@"other"},@{@"scene_epoch":@"race2"},
+            @{@"camera_mode":@3},@{@"is_split_screen":@YES},@{@"is_attract":@YES},
+            @{@"race_flags":@65},@{@"race_flags":@129},@{@"status":@"menu"},
+            @{@"running":@NO},@{@"profile":@"screamer2-3dfx-v1"},@{@"error":@"stopped"},
+            @{@"camera":NSNull.null},@{@"asset_error":@"invalid"},@{@"hud":@{}}]){
+        NSString *key=change.allKeys.firstObject;
+        id previous=message[key];
+        message[key]=change[key];
+        assert(!shown.canHold(sample(),.160,.01,true));
+        message[key]=previous;
+    }
+    message[@"mode"]=@"framebuffer";message[@"status"]=@"paused";
+    message[@"camera_wait_missed"]=@NO;
+    assert(!shown.canHold(sample(),.160,.01,true));
 }
 
 int main() {
@@ -265,6 +326,7 @@ int main() {
     NSDictionary *primary=@{@"position":@[@1,@2,@3],@"rotation":@[@-1,@0,@0,@0,@-1,@0,@0,@0,@-1],
         @"projection":@{@"width":@640,@"height":@480,@"fx":@256,@"fy":@307.2,@"cx":@319,@"cy":@312,@"near":@128}};
     checkS2CameraGaps(primary);
+    checkRallyCameraGaps(primary);
     NSDictionary *rearCamera=@{@"source_view":@"mirror",@"position":@[@4,@5,@6],@"rotation":@[@1,@0,@0,@0,@-1,@0,@0,@0,@1],
         @"projection":@{@"width":@640,@"height":@70,@"fx":@256,@"fy":@128,@"cx":@319,@"cy":@45,@"near":@128},
         @"hidden_instance_ids":@[@"scene:2",@"fx:3:0"]};

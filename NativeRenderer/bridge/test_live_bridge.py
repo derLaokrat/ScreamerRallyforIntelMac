@@ -213,6 +213,69 @@ class StateRegressionTests(unittest.TestCase):
         self.assertEqual(value["status"],"paused")
         self.assertEqual(value["mode"],"framebuffer")
         self.assertFalse(value["assets_ready"])
+    def test_camera_timeout_preserves_source_clock_and_never_publishes_stale_hud(self):
+        session=self.session
+        session.api.frame_sync=True
+        session.frame.update(capture_ns=1_150_000_000)
+        session.overlay_metadata=dict(session.frame,complete=True)
+        def miss():
+            session.feed.not_ready+=1
+            raise NotReady("frame wait")
+        session.feed=SimpleNamespace(not_ready=0,read=miss)
+        with self.assertRaises(NotReady):session.read_pose()
+        session.feed=None
+        with patch("live_bridge.now_ns",return_value=1_210_800_000):
+            value=session.state(self.pose)
+            self.assertTrue(value["camera_wait_missed"])
+            self.assertEqual(value["sample_monotonic_ns"],1_000_000_000)
+            self.assertEqual(value["mode"],"framebuffer")
+            self.assertIsNone(value["assets"])
+            self.assertNotIn("hud",value)
+            for change in (dict(flags=0x40),dict(flags=0x80),dict(status="menu"),dict(camera=None)):
+                self.assertNotIn("camera_wait_missed",session.state(dict(self.pose,**change)))
+            for field,bad in (("stop",True),("assets",None),("last_error","failed")):
+                with patch.object(session,field,bad):
+                    self.assertNotIn("camera_wait_missed",session.state(self.pose))
+            session.overlay_metadata["complete"]=False
+            self.assertNotIn("camera_wait_missed",session.state(self.pose))
+
+    def test_only_synchronized_wait_misses_qualify(self):
+        session=self.session
+        def changing_scene():raise NotReady("changed owner")
+        session.feed=SimpleNamespace(not_ready=0,read=changing_scene)
+        session.api.frame_sync=True
+        session.wait_missed=True
+        with self.assertRaises(NotReady):session.read_pose()
+        self.assertFalse(session.wait_missed)
+        session.feed.read=lambda:self.pose
+        session.wait_missed=True
+        self.assertIs(session.read_pose(),self.pose)
+        self.assertFalse(session.wait_missed)
+
+    def test_canada_camera_recovered_before_display_pair(self):
+        session=self.session
+        session.api.frame_sync=True
+        session.overlay_metadata=dict(session.frame,complete=True)
+        pose=dict(self.pose,sample_monotonic_ns=1_169_000_000)
+        with patch("live_bridge.now_ns",return_value=1_170_364_000):
+            value=session.state(pose)
+            self.assertTrue(value["display_wait_missed"])
+            self.assertEqual(value["mode"],"framebuffer")
+            self.assertNotIn("hud",value)
+            session.overlay_metadata["sequence"]+=1
+            self.assertNotIn("display_wait_missed",session.state(pose))
+            def refresh(_):
+                session.frame.update(sequence=8,capture_ns=1_169_500_000)
+                session.overlay_metadata=dict(session.frame,complete=True)
+            with patch.object(session,"poll_frame",side_effect=refresh) as poll:
+                session.refresh_after_wait()
+                session.refresh_after_wait()
+                poll.assert_called_once()
+            value=session.state(pose)
+            self.assertNotIn("display_wait_missed",value)
+            self.assertTrue(value["assets_ready"])
+            self.assertEqual(value["sample_monotonic_ns"],pose["sample_monotonic_ns"])
+
     def test_attract_race_preserves_original_framebuffer(self):
         self.pose["flags"]=0xA0
         with patch("live_bridge.now_ns",return_value=1_010_000_000):value=self.session.state(self.pose)
