@@ -188,16 +188,55 @@ fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4
 
 // The private Rally pack supplies straight-alpha glass paint plus a repeating
 // environment. Interpolate normals, not already reflected texture coordinates.
+// Save only opaque scenery. Alpha is positive linear view depth in game
+// units, with zero reserved for the sky and distant terrain.
+kernel void rallyCaptureScenery(texture2d<float,access::read> color [[texture(0)]],
+        depth2d<float,access::read> depth [[texture(1)]],texture2d<half,access::write> map [[texture(2)]],
+        constant float2 &terms [[buffer(0)]],uint2 id [[thread_position_in_grid]]) {
+    uint2 p=min(id*2u+1u,uint2(color.get_width(),color.get_height())-1u);
+    float d=depth.read(p);
+    float z=d<1.f ? terms.x/(d+terms.y):0.f;
+    map.write(half4(half3(color.read(p).rgb),half(z>0.f && z<60000.f?z:0.f)),id);
+}
+
+// Trace the reflected world direction against the current camera only.
+// Stop at the first crossing. Reject silhouettes, sky and off-screen rays,
+// allowing the scrolling environment to cover those directions.
+float4 sceneryHit(texture2d<float> map,float4 region,float4 origin,float4 ray) {
+    float previous=0.f;
+    for(int step=0;step<13;step++){
+        float distance=105.f*exp2(float(step)*.58f);
+        float4 p=origin+distance*ray;
+        if(p.w<128.f)break;
+        float2 uv=p.xy/p.w*float2(.5f,-.5f)+.5f;
+        float edge=min(min(uv.x,uv.y),min(1.f-uv.x,1.f-uv.y));
+        if(edge<.007f)break;
+        float2 pixel=region.xy+region.zw*uv;
+        if(any(pixel<region.xy+1.f) || any(pixel>=region.xy+region.zw-1.f))break;
+        float4 surface=map.read(uint2(pixel*.5f));
+        if(surface.a==0.f){previous=0.f;continue;}
+        float behind=p.w-surface.a;
+        if(behind>=0.f){
+            float tolerance=110.f+.24f*(distance-previous);
+            float confidence=(1.f-smoothstep(.25f*tolerance,tolerance,behind))*smoothstep(.008f,.095f,edge);
+            return float4(surface.rgb,confidence);
+        }
+        previous=distance;
+    }
+    return 0.f;
+}
 struct RallyPane {
     float4 position [[position]];
     float2 uv;
     float3 normal;
     float3 view;
+    float3 relative;
 };
 vertex RallyPane rallyGlassVertex(VertexIn v [[stage_in]], constant Uniforms &u [[buffer(1)]]) {
     float4 world=u.localToWorld*float4(v.position,1);
     RallyPane out;
-    out.position=u.relativeWorldToClip*float4(world.xyz-u.eye.xyz,1);
+    out.relative=world.xyz-u.eye.xyz;
+    out.position=u.relativeWorldToClip*float4(out.relative,1);
     out.uv=v.uv;
     out.normal=(u.reflectionWorldToView*u.localToWorld*float4(v.normal,0)).xyz;
     out.view=(u.reflectionWorldToView*world).xyz;
@@ -205,8 +244,8 @@ vertex RallyPane rallyGlassVertex(VertexIn v [[stage_in]], constant Uniforms &u 
 }
 fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms &u [[buffer(1)]],
         texture2d<float> paint [[texture(0)]],texture2d<float> sky [[texture(1)]],
-        texture2d<float> panorama [[texture(2)]],
-        sampler surface [[sampler(0)]], sampler wrap [[sampler(1)]]) {
+        texture2d<float> panorama [[texture(2)]],texture2d<float> scene [[texture(3)]],
+        constant float4 &region [[buffer(2)]],sampler surface [[sampler(0)]], sampler wrap [[sampler(1)]]) {
     float3 v=in.view*rsqrt(max(dot(in.view,in.view),1e-10f));
     float3 n=in.normal*rsqrt(max(dot(in.normal,in.normal),1e-10f));
     float3 ray=2.f*dot(n,v)*n-v;
@@ -228,6 +267,11 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
         float3 skyTint=bank>1.5f?courseSky(panorama,coord,bank):panorama.sample(wrap,coord,level(0.f)).rgb;
         float coverage=smoothstep(.015f,.38f,worldRay.y);
         reflected=mix(reflected,skyTint,coverage*(.23f+.15f*grazing));
+        if(region.z>0.f){
+            float4 hit=sceneryHit(scene,region,u.relativeWorldToClip*float4(in.relative,1),
+                                  u.relativeWorldToClip*float4(worldRay,0));
+            reflected=mix(reflected,hit.rgb,hit.a*(.46f+.22f*grazing));
+        }
     }
     float visibility=(1.f-tint.a)*(1.f+.48f*grazing);
     float3 rgb=mix(tint.rgb,reflected,saturate(visibility));
@@ -236,10 +280,29 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
 
 // Grayscale material detail rides on the original track colors. Keep the
 // texture footprint stationary across sector joins, camera changes and fog.
+struct ContactGroup {float4 center,wheels[4];};
+struct Contacts {float4 info;ContactGroup groups[6];};
+float tireContact(float3 p,constant Contacts &contacts) {
+    float shadow=0.f;
+    for(int i=0;i<int(contacts.info.x);i++){
+        constant ContactGroup &car=contacts.groups[i];
+        float3 delta=car.center.xyz-p;
+        if(dot(delta,delta)>850.f*850.f)continue;
+        for(int j=0;j<4;j++){
+            float3 d=car.wheels[j].xyz-p;
+            // Tire centers are normally about 105 units above the road.
+            float height=smoothstep(10.f,76.f,d.y)*(1.f-smoothstep(128.f,245.f,d.y));
+            float radius=108.f+.28f*max(0.f,d.y-108.f);
+            float r2=dot(d.xz,d.xz)/(radius*radius);
+            shadow=max(shadow,height*max(0.f,1.f-r2));
+        }
+    }
+    return shadow*shadow;
+}
 fragment float4 rallyTerrainFragment(VertexOut v [[stage_in]], constant Uniforms &u [[buffer(1)]],
         texture2d<float> base [[texture(0)]],texture2d<float> gravel [[texture(1)]],
         texture2d<float> verge [[texture(2)]],sampler surface [[sampler(0)]],
-        sampler tile [[sampler(1)]]) {
+        sampler tile [[sampler(1)]],constant Contacts &contacts [[buffer(3)]]) {
     float3 albedo=base.sample(surface,v.uv).rgb;
     float3 normal=cross(dfdx(v.relativeWorld),dfdy(v.relativeWorld));
     float slope=abs(normal.y)*rsqrt(max(dot(normal,normal),1.e-12f));
@@ -254,6 +317,8 @@ fragment float4 rallyTerrainFragment(VertexOut v [[stage_in]], constant Uniforms
     float detail=mix(chips*1.25f,grass*1.36f,green);
     float mask=smoothstep(.46f,.77f,slope)*(1.f-smoothstep(5000.f,18500.f,v.viewDepth));
     float3 rgb=v.color.rgb*albedo*(1.f+mask*clamp(detail,-.42f,.42f));
+    if(mask>0.f && contacts.info.x>0.f)
+        rgb*=1.f-.38f*mask*tireContact(v.relativeWorld+u.eye.xyz,contacts);
     return float4(conditionsWorldRGB(rgb,v.viewDepth,u.conditions),1.f);
 }
 

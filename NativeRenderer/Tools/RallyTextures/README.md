@@ -128,6 +128,17 @@ remain in use. Unsupported sizes fall back to the original images.
 The material pass budgets 256 MiB of texture data including mipmaps.
 These in-memory results remain local to the player’s device.
 
+### Contact shadows and reflected scenery
+
+Tire contact shading follows the visible cars’ four interpolated wheel
+centers and fades as the suspension lifts away from the ground. The game
+still controls its shadow masks. With both the personal glass kit and HD
+scenery enabled, the primary view can reflect the current opaque terrain
+and buildings in outdoor panes. This uses a half-width, half-height copy
+of the current scene with depth, capped at 32 MiB. Off-screen scenery,
+other vehicles, fog, mirrors and unsupported materials use the existing
+environment and sky paths. No previous frame or HUD is sampled.
+
 ### Ground detail on all tracks
 
 To substitute your own maps, add `--rally-track-artwork /absolute/path/to/kit` to a personal Rally
