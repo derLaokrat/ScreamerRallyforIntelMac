@@ -38,6 +38,12 @@ class PublicPackagingTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_public_verification_rejects_bundled_game_flag_even_if_import_is_enabled(self):
+        (self.resources / 'SelectionConfig.json').write_text(json.dumps({
+            'requires_import': True, 'bundled_content': True, 'game': 'screamer'}))
+        with self.assertRaisesRegex(ValueError, 'import'):
+            verifier.verify_public(self.app)
+
     def test_public_names_are_plain_and_support_folders_are_stable(self):
         for game, title in [('screamer', 'Screamer'), ('screamer2', 'Screamer 2'),
                             ('screamerrally', 'Screamer Rally')]:

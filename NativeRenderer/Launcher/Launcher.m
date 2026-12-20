@@ -114,7 +114,9 @@ int main(int argc,const char **argv) {
         NSString *resources=NSBundle.mainBundle.resourcePath;NSDictionary *profile=readJSON([resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
         if(!profile.count)return failure(@"The game selection configuration is missing.");
         if(![@[@"screamer",@"screamer2",@"screamerrally"] containsObject:profile[@"game"]]||![profile[@"support_name"] isKindOfClass:NSString.class]||![profile[@"support_name"] length]||[profile[@"support_name"] containsString:@"/"]||[@[@".",@".."] containsObject:profile[@"support_name"]])return failure(@"The game configuration is invalid.");
-        NSString *support=[NSHomeDirectory() stringByAppendingPathComponent:[@"Library/Application Support" stringByAppendingPathComponent:profile[@"support_name"]]];
+        NSString *supportBase=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"];
+        NSString *defaultSupport=[supportBase stringByAppendingPathComponent:profile[@"support_name"]];
+        NSString *support=defaultSupport;
         NSString *settingsPath=[support stringByAppendingPathComponent:@"LaunchOptions.json"];
         NSMutableDictionary *settings=options(readJSON(settingsPath));BOOL show=YES,dryRun=NO,validateImport=NO;
         NSString *importSource=nil,*glide=nil,*explicitMode=nil;
@@ -135,16 +137,20 @@ int main(int argc,const char **argv) {
         }
         if((dryRun&&(importSource||validateImport))||(validateImport&&(importSource||glide)))return failure(@"Choose one import or dry-run operation at a time.");
         settings=options(readJSON(settingsPath));if(explicitMode)settings[@"mode"]=explicitMode;
-        BOOL requiresImport=[profile[@"requires_import"] boolValue];NSString *content=[support stringByAppendingPathComponent:@"Content"];
+        BOOL requiresImport=[profile[@"requires_import"] boolValue];
+        BOOL bundled=[profile[@"bundled_content"] boolValue];
+        if(bundled&&requiresImport)return failure(@"The game configuration specifies two content locations.");
+        NSString *content=bundled?resources:[support stringByAppendingPathComponent:@"Content"];
         if(importSource||validateImport){
-            if(!requiresImport)return failure(@"This app includes local game data and does not use the import flow.");
+            if(!requiresImport&&!(bundled&&validateImport))return failure(@"This app includes local game data and does not use the import flow.");
             NSDictionary *result=runImport(resources,profile,content,importSource,glide,validateImport);
             NSData *data=[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);
             return [result[@"ok"] boolValue]?0:1;
         }
         if(glide)return failure(@"Use --glide together with --import-source.");
-        if(requiresImport){
+        if(requiresImport||bundled){
             BOOL ready=contentIsReady(resources,profile,content);
+            if(bundled&&!ready)return failure(@"The bundled game files are missing or damaged. Copy the complete app again.");
             if(!ready&&dryRun){NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"import_required":@YES,@"game":profile[@"game"],@"content_root":content} options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);return 0;}
             if(!ready){
                 NSTask *helper=[NSTask new];helper.executableURL=[NSURL fileURLWithPath:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/Game Selection.app/Contents/MacOS/GameSelection"]];
@@ -153,7 +159,15 @@ int main(int argc,const char **argv) {
                 [helper waitUntilExit];if(helper.terminationStatus==2)return 0;
                 if(helper.terminationStatus||!contentIsReady(resources,profile,content))return failure(@"The game import could not complete.");
             }
-            if(setenv("SCREAMER_CONTENT_ROOT",content.fileSystemRepresentation,1)||setenv("SCREAMER_SUPPORT_DIRECTORY",support.fileSystemRepresentation,1))return failure(@"Cannot set the imported game directory.");
+            // Both engines read the same immutable game directory. Older private
+            // builds stored Classic saves in Screamer Native, outside this tree.
+            NSString *legacy=[[supportBase stringByAppendingPathComponent:@"Screamer Native"] stringByAppendingPathComponent:profile[@"game"]];
+            BOOL legacyClassic=bundled&&[support isEqual:defaultSupport]
+                &&[NSFileManager.defaultManager fileExistsAtPath:legacy]
+                &&![NSFileManager.defaultManager fileExistsAtPath:[support stringByAppendingPathComponent:@"ClassicData"]];
+            if(setenv("SCREAMER_CONTENT_ROOT",content.fileSystemRepresentation,1)||
+               (legacyClassic?unsetenv("SCREAMER_SUPPORT_DIRECTORY"):setenv("SCREAMER_SUPPORT_DIRECTORY",support.fileSystemRepresentation,1)))
+                return failure(@"Cannot set the game directories.");
         }
         if(show){
             NSError *error=nil;NSFileManager *fm=NSFileManager.defaultManager;
@@ -178,7 +192,7 @@ int main(int argc,const char **argv) {
             arguments=@[@"--window-resolution",@"--widescreen",@"--extended-distance"];
         }
         if(![NSFileManager.defaultManager isExecutableFileAtPath:executable])return failure(@"The selected game runtime is missing.");
-        if(dryRun){NSMutableDictionary *result=[@{@"executable":executable,@"arguments":arguments,@"settings":settings} mutableCopy];if(requiresImport){result[@"content_root"]=content;result[@"import_required"]=@NO;}NSData *data=[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);return 0;}
+        if(dryRun){NSMutableDictionary *result=[@{@"executable":executable,@"arguments":arguments,@"settings":settings} mutableCopy];if(requiresImport||bundled){result[@"content_root"]=content;result[@"import_required"]=@NO;}NSData *data=[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);return 0;}
         char **args=calloc(arguments.count+2,sizeof(char *));if(!args)return failure(@"Cannot start the game.");args[0]=(char *)executable.fileSystemRepresentation;
         for(NSUInteger i=0;i<arguments.count;i++)args[i+1]=(char *)arguments[i].UTF8String;
         execv(args[0],args);free(args);return failure(@"The selected game runtime could not start.");

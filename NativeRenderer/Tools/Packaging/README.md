@@ -2,6 +2,35 @@
 
 For game-free distribution builds use the [public signing and notarization workflow](../../../docs/PUBLISHING.md#signing-and-notarizing-on-a-mac). The runtime helper below handles only one part of the signing process.
 
+## Self-contained personal copies
+
+`build_personal.py` creates a separate private app from a local, unstapled
+`build_public.py` candidate and a completed game import. Classic and Upgraded
+read the same game and disc files inside the app. Saves and settings stay on
+each Mac in Application Support. Keep these copies out of releases and source
+control because they contain the original games.
+
+Run from the repository root, with `$build` pointing to the original candidate
+directory. Use a fresh destination inside the ignored build tree.
+
+```sh
+python3 NativeRenderer/Tools/Packaging/build_personal.py \
+  --build "$build" --game screamer \
+  --content "$HOME/Library/Application Support/Screamer Metal/Content" \
+  --output NativeRenderer/build-personal/apps --version 0.6.7 --build-number 24 \
+  --icon "$icon" --developer-id
+```
+
+For `screamer2` and `screamerrally`, use the corresponding `Screamer 2 Metal`
+and `Screamer Rally Metal` support folders. The local `.icns` icon is optional.
+Omit `--developer-id` for ad hoc signing. Developer ID signing requires a
+Developer ID candidate signed by the same team. This command never submits
+the app for notarization. A transferred app may require macOS approval.
+The notarized game-free app can also import from a personal copy by selecting
+the personal `.app` in **Choose game files**.
+
+## Runtime packaging
+
 `bundle_runtime.py` embeds an ARM64 DOSBox engine and Homebrew framework
 Python 3.14 into a freshly staged `.app`. Run this on macOS with Xcode command
 line tools; the Homebrew installation is a **build-time** input only.
