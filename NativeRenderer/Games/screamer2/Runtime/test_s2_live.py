@@ -178,6 +178,51 @@ class Protocol(unittest.TestCase):
   with patch('live_bridge.now_ns',return_value=1_200_000_000):v=self.s.state(self.pose)
   self.assertEqual(v['status'],'paused');self.assertEqual(v['mode'],'framebuffer');self.assertFalse(v['assets_ready']);self.assertNotIn('hud',v)
  @patch('live_bridge.now_ns',return_value=1_185_000_000)
+ def test_starved_pair_preserves_only_synchronized_race_identity(self,clock):
+  pose=dict(self.pose,flags=1)
+  self.assertNotIn('race_pose_expired',self.s.state(pose))
+  self.s.wait_missed=True
+  state=self.s.state(pose)
+  self.assertTrue(state['race_pose_expired'])
+  self.assertNotIn('camera_wait_missed',state)
+  self.assertIsNone(state['assets'])
+  self.assertNotIn('hud',state)
+  for change in (dict(status='paused'),dict(status='menu'),dict(flags=0x80),dict(flags=0x41)):
+   self.assertNotIn('race_pose_expired',self.s.state(dict(pose,**change)))
+ @patch('live_bridge.now_ns',return_value=1_185_000_000)
+ def test_recovered_camera_waits_only_for_an_expired_matching_display(self,clock):
+  pose=dict(self.pose,flags=1,camera_mode=3,sample_monotonic_ns=1_175_000_000)
+  self.s.api.frame_sync=True
+  self.s.overlay_metadata=dict(self.s.frame,complete=True,coverage_profile='screamer2-3dfx-original')
+  state=self.s.state(pose)
+  self.assertTrue(state.get('display_wait_missed'))
+  self.assertEqual((state['status'],state['mode']),('race','framebuffer'))
+  self.assertEqual(state['sample_monotonic_ns'],pose['sample_monotonic_ns'])
+  self.assertFalse(state['assets_ready'])
+  self.assertIsNone(state['assets'])
+  self.assertNotIn('hud',state)
+  for change in (dict(status='menu'),dict(status='paused'),dict(flags=0x41),dict(flags=0x81),
+                 dict(camera=None),dict(sample_monotonic_ns=1_000_000_000),
+                 dict(sample_monotonic_ns=1_200_000_000)):
+   self.assertNotIn('display_wait_missed',self.s.state(dict(pose,**change)))
+  for key,value in [('stop',True),('race_epoch','other'),('assets',None),('sky_error','bad sky'),
+                    ('last_error','read error'),('frame',None),('overlay_metadata',None)]:
+   with patch.object(self.s,key,value):
+    self.assertNotIn('display_wait_missed',self.s.state(pose))
+  for change in (dict(sequence=2),dict(capture_ns=999_000_000),dict(complete=False),dict(coverage_profile='unknown')):
+   with patch.dict(self.s.overlay_metadata,change):
+    self.assertNotIn('display_wait_missed',self.s.state(pose))
+  with patch.object(self.s.api,'frame_sync',False):
+   self.assertNotIn('display_wait_missed',self.s.state(pose))
+  self.s.frame.update(sequence=2,capture_ns=1_180_000_000)
+  self.s.overlay_metadata.update(self.s.frame)
+  self.s.overlay_raw=b'overlay'
+  with patch.object(self.s.hud_publisher,'publish',return_value={'complete':True}):
+   recovered=self.s.state(pose)
+  self.assertNotIn('display_wait_missed',recovered)
+  self.assertEqual(recovered['mode'],'race')
+  self.assertTrue(recovered['hud']['complete'])
+ @patch('live_bridge.now_ns',return_value=1_185_000_000)
  def test_only_confirmed_race_wait_with_fresh_display_can_hold(self,clock):
   pose=dict(self.pose,flags=1)
   self.s.frame.update(capture_ns=1_150_000_000)

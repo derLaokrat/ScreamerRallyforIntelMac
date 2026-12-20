@@ -78,13 +78,16 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         for(const auto &car:s.cars){
             models.emplace(car.id,car.captured.model);
             if(source.hiddenInstanceIds.count(car.id))continue;
-            // S1 cockpit omits the player's exterior and shadow slots.
-            if(s.independentParts&&source.screamerHudMode==1&&!source.pose.cars.count(car.id))continue;
+            // Screamer omits inactive smoke slots in both views, plus the
+            // player's exterior and shadows in the cockpit.
+            if(s.independentParts&&!source.pose.cars.count(car.id))continue;
             if(!car.effect)roots++;
             else if(source.pose.cars.count(car.id))active++;
         }
         if(images.count==0)baseline=models;
         check(models==baseline,"Weather switch changed the captured model list");
+        if(s.independentParts)for(const auto &[id,pose]:source.pose.cars)
+            check(models.count(id)&&models.at(id)==int(pose.model),"Missing or changed active Screamer part");
         check(s.visibleCars==roots,"Original night assets lost a captured car/part model identity");
         check(s.visibleEffects==active,"Active effect instance mismatch");
         check(!s.inputPath&&!s.sessionTask&&s.inputSeq==0,"Visual asset selection touched game input or a game session");
@@ -134,7 +137,8 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         auto draw=[&](double sample,double age,bool pending=false){
             LiveFrame frame=source;
             frame.sampleAt=frame.pose.t=sample;frame.publishedAt=sample+age;
-            frame.raceSample={frame.epoch,frame.assetsEpoch,sample,frame.cameraMode,true,pending};
+            frame.raceSample={frame.epoch,frame.assetsEpoch,sample,frame.cameraMode,RaceGame::Rally,
+                              pending?RaceUpdate::DisplayPending:RaceUpdate::Complete};
             if(pending){frame.mode="framebuffer";frame.hasCamera=false;frame.hudComplete=false;}
             s.liveFrames={frame};
             s.liveClockOffset=nowSeconds()-frame.publishedAt;
@@ -154,6 +158,67 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         check(draw(1.24,.251)&&!s.holdingCamera&&s.fallbackFrames==fallback+1,
               "Stalled camera held beyond the deadline");
         check(draw(1.55,.020)&&s.liveNative,"Failed to resume after fallback");
+    }
+    // Stall the publisher itself, as in the 5K Palm Town and China runs.
+    // The same drawable must survive without a new submission or HUD upload.
+    {
+        s.liveSceneOnly=false;
+        const bool first=source.skyKind=="s1";
+        const auto game=first?RaceGame::Screamer:(source.screamer2?RaceGame::Screamer2:RaceGame::Rally);
+        auto submit=[&](const LiveFrame &frame,double now){
+            s.liveFrames={frame};s.liveClockOffset=nowSeconds()-now;
+            auto command=[renderer encodeTo:target drawable:nil];
+            [command waitUntilCompleted];
+            check(!command||command.status==MTLCommandBufferStatusCompleted,"Stall replay GPU error");
+            return command!=nil;
+        };
+        auto draw=[&](double now,double sample,double published,bool expired=false){
+            LiveFrame frame=source;
+            frame.sampleAt=frame.pose.t=sample;frame.publishedAt=published;
+            frame.raceSample={frame.epoch,frame.assetsEpoch,sample,first?frame.screamerHudMode:frame.cameraMode,
+                              game,expired?RaceUpdate::Expired:RaceUpdate::Complete};
+            if(expired){
+                frame.mode="framebuffer";frame.hasCamera=false;frame.hudComplete=false;
+                frame.worldScene.clear();frame.carsScene.clear();frame.assetsEpoch.clear();
+            }
+            return submit(frame,now);
+        };
+        check(draw(1.03,1.,1.01)&&s.liveNative,"No complete frame before stall");
+        auto frames=s.frames,fallback=s.fallbackFrames,held=s.feedHolds;
+        check(!draw(1.16,1.,1.01)&&!draw(1.45,1.,1.01),"Late publication replaced widescreen");
+        for(int i=5;i<=16;i++){
+            double now=1.+i*.1;
+            check(!draw(now,1.05,now-.02,true),"Expired camera replaced widescreen");
+        }
+        check(s.feedHolds==held+14&&s.frames==frames&&s.fallbackFrames==fallback&&
+              !s.liveNative&&!s.liveAssetsReady,"Held camera counted as a fresh frame");
+        if(source.screamer2){
+            // Feed the real parser the first recovery update, before the S2
+            // bridge has a matching display to publish with the new camera.
+            NSMutableDictionary *pending=[jsonFile(fixture) mutableCopy];
+            pending[@"mode"]=@"framebuffer";pending[@"status"]=@"race";
+            pending[@"sample_monotonic_ns"]=@2640000000;
+            pending[@"published_monotonic_ns"]=@2650000000;
+            pending[@"display_wait_missed"]=@YES;pending[@"assets_ready"]=@NO;
+            pending[@"assets"]=NSNull.null;[pending removeObjectForKey:@"hud"];
+            auto waiting=liveFrameFromJSON(pending,fixture.stringByDeletingLastPathComponent);
+            check(!submit(waiting,2.655)&&s.feedHolds==held+15&&
+                  s.frames==frames&&s.fallbackFrames==fallback&&!s.liveNative&&!s.liveAssetsReady,
+                  "S2 camera replaced widescreen before the dashboard recovered");
+        }
+        check(draw(2.67,2.64,2.66)&&s.liveNative&&!s.holdingCamera,"First fresh pose did not resume");
+        check(!draw(2.82,2.64,2.66),"Second stall not detected");
+        check(draw(3.2,2.64,2.66)&&s.fallbackFrames==fallback+1,"Dead publisher suppressed fallback");
+        check(draw(3.26,3.24,3.25)&&s.liveNative,"Failed to recover after dead publisher");
+        double t=3.24;
+        for(NSString *key in @[@"escape",@"p"]){
+            check(!draw(t+.17,t,t+.01),"Expected a hold before pause");
+            [renderer setGameKey:key code:1 down:YES];
+            [renderer setGameKey:key code:1 down:NO];
+            check(draw(t+.19,t,t+.01)&&!s.liveNative&&!s.holdingCamera,"Menu or pause tap ignored");
+            t+=.21;
+            check(draw(t+.02,t,t+.01)&&s.liveNative,"Fresh race failed after tap");
+        }
     }
     // Finish a now-obsolete worker after the user has returned to the
     // loaded scene. No later request should be required to repair the view.

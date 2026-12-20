@@ -60,9 +60,15 @@ A stable real race starts a new asset epoch using track/condition/detail, loaded
 
 While assets are pending, in menus/loading/attract mode, or when a race pose is older than 150 ms, the frontend receives `mode: "framebuffer"`. Attract flag `0x80` preserves the original credits/demo presentation. The bridge marks a stale race as paused. A synchronized wait miss with a valid display pair sets `camera_wait_missed`. A recovered camera with an expired, otherwise coherent pair can set `display_wait_missed`. Neither flag publishes stale assets or a stale HUD.
 
-In a single-player Rally race the renderer can leave the last complete widescreen picture on screen through a brief missed camera update. It checks the session, scene, camera mode, display size and publisher freshness. A delayed HUD can extend an existing hold only. The deadline stays at 250 ms from the last drawn pose, even across heartbeats. Menus, split-screen, errors, a real pause without a missed wait and longer gaps use the original image. Held callbacks submit no frames and do not contribute to displayed FPS.
+During a single-player Rally race, a missed camera update with a responsive bridge can leave the last complete widescreen picture on screen until the last drawn pose reaches 250 ms. A delayed HUD can extend an existing hold only. The renderer checks the session, scene, camera mode and render size. Menus, split-screen, errors, explicit pauses and changes of view use the original fallback.
 
-The headless macOS tests replay callback timing from the seven Canada and China interruptions. The private Metal integration test checks frame counts, expiry and recovery with a captured Rally scene.
+### CPU stalls
+
+All three games use a separate limit when both the pose and the bridge are late. Once a pose reaches 150 ms, a publication at least 75 ms old can start a wait. The renderer leaves the last complete race image on screen and resumes on the first usable camera and HUD pair. During recovery, `race_pose_expired` distinguishes an aged single-player race sample from an explicit pause in Screamer 2 and Rally. Screamer retains its original race status and supplies the scene identity even after its assets expire.
+
+The renderer returns to the original picture after 500 ms of silence, 250 ms of regular publications without a usable pair, or two seconds from the last drawn pose, whichever comes first. The wait never renews a graphics lease, advances a game clock or predicts car motion. Held callbacks submit no frames and add nothing to displayed FPS. `feed_hold_callbacks` counts these waits within `camera_hold_callbacks`.
+
+The headless macOS tests replay camera and publication ages from Canada, China and Palm Town. The private Metal integration test checks frame counts, expiry and recovery in all three games.
 
 Race mode is read from link address `0x1436dc`; the unrelated load/start/exit state at `0x13146c` is reported separately as `race_state`. During a real race, `player_telemetry` reports the original player record's raw gear, RPM, speed, position, velocity, smoothed simulation step and raw frame step. Speed remains in game units because the HUD's conversion has not been established; this metadata does not substitute invented speed units.
 

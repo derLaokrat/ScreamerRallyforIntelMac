@@ -395,7 +395,16 @@ class Bridge:
             if view not in SUPPORTED_HUD_MODES:notice='Use F1 through F4 for the high-resolution race views.'
             elif not exact:notice='Preparing the original dashboard for Metal.'
         decision=self.graphics_decision
+        # Preserve only the race identity when the camera or exact dashboard
+        # expires. The normal asset and graphics leases still expire on time.
+        scene_epoch=None
+        if (self.assets and pose.get('status')=='race' and pose.get('camera')
+                and self.graphics.installed and not self.stop and not self.a.diagnostic_read_only
+                and not self.last_error and not self.graphics_error and not self.exact_hud_error
+                and view in SUPPORTED_HUD_MODES):
+            scene_epoch=self.assets['epoch']
         return {'schema':'screamer-live/v1','epoch':self.epoch,'sequence':self.seq,'seq':self.seq,'running':not self.stop,
+            'profile':'screamer1-original','scene_epoch':scene_epoch,
             # Original 83843/838F7/83BB7 reject backfaces. Exported visible
             # polygon winding is clockwise under the native camera projection.
             'cull_back_faces':True,

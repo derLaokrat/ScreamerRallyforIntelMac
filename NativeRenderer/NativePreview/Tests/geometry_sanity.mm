@@ -228,6 +228,127 @@ static void checkRallyCameraGaps(NSDictionary *camera) {
     assert(!shown.canHold(sample(),.160,.01,true));
 }
 
+static void checkFeedGaps(NSDictionary *camera) {
+    NSMutableDictionary *j=[@{@"schema":@"screamer-live/v1",@"epoch":@"run",@"seq":@1,
+        @"sample_monotonic_ns":@1000000000,@"published_monotonic_ns":@1010000000,
+        @"mode":@"race",@"status":@"race",@"running":@YES,@"is_attract":@NO,
+        @"scene_epoch":@"track1",@"assets":@{@"epoch":@"track1"},@"camera":camera,
+        @"camera_mode":@6,@"race_flags":@1,@"is_split_screen":@NO,
+        @"profile":@"screamerrally-3dfx-v1",@"instances":@[],
+        @"framebuffer":@{@"width":@640,@"height":@480,@"stride":@2560},
+        @"hud":@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]}} mutableCopy];
+    auto sample=[&]{return liveFrameFromJSON(j,@"/tmp").raceSample;};
+    const auto rally=sample();
+    RaceFeedGap gap;
+    // China: the bridge stopped publishing, then published several old poses
+    // before the first fresh one. A normal heartbeat must not start this hold.
+    assert(!gap.hold(rally,rally,1.15,1.16));
+    assert(gap.hold(rally,rally,1.0136,1.1544));
+    assert(gap.hold(rally,rally,1.0136,1.4544));
+    j[@"status"]=@"paused";j[@"mode"]=@"framebuffer";j[@"race_pose_expired"]=@YES;
+    [j removeObjectForKey:@"assets"];[j removeObjectForKey:@"hud"];
+    j[@"sample_monotonic_ns"]=@1050900000;
+    j[@"published_monotonic_ns"]=@1422000000;
+    auto expired=sample();
+    assert(!rally.canHold(expired,.2,.02)); // no synchronized camera miss
+    for(auto [age,lag]:std::initializer_list<std::pair<double,double>>{
+            {.5535,.1824},{.7036,.0422},{.8535,.0558},{1.0035,.1333},
+            {1.1536,.1347},{1.3035,.1418},{1.4535,.069},{1.6035,.0615},{1.6369,.0197}}){
+        double now=expired.captured+age;
+        assert(gap.hold(rally,expired,now-lag,now));
+    }
+    assert(!gap.hold(rally,expired,2.99,3.)); // no deadline extension
+    for(NSDictionary *change in @[@{@"status":@"menu"},@{@"race_pose_expired":@NO},
+            @{@"is_split_screen":@YES},@{@"race_flags":@129},@{@"camera_mode":@3},
+            @{@"scene_epoch":@"track2"},@{@"epoch":@"restart"},@{@"running":@NO},
+            @{@"error":@"bad read"},@{@"asset_error":@"bad assets"}]){
+        NSString *key=change.allKeys.firstObject;
+        id old=j[key];j[key]=change[key];
+        assert(!gap.hold(rally,sample(),2.71,2.80));
+        j[key]=old;
+    }
+    assert(!RaceFeedGap{}.hold(rally,rally,1.01,1.51)); // publisher disappeared
+    gap={};
+    assert(gap.hold(rally,rally,1.01,1.16));
+    for(int i=17;i<=40;i++)assert(gap.hold(rally,rally,1.+i*.01,1.+i*.01));
+    assert(!gap.hold(rally,rally,1.43,1.43)); // regular publications resumed
+
+    j[@"profile"]=@"screamer1-original";j[@"original_hud_mode"]=@2;
+    j[@"sky"]=@{@"kind":@"s1",@"center_y":@260,@"view_last_y":@400,@"ground_rgb":@[@0,@0,@0],@"flat_rgb":@[@0,@0,@0]};
+    j[@"status"]=@"race";j[@"mode"]=@"race";j[@"assets"]=@{@"epoch":@"track1"};
+    j[@"hud"]=@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]};
+    j[@"sample_monotonic_ns"]=@1000000000;
+    j[@"published_monotonic_ns"]=@1010000000;
+    const auto palm=sample();
+    assert(!rally.matches(palm));
+    // Palm Town digital and cockpit views, including a late exact HUD.
+    for(double lag:{.1534,.1489,.0791,.0844,.142,.1073,.157,.1523,.0835}){
+        gap={};
+        assert(gap.hold(palm,palm,1.16-lag,1.16));
+    }
+    j[@"mode"]=@"framebuffer";[j removeObjectForKey:@"hud"];[j removeObjectForKey:@"assets"];
+    j[@"published_monotonic_ns"]=@1400000000;
+    assert(gap.hold(palm,sample(),1.4,1.42));
+    j[@"original_hud_mode"]=@1;
+    assert(!gap.hold(palm,sample(),1.4,1.43));
+    j[@"original_hud_mode"]=@2;j[@"assets"]=@{@"epoch":@"track1"};
+    j[@"sample_monotonic_ns"]=@1450000000;
+    j[@"published_monotonic_ns"]=@1460000000;
+    assert(!RaceFeedGap{}.hold(palm,sample(),1.46,1.48));
+    assert(gap.hold(palm,sample(),1.46,1.48));
+    j[@"mode"]=@"race";j[@"hud"]=@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]};
+    assert(!gap.hold(palm,sample(),1.49,1.5));
+
+    j[@"profile"]=@"screamer2-3dfx-v1";
+    j[@"sample_monotonic_ns"]=@1000000000;
+    j[@"published_monotonic_ns"]=@1010000000;
+    [j removeObjectForKey:@"sky"];
+    [j removeObjectForKey:@"original_hud_mode"];
+    const auto england=sample();
+    gap={};
+    assert(gap.hold(england,england,1.01,1.16));
+    j[@"status"]=@"paused";j[@"mode"]=@"framebuffer";
+    j[@"published_monotonic_ns"]=@1290000000;
+    j[@"race_pose_expired"]=@YES;
+    [j removeObjectForKey:@"assets"];[j removeObjectForKey:@"hud"];
+    assert(gap.hold(england,sample(),1.29,1.31));
+    assert(!gap.hold(england,sample(),1.28,1.33)); // publication went backwards
+    // A synchronized S2 camera can recover one poll ahead of its display.
+    j[@"status"]=@"race";[j removeObjectForKey:@"race_pose_expired"];
+    j[@"sample_monotonic_ns"]=@1320000000;
+    j[@"published_monotonic_ns"]=@1330000000;
+    assert(!gap.hold(england,sample(),1.33,1.34)); // no confirmation
+    j[@"display_wait_missed"]=@YES;
+    const auto pending=sample();
+    assert(!RaceFeedGap{}.hold(england,pending,1.33,1.34));
+    assert(!RaceFeedGap{}.hold(england,pending,1.33,1.50)); // aging cannot initiate a hold
+    assert(!england.canHold(pending,.02,.01,true)); // ordinary S2 timeout stays bounded
+    assert(gap.hold(england,pending,1.33,1.34));
+    j[@"camera_mode"]=@3;
+    assert(!gap.hold(england,sample(),1.33,1.35));
+    j[@"camera_mode"]=@6;
+    for(id flags in @[@0x41,@0x81,NSNull.null]){
+        j[@"race_flags"]=flags;
+        assert(!gap.hold(england,sample(),1.33,1.35));
+    }
+    j[@"race_flags"]=@1;[j removeObjectForKey:@"display_wait_missed"];
+    j[@"mode"]=@"race";j[@"assets"]=@{@"epoch":@"track1"};
+    j[@"hud"]=@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]};
+    assert(england.matches(sample())&&!gap.hold(england,sample(),1.35,1.36));
+}
+
+static void checkLiveReader() {
+    NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSData *previous=nil;
+    for(int seq:{1,2}){
+        NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"seq":@(seq)} options:0 error:nil];
+        assert([data writeToFile:path atomically:YES]);
+        assert([jsonFile(path,&previous)[@"seq"] intValue]==seq);
+        assert(!jsonFile(path,&previous));
+    }
+    assert([NSFileManager.defaultManager removeItemAtPath:path error:nil]);
+}
+
 int main() {
     checkS1Palette();
     checkWeatherChanges();
@@ -327,6 +448,8 @@ int main() {
         @"projection":@{@"width":@640,@"height":@480,@"fx":@256,@"fy":@307.2,@"cx":@319,@"cy":@312,@"near":@128}};
     checkS2CameraGaps(primary);
     checkRallyCameraGaps(primary);
+    checkFeedGaps(primary);
+    checkLiveReader();
     NSDictionary *rearCamera=@{@"source_view":@"mirror",@"position":@[@4,@5,@6],@"rotation":@[@1,@0,@0,@0,@-1,@0,@0,@0,@1],
         @"projection":@{@"width":@640,@"height":@70,@"fx":@256,@"fy":@128,@"cx":@319,@"cy":@45,@"near":@128},
         @"hidden_instance_ids":@[@"scene:2",@"fx:3:0"]};

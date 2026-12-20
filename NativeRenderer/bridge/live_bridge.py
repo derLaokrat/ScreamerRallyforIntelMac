@@ -459,10 +459,12 @@ class Session:
                "asset_error":self.jobs.error,"error":self.last_error}
         # These flags only allow the renderer to leave its last presentation
         # untouched. Never renew the timestamp, assets or HUD of a stale pose.
-        if (not ready and pose.get("status")=="race" and not (attract or split or self.stop)
-                and self.api.frame_sync and self.assets and self.assets["epoch"]==self.race_epoch
-                and not self.last_error and not self.jobs.error and pose.get("camera")
-                and self.overlay_metadata and self.overlay_metadata.get("complete") is True):
+        waiting_for_race=(not ready and pose.get("status")=="race" and self.api.frame_sync
+                and not (attract or split or self.stop or self.last_error or self.jobs.error)
+                and pose.get("camera") and self.assets and self.assets["epoch"]==self.race_epoch)
+        if waiting_for_race and phase=="paused":
+            value["race_pose_expired"]=True
+        if waiting_for_race and self.overlay_metadata and self.overlay_metadata.get("complete") is True:
             if phase=="paused" and self.wait_missed and fresh_display(self.frame,self.overlay_metadata,now):
                 value["camera_wait_missed"]=True
             elif phase=="race" and self.frame and 0<=age<=.15:

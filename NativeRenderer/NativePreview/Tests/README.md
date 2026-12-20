@@ -63,6 +63,8 @@ The probe sends no game input. A separate test controller can read the temporary
 
 The measured interval reports `held_ticks` for callbacks that kept the previous image and `fallback_ticks` for original frames. Neither counts toward `native_completions`. A hold still fails the strict 1,800-frame test. The CPU geometry suite replays the camera ages from the three brief Screamer 2 interruptions and checks the 250 ms cutoff.
 
+The geometry suite also checks the [CPU stall limits](../../bridge/README.md#cpu-stalls) with publication and camera ages from the 5K Palm Town and China runs. It covers interrupted delivery, a late dashboard, a silent publisher and a return to regular updates. The private original conditions test drives the Metal encoder through a simulated stall on each game's captured scene. It verifies that holds submit no work, clear readiness and resume on the first complete update.
+
 ### Frame timing
 
 Compile `FrameMetrics.cpp` as C++17 and run it without a display. The test covers
