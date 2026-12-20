@@ -22,6 +22,7 @@ with mock.patch.object(sys, 'path', [str(ROOT), *sys.path]):
     builder = load('build_public')
     verifier = load('verify_public')
     selection = load('bundle_selection')
+    release = load('notarize_public')
 
 
 class PublicPackagingTests(unittest.TestCase):
@@ -91,6 +92,73 @@ class PublicPackagingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verifier.verify_public(self.app)
                 path.unlink()
+
+    def test_credential_files_and_disguised_key_material_are_rejected(self):
+        key = b'-----BEGIN ' + b'PRIVATE KEY-----\n' + b'Z' * 64
+        for name in ('AuthKey_example.p8', 'cert.P12', 'profile.keychain-db', '.env.local', 'renamed.txt'):
+            with self.subTest(name=name):
+                path = self.resources / name
+                path.write_bytes(key if name == 'renamed.txt' else b'test')
+                with self.assertRaises(ValueError) as failure:
+                    verifier.verify_public(self.app)
+                self.assertNotIn(name, str(failure.exception))
+                self.assertNotIn('ZZZ', str(failure.exception))
+                path.unlink()
+
+    def test_distribution_signatures_use_the_runtime_and_secure_timestamps(self):
+        with mock.patch.object(builder, 'run') as run:
+            builder.sign(self.app, 'identity')
+            run.assert_called_once_with('/usr/bin/codesign', '--force', '--sign', 'identity',
+                                        '--options', 'runtime', '--timestamp', self.app)
+
+    def test_developer_identity_requires_unique_application_certificate(self):
+        first, second = 'A' * 40, 'B' * 40
+        listing = f'1) {first} "Developer ID Application: Example"\n2) {second} "Apple Development: Test"'
+        with mock.patch.object(builder.subprocess, 'check_output', return_value=listing):
+            self.assertEqual(builder.developer_identity('auto'), first)
+            with self.assertRaises(ValueError):
+                builder.developer_identity(second)
+        with mock.patch.object(builder.subprocess, 'check_output',
+                               return_value=listing.replace('Apple Development', 'Developer ID Application')):
+            with self.assertRaises(ValueError):
+                builder.developer_identity('auto')
+            self.assertEqual(builder.developer_identity(second.lower()), second)
+
+    def test_distribution_rejects_unsigned_or_mixed_team_nested_code(self):
+        good = ('CodeDirectory v=20500 size=455 flags=0x10000(runtime)\n'
+                'TeamIdentifier=ABCDEFGHIJ\nAuthority=Developer ID Application: Example\nTimestamp=Now')
+        with mock.patch.object(release.subprocess, 'run') as inspect:
+            inspect.return_value.stderr = good
+            self.assertEqual(release.signature(self.app), 'ABCDEFGHIJ')
+            with self.assertRaises(ValueError):
+                release.signature(self.app, 'OTHERTEAM1')
+            for missing in ('runtime', 'Timestamp=', 'Authority=Developer ID Application:', 'TeamIdentifier='):
+                inspect.return_value.stderr = good.replace(missing, '')
+                with self.assertRaises(ValueError):
+                    release.signature(self.app)
+
+    def test_notary_uses_only_keychain_and_suppresses_diagnostics(self):
+        with mock.patch.object(release.subprocess, 'run') as invoke:
+            invoke.return_value.returncode = 1
+            invoke.return_value.stderr = b'private remark'
+            with self.assertRaises(RuntimeError) as failure:
+                release.notary('LocalProfile', True, 'history')
+            self.assertNotIn('private remark', str(failure.exception))
+            command = invoke.call_args.args[0]
+            self.assertIn('--keychain', command)
+            self.assertEqual(command[command.index('--keychain-profile') + 1], 'LocalProfile')
+            self.assertTrue({'--key', '--key-id', '--issuer', '--password'}.isdisjoint(command))
+            self.assertTrue(invoke.call_args.kwargs['capture_output'])
+
+    def test_build_metadata_cannot_redirect_an_upload(self):
+        entry = dict(game='screamer', app='Screamer.app', signing='developer-id', original_game_data=False)
+        with mock.patch.object(release, 'notary') as apple:
+            for changes in (dict(app='../private.app'), dict(original_game_data=True), dict(signing='ad-hoc')):
+                (self.base / 'public-build.json').write_text(json.dumps(
+                    dict(schema='screamer-public-build/v1', applications=[dict(entry, **changes)])))
+                with self.assertRaises(ValueError):
+                    release.publish(self.base, 'LocalProfile', False)
+            apple.assert_not_called()
 
     def test_renamed_asset_directories_are_rejected(self):
         for name in ('game', 'Cars', 'S1Scenes', 'Replay', 'textures', 'Captures'):

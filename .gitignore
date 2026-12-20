@@ -60,3 +60,18 @@ Imports/
 *.[pP][kK][gG]
 *.tar.gz
 *.tar.xz
+
+# Keep these after the Runtime source exceptions.
+*.[pP]8
+*.[pP]12
+*.[pP][fF][xX]
+*.[pP][eE][mM]
+*.[kK][eE][yY]
+*.keychain
+*.keychain-db
+.env
+.env.*
+private_keys/
+*.mobileprovision
+*.provisionprofile
+*-submission.json

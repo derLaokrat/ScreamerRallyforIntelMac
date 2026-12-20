@@ -79,8 +79,12 @@ def main():
         print(source)
         return
     build = output / 'build'
-    run('cmake', '-S', source, '-B', build, '-G', 'Ninja', '-DOPT_TESTS=OFF',
+    generator = 'Ninja' if shutil.which('ninja') else 'Unix Makefiles'
+    # Avoid embedding the developer's absolute checkout path in __FILE__.
+    path_map = f'"-ffile-prefix-map={output}=."'
+    run('cmake', '-S', source, '-B', build, '-G', generator, '-DOPT_TESTS=OFF',
         '-DUSE_SYSTEM_LIBS=ON', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OSX_ARCHITECTURES=arm64',
+        '-DCMAKE_C_FLAGS=' + path_map, '-DCMAKE_CXX_FLAGS=' + path_map,
         '-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,/opt/homebrew/opt/libslirp/lib -Wl,-undefined,dynamic_lookup')
     run('cmake', '--build', build, '--parallel', min(os.cpu_count() or 4, 8))
     print(build / 'dosbox')

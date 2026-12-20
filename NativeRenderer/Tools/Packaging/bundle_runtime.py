@@ -109,7 +109,11 @@ def main():
     parser.add_argument('--python-prefix', required=True, type=Path)
     parser.add_argument('--engine-resources', type=Path)
     parser.add_argument('--identity', default='-', help='Nested code identity, default ad-hoc')
+    parser.add_argument('--distribution', action='store_true',
+                        help='Use Hardened Runtime and secure timestamps on all nested code')
     args = parser.parse_args()
+    if args.distribution and args.identity == '-':
+        parser.error('Distribution requires a signing identity')
     if sys.platform != 'darwin':
         parser.error('This packager requires macOS install_name_tool, lipo and codesign')
     app = args.app.expanduser().resolve()
@@ -126,8 +130,12 @@ def main():
     libdir.mkdir(exist_ok=True)
     pyversion = pyroot / 'Python.framework/Versions/3.14'
     pyversion.mkdir(parents=True)
+    # CPython's optional test suite ships sample private keys and certificates.
+    # The development config also links back to the framework binary under
+    # two other filenames. Copying it dereferenced leaves unsigned duplicates.
     shutil.copytree(stdlib, pyversion / 'lib/python3.14',
-                    ignore=shutil.ignore_patterns('site-packages', '__pycache__', '*.pyc'))
+                    ignore=shutil.ignore_patterns('site-packages', '__pycache__', '*.pyc',
+                                                  'test', 'tests', 'config-*-darwin'))
     (pyversion / 'Resources').mkdir()
     shutil.copyfile(version / 'Resources/Info.plist', pyversion / 'Resources/Info.plist')
     framework = pyroot / 'Python.framework'
@@ -145,6 +153,9 @@ def main():
     contexts = {engine: engine, python_exe: python_exe, python_library: python_exe}
     for source, destination in list(mapping.items()):
         copy_fresh(source, destination)
+    if args.distribution:
+        # Remove linker debug records containing local object file paths.
+        command('xcrun', 'strip', '-S', engine_target)
     for target in (pyversion / 'lib/python3.14').rglob('*'):
         if target.is_file() and not target.is_symlink() and macho(target):
             source = (stdlib / target.relative_to(pyversion / 'lib/python3.14')).resolve()
@@ -207,8 +218,11 @@ def main():
         # retain Homebrew's relative paths that can also escape the app bundle.
         for search in rpaths(destination):
             command('install_name_tool', '-delete_rpath', search, destination)
+    signing = ['/usr/bin/codesign', '--force', '--sign', args.identity]
+    if args.distribution:
+        signing += ['--options', 'runtime', '--timestamp']
     for destination in sorted(set(mapping.values()), key=lambda p: len(p.parts), reverse=True):
-        invocation = ['codesign', '--force', '--sign', args.identity]
+        invocation = signing.copy()
         if destination == engine_target:
             invocation += ['--entitlements', entitlements]
         command(*invocation, destination)
@@ -220,7 +234,7 @@ def main():
                 raise RuntimeError(f'Nonportable load command in {destination}: {dependency}')
             if not (destination.parent / dependency[len('@loader_path/'):]).resolve().is_file():
                 raise RuntimeError(f'Missing bundled dependency in {destination}: {dependency}')
-    command('codesign', '--force', '--sign', args.identity, framework)
+    command(*signing, framework)
     command('codesign', '--verify', '--deep', '--strict', framework)
     engine_resources = args.engine_resources
     if engine_resources is None:
