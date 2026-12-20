@@ -486,15 +486,24 @@ class Session:
                "asset_error":self.jobs.error,"error":self.last_error}
         # A publisher backlog can expire the display pair as well as the
         # camera. Identify an elapsed race sample separately from a real pause.
-        if (phase=="paused" and pose.get("status")=="race" and self.wait_missed
+        waiting_for_race=(not ready and pose.get("status")=="race"
                 and not (attract or self.stop or self.last_error or self.jobs.error or self.sky_error)
                 and self.assets and self.assets["epoch"]==self.race_epoch
-                and pose.get("camera") and not pose.get("flags",0)&0x40):
+                and pose.get("camera") and not pose.get("flags",0)&0x40)
+        if waiting_for_race and phase=="paused" and self.wait_missed:
             value["race_pose_expired"]=True
-            if (fresh_display(self.frame,self.overlay_metadata,now)
-                    and self.overlay_metadata and self.overlay_metadata.get("complete") is True
-                    and self.overlay_metadata.get("coverage_profile")==HUD_PROFILE):
+        if (waiting_for_race and self.frame and self.overlay_metadata
+                and self.overlay_metadata.get("complete") is True
+                and self.overlay_metadata.get("coverage_profile")==HUD_PROFILE):
+            if value.get("race_pose_expired") and fresh_display(self.frame,self.overlay_metadata,now):
                 value["camera_wait_missed"]=True
+            elif phase=="race" and self.api.frame_sync and 0<=age<=.15:
+                # A new synchronized camera can arrive before the HUD. Only
+                # signal an expired pair that was coherent at capture time.
+                stamp=self.frame.get("capture_ns")
+                if (type(stamp) is int and now-stamp>DISPLAY_MAX_AGE_NS
+                        and fresh_display(self.frame,self.overlay_metadata,stamp)):
+                    value["display_wait_missed"]=True
         if ready:
             value["scene_dir"]=str(Path(self.assets["scene"]).parent);value["cars_dir"]=str(Path(self.assets["cars"]).parent)
         if not ready:return value

@@ -165,6 +165,13 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         s.liveSceneOnly=false;
         const bool first=source.skyKind=="s1";
         const auto game=first?RaceGame::Screamer:(source.screamer2?RaceGame::Screamer2:RaceGame::Rally);
+        auto submit=[&](const LiveFrame &frame,double now){
+            s.liveFrames={frame};s.liveClockOffset=nowSeconds()-now;
+            auto command=[renderer encodeTo:target drawable:nil];
+            [command waitUntilCompleted];
+            check(!command||command.status==MTLCommandBufferStatusCompleted,"Stall replay GPU error");
+            return command!=nil;
+        };
         auto draw=[&](double now,double sample,double published,bool expired=false){
             LiveFrame frame=source;
             frame.sampleAt=frame.pose.t=sample;frame.publishedAt=published;
@@ -174,11 +181,7 @@ int main(int argc,const char **argv){@autoreleasepool{try{
                 frame.mode="framebuffer";frame.hasCamera=false;frame.hudComplete=false;
                 frame.worldScene.clear();frame.carsScene.clear();frame.assetsEpoch.clear();
             }
-            s.liveFrames={frame};s.liveClockOffset=nowSeconds()-now;
-            auto command=[renderer encodeTo:target drawable:nil];
-            [command waitUntilCompleted];
-            check(!command||command.status==MTLCommandBufferStatusCompleted,"Stall replay GPU error");
-            return command!=nil;
+            return submit(frame,now);
         };
         check(draw(1.03,1.,1.01)&&s.liveNative,"No complete frame before stall");
         auto frames=s.frames,fallback=s.fallbackFrames,held=s.feedHolds;
@@ -189,6 +192,20 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         }
         check(s.feedHolds==held+14&&s.frames==frames&&s.fallbackFrames==fallback&&
               !s.liveNative&&!s.liveAssetsReady,"Held camera counted as a fresh frame");
+        if(source.screamer2){
+            // Feed the real parser the first recovery update, before the S2
+            // bridge has a matching display to publish with the new camera.
+            NSMutableDictionary *pending=[jsonFile(fixture) mutableCopy];
+            pending[@"mode"]=@"framebuffer";pending[@"status"]=@"race";
+            pending[@"sample_monotonic_ns"]=@2640000000;
+            pending[@"published_monotonic_ns"]=@2650000000;
+            pending[@"display_wait_missed"]=@YES;pending[@"assets_ready"]=@NO;
+            pending[@"assets"]=NSNull.null;[pending removeObjectForKey:@"hud"];
+            auto waiting=liveFrameFromJSON(pending,fixture.stringByDeletingLastPathComponent);
+            check(!submit(waiting,2.655)&&s.feedHolds==held+15&&
+                  s.frames==frames&&s.fallbackFrames==fallback&&!s.liveNative&&!s.liveAssetsReady,
+                  "S2 camera replaced widescreen before the dashboard recovered");
+        }
         check(draw(2.67,2.64,2.66)&&s.liveNative&&!s.holdingCamera,"First fresh pose did not resume");
         check(!draw(2.82,2.64,2.66),"Second stall not detected");
         check(draw(3.2,2.64,2.66)&&s.fallbackFrames==fallback+1,"Dead publisher suppressed fallback");

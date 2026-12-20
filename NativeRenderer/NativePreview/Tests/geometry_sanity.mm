@@ -313,10 +313,28 @@ static void checkFeedGaps(NSDictionary *camera) {
     [j removeObjectForKey:@"assets"];[j removeObjectForKey:@"hud"];
     assert(gap.hold(england,sample(),1.29,1.31));
     assert(!gap.hold(england,sample(),1.28,1.33)); // publication went backwards
+    // A synchronized S2 camera can recover one poll ahead of its display.
+    j[@"status"]=@"race";[j removeObjectForKey:@"race_pose_expired"];
+    j[@"sample_monotonic_ns"]=@1320000000;
+    j[@"published_monotonic_ns"]=@1330000000;
+    assert(!gap.hold(england,sample(),1.33,1.34)); // no confirmation
+    j[@"display_wait_missed"]=@YES;
+    const auto pending=sample();
+    assert(!RaceFeedGap{}.hold(england,pending,1.33,1.34));
+    assert(!RaceFeedGap{}.hold(england,pending,1.33,1.50)); // aging cannot initiate a hold
+    assert(!england.canHold(pending,.02,.01,true)); // ordinary S2 timeout stays bounded
+    assert(gap.hold(england,pending,1.33,1.34));
+    j[@"camera_mode"]=@3;
+    assert(!gap.hold(england,sample(),1.33,1.35));
+    j[@"camera_mode"]=@6;
     for(id flags in @[@0x41,@0x81,NSNull.null]){
         j[@"race_flags"]=flags;
-        assert(!gap.hold(england,sample(),1.3,1.33));
+        assert(!gap.hold(england,sample(),1.33,1.35));
     }
+    j[@"race_flags"]=@1;[j removeObjectForKey:@"display_wait_missed"];
+    j[@"mode"]=@"race";j[@"assets"]=@{@"epoch":@"track1"};
+    j[@"hud"]=@{@"complete":@YES,@"rects":@[@{@"x":@0,@"y":@0,@"width":@8,@"height":@8}]};
+    assert(england.matches(sample())&&!gap.hold(england,sample(),1.35,1.36));
 }
 
 static void checkLiveReader() {

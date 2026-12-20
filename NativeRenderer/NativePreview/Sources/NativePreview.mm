@@ -203,7 +203,9 @@ struct RaceFeedGap {
             return false;
         // Never delay a usable camera. Only an existing hold may wait for
         // the matching dashboard on the first fresh pose after starvation.
-        if(now-next.captured<.150 && !(active && next.update==RaceUpdate::DisplayPending))return false;
+        if(next.update==RaceUpdate::DisplayPending){
+            if(!active || next.captured<=shown.captured)return false;
+        }else if(now-next.captured<.150)return false;
         // A sequence of fresh timeout notifications cannot start a hold.
         // Once started, tolerate intermittent progress while the backlog clears.
         if(!active && now-published<late)return false;
@@ -667,7 +669,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
                           frame.hudComplete && frame.assetsEpoch==scene;
         const bool missed=!screamer && frame.mode=="framebuffer" && frame.status=="paused" &&
                           [j[@"camera_wait_missed"] isEqual:@YES];
-        const bool pending=rally && frame.mode=="framebuffer" && frame.status=="race" &&
+        const bool pending=(rally||s2Race) && frame.mode=="framebuffer" && frame.status=="race" &&
                            [j[@"display_wait_missed"] isEqual:@YES];
         const bool expired=frame.mode=="framebuffer" &&
             ((screamer && frame.status=="race" && frame.publishedAt-frame.sampleAt>=.150) ||
