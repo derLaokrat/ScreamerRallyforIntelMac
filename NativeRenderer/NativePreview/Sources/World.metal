@@ -164,18 +164,25 @@ fragment float4 dashboardSideFragment(FramebufferOut v [[stage_in]],
     trim.rgb *= 1.0 - 0.60 * smoothstep(0.0, 1.0, distance);
     return trim;
 }
+// Blend the two ends over the same longitude in both views. A small
+// vertical inset keeps the horizon and clouds inside the chosen bank.
+float3 courseSky(texture2d<float> tex,float2 uv,float bank) {
+    constexpr sampler sky(coord::normalized,filter::linear,address::clamp_to_edge);
+    float x=fract(uv.x+.5f)-.5f;
+    float y=clamp(uv.y,.002f,.998f);
+    if(bank==3.f || bank==4.f){
+        // The original backdrop is square with the top ~40% off screen
+        // at level pitch. Each new strip is a 2:1 landscape.
+        y=(bank==3.f?0.f:.5f)+.009f+.482f*powr(y,1.7f);
+    }else if(bank==5.f)y=clamp((y-.30f)/.70f,.002f,.998f);
+    float3 left=tex.sample(sky,float2(.966f+.932f*x,y),level(0.f)).rgb;
+    float3 right=tex.sample(sky,float2(.034f+.932f*x,y),level(0.f)).rgb;
+    return mix(left,right,smoothstep(-.036f,.036f,x));
+}
+
 fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4 &color [[buffer(0)]],constant Uniforms &u [[buffer(1)]],texture2d<float> tex [[texture(0)]],sampler sampling [[sampler(0)]]) {
     float4 result=color.a>=0 ? color : float4(tex.sample(sampling,v.uv).rgb,1);
-    if(color.a< -1.5f){
-        // Cross the panorama wrap with a short region sampled from both
-        // edges. Use the same normalized mapping for the mirror and front.
-        float u=fract(v.uv.x+.5f)-.5f;
-        float y=clamp(v.uv.y,.002f,.998f);
-        constexpr sampler sky(coord::normalized,filter::linear,address::clamp_to_edge);
-        float3 left=tex.sample(sky,float2(.966f+.932f*u,y),level(0.f)).rgb;
-        float3 right=tex.sample(sky,float2(.034f+.932f*u,y),level(0.f)).rgb;
-        result.rgb=mix(left,right,smoothstep(-.036f,.036f,u));
-    }
+    if(color.a< -1.5f)result.rgb=courseSky(tex,v.uv,-color.a);
     return float4(conditionsSkyRGB(result.rgb,u.conditions),result.a);
 }
 
@@ -217,7 +224,8 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
         float3 worldRay=(float4(-ray,0.f)*u.reflectionWorldToView).xyz;
         float2 coord=float2(atan2(worldRay.x,worldRay.z+.00001f)/6.2831853f+.5f,
                             clamp(.85f-.83f*worldRay.y,.002f,.998f));
-        float3 skyTint=panorama.sample(wrap,coord,level(0.f)).rgb;
+        float bank=-u.reflectionScroll.w;
+        float3 skyTint=bank>1.5f?courseSky(panorama,coord,bank):panorama.sample(wrap,coord,level(0.f)).rgb;
         float coverage=smoothstep(.015f,.38f,worldRay.y);
         reflected=mix(reflected,skyTint,coverage*(.23f+.15f*grazing));
     }
@@ -262,6 +270,7 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
                 texture2d<float> building [[texture(2)]],texture2d<float> ground [[texture(3)]],
                 texture2d<float> hillside [[texture(4)]],texture2d<float> woodland [[texture(5)]],
                 texture2d<float> crowd [[texture(6)]],constant uint &role [[buffer(0)]],
+                constant uint2 &chartInfo [[buffer(1)]],
                 uint2 gid [[thread_position_in_grid]]) {
     float2 size=float2(output.get_width(),output.get_height());
     if(any(float2(gid)>=size))return;
@@ -290,10 +299,13 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         float mask=smoothstep(.015f,.12f,contrast)*(1.f-smoothstep(.32f,.73f,contrast));
         float3 edge=clamp(.52f*(color-mean.rgb),-.064f,.064f);
         float green=smoothstep(.008f,.076f,low.g-max(low.r*.87f,low.b));
-        float2 chart=mix(float2(1,0),float2(0,1),step(.036f,low.r-low.b));
-        float3 grit=chinaTile(ground,chart,uv)-chinaTile(ground,chart,uv,3.f);
-        float3 leaves=hillside.sample(atlas,uv,level(.5f)).rgb-hillside.sample(atlas,uv,level(3.5f)).rgb;
-        float detail=luminanceChina(mix(grit,leaves,green));
+        float2 wall=float2(1,chartInfo.y),organic=float2(0,chartInfo.y);
+        float3 grit=chinaTile(ground,wall,uv)-chinaTile(ground,wall,uv,3.4f);
+        float3 leaves=chinaTile(ground,organic,uv)-chinaTile(ground,organic,uv,3.4f);
+        float arid=smoothstep(.08f,.30f,low.r-low.b);
+        float foliage=chartInfo.x==1 ? smoothstep(.50f,.84f,brightness) :
+                       chartInfo.x==5 ? 1.f-arid : chartInfo.x==6 ? 0.f : green;
+        float detail=luminanceChina(mix(grit,leaves,foliage));
         float3 enhanced=color+edge+mask*clamp(detail,-.16f,.16f)*(.25f+brightness*.52f);
         float opacity=original.a;
         if(role==22){
@@ -370,7 +382,15 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         float3 dirt=chinaTile(ground,float2(0,0),uv);
         float3 avg=chinaTile(ground,float2(0,0),uv,3.f);
         float clay=smoothstep(.045f,.24f,low.r-low.b)*smoothstep(-.04f,.07f,low.r-low.g);
-        hd+=clay*(dirt-avg)*.85f;
+        if(chartInfo.x==2)hd+=clay*(dirt-avg)*.85f;
+        else {
+            float2 tile=float2(0,chartInfo.y);
+            float3 relief=chinaTile(ground,tile,uv)-chinaTile(ground,tile,uv,3.f);
+            float vegetation=smoothstep(.005f,.09f,low.g-max(low.r*.90f,low.b));
+            float soil=chartInfo.x==1?smoothstep(.42f,.8f,brightness):
+                       chartInfo.x==5?clay:chartInfo.x==6?.7f:vegetation;
+            hd+=clamp(luminanceChina(relief),-.15f,.15f)*soil*.78f;
+        }
     }else if(role==2 || role==3 || role==4 || role==9){
         float2 quadrant=role==3 ? float2(1,0) : role==4 ? float2(1,1) : float2(0,1);
         float3 sampleRGB=role==2 ? chinaTile(building,quadrant,uv) : chinaTile(ground,quadrant,uv);
@@ -405,29 +425,6 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         hd=color+clamp(.8f*(color-low),-.14f,.14f);
     }
     output.write(float4(mix(color,hd,weight),original.a),gid);
-}
-
-// Periodic in longitude. The original day/night colors and the hard
-// horizon are retained. Only low-contrast sky receives cloud structure.
-kernel void rallyPanorama(texture2d<float> source [[texture(0)]],
-                          texture2d<float> clouds [[texture(1)]],
-                          texture2d<float,access::write> output [[texture(2)]],
-                          uint2 gid [[thread_position_in_grid]]) {
-    if(gid.x>=output.get_width() || gid.y>=output.get_height())return;
-    constexpr sampler ring(coord::normalized,filter::linear,s_address::repeat,t_address::clamp_to_edge);
-    constexpr sampler mirror(coord::normalized,filter::linear,mip_filter::linear,address::mirrored_repeat);
-    float2 uv=(float2(gid)+.5f)/float2(output.get_width(),output.get_height());
-    float2 dx=float2(1.f/source.get_width(),0),dy=float2(0,1.f/source.get_height());
-    float3 mid=source.sample(ring,uv,level(0.f)).rgb;
-    float3 l=source.sample(ring,uv-dx,level(0.f)).rgb, r=source.sample(ring,uv+dx,level(0.f)).rgb;
-    float3 t=source.sample(ring,uv-dy,level(0.f)).rgb, b=source.sample(ring,uv+dy,level(0.f)).rgb;
-    float3 laplacian=mid-.25f*(l+r+t+b);
-    float3 rgb=mid+clamp(.47f*laplacian,-.045f,.045f);
-    float sky=(1.f-smoothstep(.38f,.68f,uv.y))*(1.f-smoothstep(.07f,.29f,length(l-r)+length(t-b)));
-    float2 p=uv*float2(2.f,.74f);
-    float grain=luminanceChina(clouds.sample(mirror,p,level(0.f)).rgb-clouds.sample(mirror,p,level(4.f)).rgb);
-    rgb+=sky*clamp(grain,-.14f,.14f)*min(.45f,luminanceChina(mid)*.72f);
-    output.write(float4(rgb,1.f),gid);
 }
 
 // Reconstruct at output resolution. Favor the diagonal whose endpoints

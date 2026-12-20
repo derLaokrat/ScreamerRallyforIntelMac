@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-
 struct RallyScenery {
-    id<MTLTexture> day=nil,night=nil,clouds=nil;
-    id<MTLComputePipelineState> panorama=nil;
+    id<MTLTexture> day=nil,night=nil;
     NSUInteger materials=0,effects=0;
     int track=-1;
+    bool pairedSky=false;
 };
 
 // The world ID belongs to the loaded bank. Never infer the course from
@@ -37,6 +36,26 @@ static NSUInteger detailCost(NSUInteger w,NSUInteger h,NSUInteger scale) {
     for(w*=scale,h*=scale;;w=std::max<NSUInteger>(1,w/2),h=std::max<NSUInteger>(1,h/2)){
         total+=4*w*h;
         if(w==1 && h==1)return total;
+    }
+}
+
+// Course order is the original zero-based race index. Each outdoor
+// painting contains its day bank above the corresponding night bank.
+struct CourseArt {
+    NSString *sky;
+    NSString *materials;
+    unsigned row;
+};
+static CourseArt courseArt(int track) {
+    switch(track){
+        case 0:return {@"downs.png",@"hinterland.png",0};
+        case 1:return {@"alpine.png",@"hinterland.png",1};
+        case 2:return {@"karst.png",@"outdoors.png",0};
+        case 3:return {@"rockies.png",@"woodlands.png",0};
+        case 4:return {@"lowlands.png",@"woodlands.png",1};
+        case 5:return {@"mesas.png",@"badlands.png",0};
+        case 6:return {@"floodlights.png",@"badlands.png",1};
+        default:return {nil,nil,0};
     }
 }
 
@@ -97,21 +116,19 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
             if(accepted)requests.emplace(index,b.rallyEffect);
         });
     }
-    if(track==2){
-        result.day=rallyTile(@"karst.png",loader);
-        result.night=rallyTile(@"moonlight.png",loader);
-        if(!result.day || !result.night)return {};
-    }else{
-        // Borrow only the small-scale cloud contrast from the upper sky.
-        // Terrain and color come from the local panorama on each track.
-        result.clouds=rallyTile(@"karst.png",loader);
-        auto function=[library newFunctionWithName:@"rallyPanorama"];
-        if(function && result.clouds)
-            result.panorama=[queue.device newComputePipelineStateWithFunction:function error:nil];
-    }
+    const auto spec=courseArt(track);
+    result.day=rallyTile(spec.sky,loader,false);
+    result.pairedSky=track!=2 && track!=6;
+    if(result.pairedSky)result.night=result.day;
+    else if(track==2)result.night=rallyTile(@"moonlight.png",loader);
+    if(!result.day || (track!=6 && !result.night))return {};
+    // Bind the current course's charts. Only China uses the building,
+    // silhouette and spectator replacement paths.
+    auto ground=rallyTile(spec.materials,loader,false);
+    if(!ground)return {};
     NSMutableArray *art=[NSMutableArray array];
-    for(NSString *name in @[@"courtyard.png",@"outdoors.png",@"hillside.png",@"woodland.png",@"spectators.png"]){
-        auto tex=rallyTile(name,loader,false);
+    for(NSString *name in @[@"courtyard.png",spec.materials,@"hillside.png",@"woodland.png",@"spectators.png"]){
+        auto tex=track!=2 || [name isEqual:spec.materials]?ground:rallyTile(name,loader,false);
         if(!tex)return {};
         [art addObject:tex];
     }
@@ -124,6 +141,8 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
     if(!encoder)return {};
     [encoder setComputePipelineState:pipeline];
     for(NSUInteger n=0;n<art.count;++n)[encoder setTexture:art[n] atIndex:n+2];
+    uint32_t chart[2]={static_cast<uint32_t>(track),spec.row};
+    [encoder setBytes:chart length:sizeof(chart) atIndex:1];
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *pending=[NSMutableDictionary dictionary];
     NSUInteger bytes=0;
     for(const auto &[index,role]:requests){
