@@ -224,7 +224,7 @@ float3 chinaTile(texture2d<float> sheet,float2 origin,float2 uv,float lod=0.f){
     return sheet.sample(atlas,origin*.5f+.014f+.472f*uv,level(lod)).rgb;
 }
 float luminanceChina(float3 c){return dot(c,float3(.26f,.63f,.11f));}
-kernel void chinaMaterial(texture2d<float> base [[texture(0)]],
+kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
                 texture2d<float, access::write> output [[texture(1)]],
                 texture2d<float> building [[texture(2)]],texture2d<float> ground [[texture(3)]],
                 texture2d<float> hillside [[texture(4)]],texture2d<float> woodland [[texture(5)]],
@@ -243,6 +243,66 @@ kernel void chinaMaterial(texture2d<float> base [[texture(0)]],
     float2 border=min(1.f-uv,uv)*size;
     float weight=smoothstep(.5f,10.f,min(border.x,border.y));
     float3 hd=sharp;
+    if(role==21 || role==22){
+        // Reconstruct local detail from the original material at each UV.
+        // Broad color and text survive. Add surface grain primarily in
+        // already textured areas, never across a high-contrast sign edge.
+        float2 d=1.f/float2(base.get_width(),base.get_height());
+        float4 left=base.sample(atlas,uv-float2(d.x,0),level(0.f));
+        float4 right=base.sample(atlas,uv+float2(d.x,0),level(0.f));
+        float4 top=base.sample(atlas,uv-float2(0,d.y),level(0.f));
+        float4 bottom=base.sample(atlas,uv+float2(0,d.y),level(0.f));
+        float4 mean=.25f*(left+right+top+bottom);
+        float contrast=max(length(left.rgb-right.rgb),length(top.rgb-bottom.rgb));
+        float mask=smoothstep(.015f,.12f,contrast)*(1.f-smoothstep(.32f,.73f,contrast));
+        float3 edge=clamp(.52f*(color-mean.rgb),-.064f,.064f);
+        float green=smoothstep(.008f,.076f,low.g-max(low.r*.87f,low.b));
+        float2 chart=mix(float2(1,0),float2(0,1),step(.036f,low.r-low.b));
+        float3 grit=chinaTile(ground,chart,uv)-chinaTile(ground,chart,uv,3.f);
+        float3 leaves=hillside.sample(atlas,uv,level(.5f)).rgb-hillside.sample(atlas,uv,level(3.5f)).rgb;
+        float detail=luminanceChina(mix(grit,leaves,green));
+        float3 enhanced=color+edge+mask*clamp(detail,-.16f,.16f)*(.25f+brightness*.52f);
+        float opacity=original.a;
+        if(role==22){
+            // Use alpha for coverage only. Carry nearby colors into keyed
+            // pixels before mip generation to avoid dark fringes at distance.
+            float3 fringe=max(max(left.rgb,right.rgb),max(top.rgb,bottom.rgb));
+            enhanced=mix(fringe,enhanced,smoothstep(.20f,.92f,opacity));
+            opacity=smoothstep(.18f,.82f,mix(opacity,mean.a,.14f));
+        }
+        output.write(float4(mix(color,enhanced,weight),opacity),gid);
+        return;
+    }
+    if(role==23 || role==25){
+        // Reconstruct the penumbra and original modulate-2x headlight
+        // intensity. The source's half-gray neutral must stay neutral.
+        float2 stepUV=1.f/float2(base.get_width(),base.get_height());
+        float4 blur=0.f;
+        for(int i=-2;i<=2;++i)for(int j=-2;j<=2;++j){
+            float w=float((3-abs(i))*(3-abs(j)))/81.f;
+            blur+=base.sample(atlas,uv+stepUV*float2(i,j),level(0.f))*w;
+        }
+        if(role==23){
+            float a=mix(blur.a,original.a,smoothstep(.18f,.8f,original.a)*.58f);
+            float rim=min(min(uv.x,uv.y),min(1.f-uv.x,1.f-uv.y));
+            output.write(float4(original.rgb,saturate(a*(1.01f+.035f*a))*smoothstep(0.f,.036f,rim)),gid);
+        }else{
+            float3 lamp=mix(original.rgb,blur.rgb,.77f);
+            float strength=smoothstep(.56f,.88f,luminanceChina(lamp));
+            float3 warm=float3(.010f,.001f,-.016f)*strength;
+            output.write(float4(mix(color,lamp+warm,weight),original.a),gid);
+        }
+        return;
+    }
+    if(role==24){
+        // The original tire marks are short triangles. Keep their endpoints
+        // and depth and add a fine streak along the authored travel axis.
+        float2 p=float2(uv.x,uv.y*.18f+.38f);
+        float bands=chinaTile(ground,float2(0,0),p).r-chinaTile(ground,float2(0,0),p,3.f).r;
+        float flecks=chinaTile(ground,float2(0,0),uv).r-chinaTile(ground,float2(0,0),uv,2.f).r;
+        output.write(float4(color+weight*clamp(bands*.38f+flecks*.25f,-.065f,.065f),original.a),gid);
+        return;
+    }
     if(role==19){
         // Straight-alpha dust has a small number of opacity steps. Average
         // neighboring coverage in source space without darkening its rim.
@@ -312,4 +372,27 @@ kernel void chinaMaterial(texture2d<float> base [[texture(0)]],
         hd=color+clamp(.8f*(color-low),-.14f,.14f);
     }
     output.write(float4(mix(color,hd,weight),original.a),gid);
+}
+
+// Periodic in longitude. The original day/night colors and the hard
+// horizon are retained. Only low-contrast sky receives cloud structure.
+kernel void rallyPanorama(texture2d<float> source [[texture(0)]],
+                          texture2d<float> clouds [[texture(1)]],
+                          texture2d<float,access::write> output [[texture(2)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    if(gid.x>=output.get_width() || gid.y>=output.get_height())return;
+    constexpr sampler ring(coord::normalized,filter::linear,s_address::repeat,t_address::clamp_to_edge);
+    constexpr sampler mirror(coord::normalized,filter::linear,mip_filter::linear,address::mirrored_repeat);
+    float2 uv=(float2(gid)+.5f)/float2(output.get_width(),output.get_height());
+    float2 dx=float2(1.f/source.get_width(),0),dy=float2(0,1.f/source.get_height());
+    float3 mid=source.sample(ring,uv,level(0.f)).rgb;
+    float3 l=source.sample(ring,uv-dx,level(0.f)).rgb, r=source.sample(ring,uv+dx,level(0.f)).rgb;
+    float3 t=source.sample(ring,uv-dy,level(0.f)).rgb, b=source.sample(ring,uv+dy,level(0.f)).rgb;
+    float3 laplacian=mid-.25f*(l+r+t+b);
+    float3 rgb=mid+clamp(.47f*laplacian,-.045f,.045f);
+    float sky=(1.f-smoothstep(.38f,.68f,uv.y))*(1.f-smoothstep(.07f,.29f,length(l-r)+length(t-b)));
+    float2 p=uv*float2(2.f,.74f);
+    float grain=luminanceChina(clouds.sample(mirror,p,level(0.f)).rgb-clouds.sample(mirror,p,level(4.f)).rgb);
+    rgb+=sky*clamp(grain,-.14f,.14f)*min(.45f,luminanceChina(mid)*.72f);
+    output.write(float4(rgb,1.f),gid);
 }
