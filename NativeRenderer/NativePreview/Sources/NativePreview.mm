@@ -908,7 +908,10 @@ struct State {
     id<MTLRenderPipelineState> framebufferPipeline;
     id<MTLRenderPipelineState> presentationPipeline;
     id<MTLRenderPipelineState> hdResolve,hdOverlay,hdMenu;
-    id<MTLTexture> hdTarget,interior;
+    id<MTLTexture> hdTarget,interior,reflectionMap;
+    id<MTLComputePipelineState> captureScenery;
+    bool reflectedScene=false;
+    unsigned contactWheels=0;
     NSInteger dialLayer=-1;
     id<MTLSamplerState> roadSampler;
     bool hdAAActive=false,hdInterfaceActive=false;
@@ -1315,6 +1318,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             return pass.fragmentFunction?[s.device newRenderPipelineStateWithDescriptor:pass error:nil]:nil;
         };
         s.interior=rallyTile(@"interior.png",loader,false);
+        id<MTLFunction> capture=[library newFunctionWithName:@"rallyCaptureScenery"];
+        if(capture)s.captureScenery=[s.device newComputePipelineStateWithFunction:capture error:nil];
         s.hdMenu=hd(@"rallyMenuFragment");
         s.hdResolve=hd(@"rallyResolve");
     }
@@ -1621,7 +1626,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     s.renderWidth=target.width;s.renderHeight=target.height;
     if (!s.depthTexture || s.depthTexture.width!=target.width || s.depthTexture.height!=target.height) {
         MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:target.width height:target.height mipmapped:NO];
-        d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;s.depthTexture=[s.device newTextureWithDescriptor:d];
+        d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;
+        if(hdTracksRequested)d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+        s.depthTexture=[s.device newTextureWithDescriptor:d];
     }
     float aspect=(float)target.width/(float)target.height;
     LiveFrame latest,source;double liveOffset=0;
@@ -1708,6 +1715,21 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     }else if(!plan.antialias && !s.holdingCamera){
         s.hdTarget=nil;
     }
+    s.reflectedScene=false;s.contactWheels=0;
+    // The color+linear depth snapshot has one quarter as many pixels as the
+    // world target. Use only this frame, never the previous HUD or menu.
+    if(s.hdAAActive && s.hdPanes && s.captureScenery && s.liveNative){
+        NSUInteger w=(target.width+1)/2,h=(target.height+1)/2;
+        if(s.reflectionMap.width!=w || s.reflectionMap.height!=h){
+            s.reflectionMap=nil;
+            if(w && h && w<=(32u*1024u*1024u/8u)/h){
+                auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w height:h mipmapped:NO];
+                d.storageMode=MTLStorageModePrivate;
+                d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+                s.reflectionMap=[s.device newTextureWithDescriptor:d];
+            }
+        }
+    }else if(!s.holdingCamera)s.reflectionMap=nil;
     // A camera resample can entirely skip one effect emission. Bracket the
     // original actor ticks independently, using the same playback timestamp.
     const auto &actors=s.replayActors.empty()?samples:s.replayActors;
@@ -1819,9 +1841,31 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 else s.visibleCars++;
             }
         }
+        // The existing suspension pose is the only source of tire placement.
+        // Group contacts by car so distant fragments can skip four wheels.
+        struct ContactGroup {float4 center,wheels[4];};
+        struct Contacts {float4 info;ContactGroup groups[6];} contacts{};
+        unsigned groupCount=0;
+        if(s.hdTerrainBatches)for(size_t i=0;i<s.cars.size() && groupCount<6;i++){
+            if(!carVisible[i] || s.cars[i].effect)continue;
+            const auto &center=carMatrices[i].columns[3];
+            if(simd_distance(center.xyz,eye)>18000.f)continue;
+            ContactGroup group{};group.center=center;unsigned count=0;
+            for(const auto &[slot,part]:s.cars[i].captured.parts){
+                if(!part.wheel || count==4)continue;
+                auto transform=partTransforms[i].find(slot);
+                if(transform!=partTransforms[i].end())group.wheels[count++]=transform->second.columns[3];
+            }
+            if(count==4)contacts.groups[groupCount++]=group;
+        }
+        contacts.info.x=(float)groupCount;
+        if(!rear)s.contactWheels=4*groupCount;
+        bool capture=!rear && s.reflectionMap && s.liveNative && s.hdAAActive && s.hdPanes &&
+                     s.visibleCars && !s.fogActive && !s.originalFog;
+        float4 sceneRegion={0,0,0,0};
         MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture=worldTarget;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
-        pass.depthAttachment.texture=s.depthTexture;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionDontCare;pass.depthAttachment.clearDepth=1;
+        pass.depthAttachment.texture=s.depthTexture;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=capture?MTLStoreActionStore:MTLStoreActionDontCare;pass.depthAttachment.clearDepth=1;
         if(rear){
             [e endEncoding];
             pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
@@ -1888,6 +1932,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         [e setCullMode:worldCullMode(s.cullBackFaces,false)];
         if(!rear)s.reflectionDraws=0;
         [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
+        if(s.hdTerrainBatches)[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
         auto batchModel=[&](const Batch &b)->float4x4{
             if(b.instance<0)return placementAt(b.placements,worldClock.value_or(0));
             return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
@@ -1927,6 +1972,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 bool outdoor=reflectionSky && (env.reflectionTextures.empty() ||
                                               index==env.reflectionTextures.front());
                 [e setFragmentTexture:outdoor?reflectionSky:s.whiteTexture atIndex:2];
+                [e setFragmentTexture:sceneRegion.z>0?s.reflectionMap:s.whiteTexture atIndex:3];
+                [e setFragmentBytes:&sceneRegion length:sizeof(sceneRegion) atIndex:2];
                 uniforms.reflectionScroll.w=outdoor?-reflectionBank:0.f;
                 [e setFragmentSamplerState:s.skySampler atIndex:1];
                 if(!rear)s.reflectionDraws++;
@@ -1946,7 +1993,36 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
             [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:s.indexBuffer indexBufferOffset:(NSUInteger)b.first*4];
         };
-        if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend&&!b.decalBias)drawBatch(b);
+        if(capture){
+            // Split the existing opaque pass at the world/actor boundary.
+            // No duplicate geometry and no read/write alias with the target.
+            for(const auto &b:s.batches)if(b.instance<0 && !b.blend && !b.decalBias)drawBatch(b);
+            [e endEncoding];
+            auto compute=[cb computeCommandEncoder];
+            if(compute){
+                [compute setComputePipelineState:s.captureScenery];
+                [compute setTexture:worldTarget atIndex:0];
+                [compute setTexture:s.depthTexture atIndex:1];
+                [compute setTexture:s.reflectionMap atIndex:2];
+                float2 depthTerms={projection.columns[3].z,projection.columns[2].z};
+                [compute setBytes:&depthTerms length:sizeof(depthTerms) atIndex:0];
+                [compute dispatchThreads:MTLSizeMake(s.reflectionMap.width,s.reflectionMap.height,1)
+                   threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+                [compute endEncoding];
+                sceneRegion=(float4){(float)viewport.originX,(float)viewport.originY,(float)viewport.width,(float)viewport.height};
+                s.reflectedScene=true;
+            }
+            pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
+            pass.depthAttachment.loadAction=MTLLoadActionLoad;
+            pass.depthAttachment.storeAction=MTLStoreActionDontCare;
+            e=[cb renderCommandEncoderWithDescriptor:pass];
+            [e setViewport:viewport];
+            [e setFrontFacingWinding:worldWinding(rear)];
+            [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];
+            [e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];
+            if(s.hdTerrainBatches)[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
+            for(const auto &b:s.batches)if(b.instance>=0 && !b.blend && !b.decalBias)drawBatch(b);
+        }else if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend&&!b.decalBias)drawBatch(b);
         // Road overlays test against the opaque track, without occluding smoke.
         if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.decalBias)drawBatch(b);
         std::vector<const Batch *> transparent;
@@ -2178,6 +2254,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);
     result[@"hd_car_textures"]=@(s.hdCarTextures);
     result[@"hd_tread_batches"]=@(s.hdTreads);
+    result[@"hd_contact_wheels"]=@(s.contactWheels);
+    result[@"hd_scene_reflections"]=@(s.reflectedScene);
     result[@"hd_window_batches"]=@(s.hdPanes);
     result[@"conditions_night_weight"]=@(s.conditionsWeights.x);result[@"conditions_fog_weight"]=@(s.conditionsWeights.y);
     result[@"conditions_applied"]=@(s.conditionsApplied);result[@"conditions_physics"]=@"visual only; original clocks and handling unchanged";
