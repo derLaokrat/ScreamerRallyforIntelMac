@@ -17,6 +17,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import import_game as importer
 
+packaging = Path(__file__).resolve().parents[1] / 'Tools/Packaging'
+with patch.object(sys, 'path', [str(packaging), *sys.path]):
+    from build_personal import copy_content
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -102,6 +106,33 @@ class Imports(unittest.TestCase):
                 self.assertEqual(importer.inventory(source), before)
                 self.assertNotIn('source', manifest)
                 self.assertTrue((self.destination / 'SelectionBackground.png').read_bytes().startswith(b'\x89PNG'))
+
+    def test_private_copy_is_portable_without_import_or_saves(self):
+        for game in self.profiles:
+            with self.subTest(game=game):
+                self.destination = self.root / ('support-' + game) / 'Content'
+                manifest = self.import_fixture(game, self.fixture(game))
+                (self.destination.parent / 'LaunchOptions.json').write_text('{}')
+                resources = self.root / (game + '.app') / 'Contents/Resources'
+                resources.mkdir(parents=True)
+                copy_content(game, self.destination, resources)
+                self.destination.rename(self.destination.with_name('unavailable'))
+                self.assertEqual(importer.validate(game, resources, deep=True), manifest)
+                self.assertEqual(importer.discover(resources.parents[1], game), (resources / 'game').resolve())
+                self.assertFalse((resources / 'LaunchOptions.json').exists())
+
+    def test_private_copy_refuses_unrecorded_files_and_modified_discs(self):
+        game = 'screamer2'
+        self.import_fixture(game, self.fixture(game))
+        extra = self.destination / 'game/unexpected'
+        extra.write_bytes(b'not part of the import')
+        with self.assertRaisesRegex(ValueError, 'Unrecorded'):
+            copy_content(game, self.destination, self.resources)
+        extra.unlink()
+        (self.destination / 'game/GAME.GOG').write_bytes(b'changed')
+        with self.assertRaises(importer.ImportFailure):
+            copy_content(game, self.destination, self.resources)
+        self.assertFalse((self.resources / 'game').exists())
 
     def test_missing_glide_can_be_supplied_from_owned_rally_folder(self):
         source = self.fixture('screamer2', include_driver=False)

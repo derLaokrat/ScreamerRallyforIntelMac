@@ -32,7 +32,8 @@ def verify_public(app):
     app = Path(app).resolve(strict=True)
     resources = app / 'Contents/Resources'
     profile = json.loads((resources / 'SelectionConfig.json').read_text())
-    if profile.get('requires_import') is not True or profile.get('game') not in ('screamer', 'screamer2', 'screamerrally'):
+    if (profile.get('requires_import') is not True or profile.get('bundled_content')
+            or profile.get('game') not in ('screamer', 'screamer2', 'screamerrally')):
         raise ValueError('App must require an owned-game import')
     scene = resources / 'Scene'
     if set(p.name for p in scene.iterdir()) != {'scene.json', *BOOTSTRAP_FILES}:
