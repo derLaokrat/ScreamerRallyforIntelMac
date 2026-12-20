@@ -55,3 +55,21 @@ class KitTests(unittest.TestCase):
         self.layout['body']['art'] = 'link'
         with self.assertRaises(ValueError):
             self.compile()
+
+
+class SeamTests(unittest.TestCase):
+    def test_reversed_uv_and_state_correspondence(self):
+        from compile_pack import index_edges, match_edges, seam_plan
+        a = {'vertices': [(0, 0, 0), (1, 0, 0), (0, 1, 0)], 'uv': [(0, 4), (8, 3), (4, 1)]}
+        b = {'vertices': [(1, 0, 0), (0, 0, 0), (0, -1, 0)], 'uv': [(9, 0), (7, 0), (5, 5)]}
+        edges = {}
+        index_edges(edges, a, {'indices': [0, 1, 2]}, ('a', 'damaged'))
+        index_edges(edges, b, {'indices': [0, 1, 2]}, ('b',))
+        jobs = {key: {'reference': ref} for key, ref in [('a', 'a'), ('b', 'b'), ('damaged', 'a')]}
+        result = seam_plan(set(match_edges(edges)), jobs)
+        self.assertEqual(result['a'], [('b', 0, 4, 8, 3, 7, 0, 9, 0)])
+        self.assertEqual(result['damaged'], result['a'])
+        self.assertEqual(result['b'], [('a', 7, 0, 9, 0, 0, 4, 8, 3)])
+        b['vertices'][2] = (0, 0, 1)
+        index_edges(edges, b, {'indices': [0, 1, 2]}, ('ambiguous',))
+        self.assertEqual(list(match_edges(edges)), [])

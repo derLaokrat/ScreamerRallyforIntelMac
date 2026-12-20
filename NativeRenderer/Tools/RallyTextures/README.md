@@ -37,3 +37,14 @@ mesh when the same vehicle supplies every matching vertex.
 For standalone development use `compile_pack.py --game-root /path/to/SR
 --artwork /path/to/kit --output /fresh/path/RallyCarsHD`. See the
 [renderer notes](../../NativePreview/README-live.md) for the output format.
+
+## Panel matching
+
+The compiler pairs body edges by their original 3D endpoints, orders the UV
+endpoints consistently, and samples the intact panel on each side. It brings
+opaque paint together over a narrow band, leaving transparent pixels, damaged
+metal and active lamps alone. It never changes the model, motion or UVs.
+The logged gap measures mean absolute RGB channel difference in the private
+pack along corresponding opaque intact edges at full resolution. Mirrored
+edges are sampled in both directions. Mipmaps, damage and intentional
+material changes can still produce differences in play.

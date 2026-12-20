@@ -19,9 +19,46 @@ FORMAT = 'rally-cars-rgba8-8x-v1'
 MODES = {'normal', 'wheel', 'spin', 'glass', 'hatch', 'damage', 'lit', 'trim', 'frontStrip', 'redStrip'}
 
 
+def index_edges(edges, part, polygon, frames):
+    """Orient both sets of UVs along the same physical edge, even on mirrored panels."""
+    indices = polygon['indices']
+    for a, b in zip(indices, indices[1:] + indices[:1]):
+        xyz = part['vertices']
+        if xyz[a] == xyz[b]:
+            continue
+        if xyz[a] > xyz[b]:
+            a, b = b, a
+        u, v = part['uv'][a], part['uv'][b]
+        if u != v and all(0 <= x <= 256 for x in (*u, *v)):
+            edges.setdefault((xyz[a], xyz[b]), set()).add((frames, u, v))
+
+
+def match_edges(edges):
+    for sides in edges.values():
+        if len(sides) != 2:
+            continue
+        a, b = sorted(sides)
+        if a[0] != b[0]:
+            yield a, b
+
+
+def seam_plan(pairs, jobs):
+    """Use each intact edge as the guide for every related animation frame."""
+    result = {}
+    for a, b in sorted(pairs):
+        for (frames, u, v), (adjacent, s, t) in ((a, b), (b, a)):
+            for key in frames:
+                ref = jobs[key]['reference']
+                other = jobs[adjacent[0]]['reference']
+                if ref == other:
+                    continue
+                result.setdefault(key, set()).add((other, *u, *v, *s, *t))
+    return {key: sorted(rows) for key, rows in result.items()}
+
+
 def scan(root, scratch):
     """Use the same frame order independent identifiers as the live exporter."""
-    result = {}
+    result, pairs = {}, set()
 
     def collect(bank, dest, category):
         for frame, t in enumerate(bank.textures):
@@ -38,19 +75,24 @@ def scan(root, scratch):
             bank = RawAssets(*(archive_entry(archive, f'AUTO{car}.{ext}')[0]
                                for ext in ('3DX', 'MLB', 'HIC')), dest, single_model=True)
             model = bank.model()
-            seen = set()
+            seen, edges = {}, {}
             for slot in range(model['parts']):
                 offset = next((level[slot] for level in model['levels'] if level[slot]), None)
                 if offset is None:
                     continue
-                for poly in bank.part(model, offset)['polygons']:
+                part = bank.part(model, offset)
+                for poly in part['polygons']:
                     source = poly['material']
-                    if source in seen:
-                        continue
-                    seen.add(source)
-                    material = bank.material(source)
-                    if material['mode'] not in (2, 5):
-                        bank.animation_textures(material)
+                    if source not in seen:
+                        material = bank.material(source)
+                        frames = []
+                        if material['mode'] not in (2, 5):
+                            frames = bank.animation_textures(material)
+                        seen[source] = tuple(dict.fromkeys(bank.textures[i]['sha256'] for i in frames
+                                                         if bank.textures[i]['source_material_type'] != 288))
+                    if seen[source] and part['name'] in ('MV_mauto', 'fauto', 'rauto'):
+                        index_edges(edges, part, poly, seen[source])
+            pairs.update(match_edges(edges))
             collect(bank, dest, car)
         for track in range(1, 8):
             dest = scratch / f'env-{track}-{night}'
@@ -59,7 +101,7 @@ def scan(root, scratch):
                                     for ext in ('MLB', 'HIC')), dest, single_model=True)
             bank.animation_textures(bank.material(0))
             collect(bank, dest, 'sky' if not night and 2 <= track <= 6 else 'environment')
-    return result
+    return result, pairs
 
 
 def plan(kit, sources):
@@ -108,9 +150,9 @@ def compile_pack(root, kit, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
-        sources = scan(root, work)
+        sources, pairs = scan(root, work)
         jobs = plan(kit, sources)
-        for name, obj in [('inputs', sources), ('jobs', jobs)]:
+        for name, obj in [('inputs', sources), ('jobs', jobs), ('edges', seam_plan(pairs, jobs))]:
             (work / (name + '.json')).write_text(json.dumps(obj))
         subprocess.run(['xcrun', 'clang++', '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-fobjc-arc', '-framework', 'Foundation', '-framework', 'MetalKit',
@@ -118,7 +160,7 @@ def compile_pack(root, kit, output):
         target = work / 'RallyCarsHD'
         target.mkdir()
         subprocess.run([work / 'bake', work / 'inputs.json', kit, target, work / 'jobs.json',
-                        HERE / 'Pack.metal'], check=True)
+                        HERE / 'Pack.metal', work / 'edges.json'], check=True)
         for key, (_, w, h, _) in sources.items():
             if (target / (key + '.rgba')).stat().st_size != w * h * 8 * 8 * 4:
                 raise ValueError('Unexpected texture length')
