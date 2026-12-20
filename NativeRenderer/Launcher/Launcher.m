@@ -117,10 +117,10 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
         [background addSubview:self.hdCars];
     }
     if(tracks){
-        self.hdTracks=[NSButton checkboxWithTitle:@"High-resolution road and verge textures" target:nil action:nil];
+        self.hdTracks=[NSButton checkboxWithTitle:@"High-resolution track textures" target:nil action:nil];
         self.hdTracks.frame=NSMakeRect(x,cars?162:189,388,26);
         self.hdTracks.state=self.settings[@"hd_tracks"]?NSControlStateValueOn:NSControlStateValueOff;
-        self.hdTracks.toolTip=@"Add ground detail while keeping original track colors and markings.";
+        self.hdTracks.toolTip=@"Use new scenery and skies in China and road and verge detail across Rally tracks.";
         [background addSubview:self.hdTracks];
     }
     [self label:@"Original game physics in both modes." frame:NSMakeRect(x,tracks&&cars?119:129,388,35) size:12 weight:NSFontWeightRegular alpha:.65];

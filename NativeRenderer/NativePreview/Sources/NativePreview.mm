@@ -56,7 +56,7 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     float layerBias=0;
     NSInteger glassEnvironment=-1;
     bool combinedGlass=false;
-    bool groundDetail=false;
+    bool groundDetail=false,rallyDust=false;
     bool grandstand=false;
     int32_t animation=-1;
     std::vector<float4x4> placements={};
@@ -415,16 +415,19 @@ static bool rallyTerrain(const Batch &b,const Vertex *v,const uint32_t *idx) {
     return horizontal>=8000000 && horizontal>=.5*total;
 }
 
-static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader) {
+static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool square=true) {
     NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyTracksHD"];
     NSString *path=[root stringByAppendingPathComponent:name];
     auto attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if(!attributes.fileSize || attributes.fileSize>16*1024*1024)return nil;
     id<MTLTexture> tile=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:path]
         options:@{MTKTextureLoaderOptionSRGB:@NO,MTKTextureLoaderOptionGenerateMipmaps:@YES} error:nil];
-    if(!tile||tile.width!=tile.height||tile.width<512||tile.width>2048)return nil;
+    if(!tile || (square && tile.width!=tile.height) || tile.width<512 || tile.width>2048 ||
+       tile.height<512 || tile.height>2048)return nil;
     return tile;
 }
+
+#include "ChinaScenery.inc"
 
 // The optional private pack stores straight RGBA by original texture digest.
 // Texture order varies with the track, weather, player and animation state.
@@ -859,6 +862,8 @@ struct State {
     id<MTLTexture> gravel,verge;
     id<MTLSamplerState> terrainSampler;
     NSUInteger hdTerrainBatches=0;
+    ChinaScenery china;
+    bool hdSkyActive=false;
     id<MTLTexture> whiteTexture,depthTexture,stripShade;
     bool positionStrip=false;
     id<MTLTexture> render4KTexture;
@@ -1135,6 +1140,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
             s.batches.back().blendMode=blendMode;
             auto &b=s.batches.back();
             NSString *effect=batch[@"effect"];
+            b.rallyDust=hdTracksRequested && [effect isEqual:@"smoke"] && blendMode==BlendMode::Alpha;
             b.decalBias=decalDepthBias(effect,blendMode,high-low);
             b.layerBias=particleDepthBias(effect,blendMode,high-low);
             // The original backing panels protrude up to 24 units past
@@ -1169,6 +1175,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     NSError *error=nil;NSString *source=[NSString stringWithContentsOfFile:shader encoding:NSUTF8StringEncoding error:&error];
     id<MTLLibrary> library=source ? [s.device newLibraryWithSource:source options:nil error:&error] : nil;
     if (!library) throw std::runtime_error([[NSString stringWithFormat:@"Metal shader compilation failed: %@",error.localizedDescription] UTF8String]);
+    s.china=prepareChina(j,s.batches,s.textures,s.queue,library,loader);
     MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];pd.label=@"Rally world";
     pd.vertexFunction=[library newFunctionWithName:@"worldVertex"];pd.fragmentFunction=[library newFunctionWithName:@"worldFragment"];
     pd.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
@@ -1436,6 +1443,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
         State &source=*preparedAssets->state;
         s.vertexBuffer=source.vertexBuffer;s.indexBuffer=source.indexBuffer;s.normalBuffer=source.normalBuffer;s.reflectionTriangles=source.reflectionTriangles;s.textures=source.textures;s.batches=source.batches;s.cars=source.cars;
         s.paletteTables=source.paletteTables;s.palettePipeline=source.palettePipeline;
+        s.china=source.china;
         s.hdTerrainBatches=source.hdTerrainBatches;
         s.terrainPipeline=source.terrainPipeline;s.terrainSampler=source.terrainSampler;
         s.gravel=source.gravel;s.verge=source.verge;
@@ -1698,7 +1706,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
                                                    (NSUInteger)ceil(viewport.originY+viewport.height)-y}];
         }
         float viewHeight=viewport.height;
-        if(!rear)s.skyActive=false;
+        if(!rear){s.skyActive=false;s.hdSkyActive=false;}
         if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
             [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
             [e setFragmentSamplerState:s.skySampler atIndex:0];
@@ -1731,7 +1739,11 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
                     uv=(float4){(float)((s0-extension)/256),(float)(fabs(h)*.5/256),(float)((159+2*extension)/256),(float)((255-te-fabs(h)*.5)/256)};
                 }
                 if(rear){uv.x+=uv.z;uv.z=-uv.z;}
-                background(0,horizon,uv,(float4){0,0,0,-1},s.skyTexture);
+                // Keep the original camera, horizon, UV progression and fog sky-off rule.
+                bool night=s.nightActive || (s.originalNight&&s.displayedConditions.target==Conditions::Preset::Day);
+                id<MTLTexture> panorama=night?s.china.night:s.china.day;
+                if(!rear)s.hdSkyActive=panorama!=nil && horizon>0;
+                background(0,horizon,uv,(float4){0,0,0,panorama?-2.f:-1.f},panorama?:s.skyTexture);
                 background(horizon,viewHeight-horizon,(float4){0,0,1,1},(float4){latest.skyGround.x,latest.skyGround.y,latest.skyGround.z,1},nil);if(!rear)s.skyActive=true;
             }else {float3 flat=s.liveNative&&latest.hasSky?latest.skyFlat:(float3){.26f,.42f,.58f};background(0,viewHeight,(float4){0,0,1,1},(float4){flat.x,flat.y,flat.z,1},nil);}
         }
@@ -1799,11 +1811,11 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     };
     renderView(false,{0,0,(double)target.width,(double)target.height,0,1});
     s.mirrorActive=false;
-    // The guest framebuffer still contains the race's initial weather. Replace
-    // only the validated mirror crop when a different bank is selected. Keep
-    // the original overlay and all other HUD pixels above the new view.
+    // A selected weather bank or replacement pack also applies to the rear
+    // camera. Leave the original HUD crop intact without a valid rear pose.
     const bool changedWeather=(s.nightActive&&!s.originalNight)||(s.fogActive&&!s.originalFog);
-    if(s.liveNative&&!s.liveSceneOnly&&changedWeather&&latest.pose.rear.valid&&!samples.empty()){
+    const bool hdMirror=s.china.materials>0 || s.hdCarTextures>0 || s.hdTerrainBatches>0;
+    if(s.liveNative&&!s.liveSceneOnly&&(changedWeather||hdMirror)&&latest.pose.rear.valid&&!samples.empty()){
         for(const auto &rect:latest.hud)if(isRearView(rect)){
             float scale=(float)target.height/s.framebufferTexture.height;
             double x=hudLeft(rect,scale,s.framebufferTexture.width,target.width),y=rect.y*scale;
@@ -1969,6 +1981,9 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     auto intervals=s.presentedTimes.intervals();
     NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(s.presentedTimes.session.count),@"presented_fps":@(s.presentedTimes.session.hz()),@"recent_presented_fps":@(s.presentedTimes.recentHz()),@"metrics_window_samples":@(FrameMetrics::window),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(s.gpuMs.mean()),@"gpu_p95_ms":@(percentile(s.gpuMs.values(),.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs.values(),.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(std::count_if(s.cars.begin(),s.cars.end(),[](const auto &c){return !c.effect;})),@"visible_cars":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
     result[@"conditions_preset"]=[NSString stringWithUTF8String:Conditions::key(s.conditionsTransition.target)];
+    result[@"hd_effect_textures"]=@(s.china.effects);
+    result[@"hd_scenery_textures"]=@(s.china.materials);
+    result[@"hd_sky_active"]=@(s.hdSkyActive);
     result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);
     result[@"hd_car_textures"]=@(s.hdCarTextures);
     result[@"hd_window_batches"]=@(s.hdPanes);

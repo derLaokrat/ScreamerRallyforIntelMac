@@ -17,12 +17,22 @@ textures between cars and keeps the originals for missing or wrong-sized
 replacements. The `hd_car_textures` metric counts replaced material slots,
 including duplicates. The private artwork and game data stay outside Git.
 
-### Optional Rally terrain detail
+### Optional Rally track textures
 
-The independent `--hd-tracks` switch selects the private `RallyTracksHD`
-ground detail pack for Rally scenes. Missing tiles leave the original
-terrain active. The `hd_terrain_batches` metric counts eligible static
-ground batches in the loaded scene. See the [private kit guide](../Tools/RallyTextures/README.md).
+The independent `--hd-tracks` switch loads `RallyTracksHD`. Public Rally
+builds include the [source art](../RallyArtwork/PROMPTS.md). The
+`hd_terrain_batches` metric counts static ground batches eligible for
+world-space detail. China also matches the track metadata and exported
+texture digests before preparing local materials on the loading queue.
+`hd_scenery_textures` and `hd_effect_textures` count processed slots.
+`hd_sky_active` reports a visible replacement panorama in the main view.
+Unknown textures keep the original image. Missing scenery artwork or a
+failed compute pass leaves the entire China pass inactive.
+
+With HD materials loaded and a valid rear pose, the renderer draws the
+rear camera using the same textures within the validated HUD rectangle.
+Otherwise the original mirror stays in place unless a weather change
+needs a native mirror. See the [pack guide](../Tools/RallyTextures/README.md).
 
 ### Running the live client
 
