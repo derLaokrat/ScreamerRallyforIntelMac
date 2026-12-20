@@ -12,5 +12,12 @@ def main():
             '-DPREVIEW_SOURCE_FILE="'+str(source)+'"',str(root/'geometry_sanity.mm'),'-o',str(binary),
             '-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore'],check=True)
         subprocess.run([str(binary)],check=True)
+        tools=root.parents[1]/'Tools/RallyTextures'
+        panel_test=Path(folder)/'panel-check'
+        subprocess.run(['xcrun','clang++','-std=c++17','-Wall','-Wextra','-Werror',
+                        str(tools/'TestPanelEdges.cpp'),'-o',str(panel_test)],check=True)
+        subprocess.run([str(panel_test)],check=True)
+        subprocess.run(['xcrun','clang++','-std=c++17','-Wall','-Wextra','-Werror','-fobjc-arc',
+                        '-fsyntax-only',str(tools/'Pack.mm')],check=True)
 
 if __name__=='__main__':main()

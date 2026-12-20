@@ -11,8 +11,55 @@ static NSDictionary *readJSON(NSString *file) {
     id value=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     check([value isKindOfClass:NSDictionary.class],file);return value;
 }
+#include "PanelEdges.hpp"
+// Both sides use the same line parameter in body space. Preserve the exact
+// original UVs and alpha mask, including the rolling and damage sequences.
+static void joinPanels(NSDictionary *edges,NSDictionary *jobs,NSDictionary *inputs,NSString *out) {
+    NSMutableDictionary *original=[NSMutableDictionary dictionary], *corrected=[NSMutableDictionary dictionary];
+    auto path=[&](NSString *key){return [out stringByAppendingPathComponent:[key stringByAppendingPathExtension:@"rgba"]];};
+    auto read=[&](NSString *key,bool after){
+        if(!original[key])original[key]=[NSData dataWithContentsOfFile:path(key)];
+        NSData *data=after && corrected[key]?corrected[key]:original[key];
+        NSArray *info=inputs[key];
+        int w=[info[1] intValue]*8,h=[info[2] intValue]*8;
+        check(data && data.length==size_t(w*h)*4,key);
+        return panel::Map{(const uint8_t *)data.bytes,w,h};
+    };
+    auto segment=[](panel::Map map,NSArray *row,int k){
+        return panel::Segment{map.texel([row[k] floatValue],[row[k+1] floatValue]),
+                              map.texel([row[k+2] floatValue],[row[k+3] floatValue])};
+    };
+    panel::Stats before,after;
+    for(NSString *key in edges)@autoreleasepool{
+        NSString *ref=jobs[key][@"reference"];
+        auto current=read(key,false),intact=read(ref,false);
+        std::vector<panel::Correction> patch(current.w*current.h);
+        for(NSArray *row in edges[key]){
+            auto other=read(row[0],false);
+            auto a=segment(current,row,1),b=segment(other,row,5);
+            if([ref isEqual:key])panel::compare(current,a,other,b,before);
+            panel::match(current,intact,a,other,b,patch);
+        }
+        NSMutableData *result=[original[key] mutableCopy];
+        auto bytes=(uint8_t *)result.mutableBytes;
+        for(size_t i=0;i<patch.size();i++)if(patch[i].weight>0)
+            memcpy(bytes+4*i,patch[i].rgb,3);
+        corrected[key]=result;
+    }
+    for(NSString *key in edges){
+        check([corrected[key] writeToFile:path(key) atomically:YES],key);
+        if(![jobs[key][@"reference"] isEqual:key])continue;
+        auto current=read(key,true);
+        for(NSArray *row in edges[key]){
+            auto other=read(row[0],true);
+            panel::compare(current,segment(current,row,1),other,segment(other,row,5),after);
+        }
+    }
+    printf("Opaque intact edge samples %zu, mean absolute channel gap %.2f -> %.2f / 255\n",
+           before.samples,before.mean(),after.mean());
+}
 int main(int argc,const char **argv){@autoreleasepool{
-    check(argc==6,@"Usage: Pack <input table> <kit> <destination> <layout> <shader>");
+    check(argc==7,@"Usage: Pack <input table> <kit> <destination> <layout> <shader> <edges>");
     NSString *kit=@(argv[2]), *out=@(argv[3]);
     NSDictionary *table=readJSON(@(argv[1])),*layout=readJSON(@(argv[4]));
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
@@ -73,5 +120,6 @@ int main(int argc,const char **argv){@autoreleasepool{
         [texture getBytes:data.mutableBytes bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
         check([data writeToFile:[out stringByAppendingPathComponent:[key stringByAppendingPathExtension:@"rgba"]] atomically:YES],key);
     }
+    joinPanels(readJSON(@(argv[6])),layout,table,out);
     printf("Compiled %lu car materials\n",(unsigned long)layout.count);
 }}

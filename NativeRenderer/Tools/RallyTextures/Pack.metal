@@ -55,6 +55,12 @@ kernel void bake(texture2d<float,access::sample> base [[texture(0)]],
         float pad=inset*body;
         p.y=saturate((p.y-pad)/(1.f-pad));
     }
+    // Center the rear quarter lettering behind the Motrail's door crease.
+    // The opposite side uses an independently painted, mirrored atlas.
+    if(base.get_width()==254u && r.variant==1u && !r.flip){
+        float shift=smoothstep(.175f,.319f,uv.x)*(1.f-smoothstep(.350f,.435f,uv.x));
+        p.x+=.046f*shift;
+    }
     float3 hd=panel(art,p,r.rect,lod);
     if(r.mode==10u) {
         // Keep the original light positions and track palette. Add fine
@@ -71,6 +77,14 @@ kernel void bake(texture2d<float,access::sample> base [[texture(0)]],
     }
     if(r.mode==3u || r.mode==8u || r.mode==9u || r.mode==11u){
         orig=glazing(base,uv,orig);
+        // The original green livery split a decal between the glass
+        // material and the quarter panel. The new version is all on the door.
+        if(r.variant==3u && base.get_width()==128u && base.get_height()==32u){
+            float mask=smoothstep(.63f,.77f,uv.y)*(1.f-smoothstep(.37f,.46f,uv.x));
+            float split=smoothstep(.104f,.12f,uv.x+.076f*(uv.y-1.f));
+            float3 color=mix(float3(.03f,.38f,.07f),float3(1.f,.81f,.014f),split);
+            orig.rgb=mix(orig.rgb,color,mask*step(.999f,orig.a));
+        }
         if(r.mode==11u)hd=orig.rgb;
     }
     if(r.variant==1u && base.get_width()==254u){
