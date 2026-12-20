@@ -35,6 +35,25 @@ class PublicPackagingTests(unittest.TestCase):
         (self.resources / 'SelectionConfig.json').write_text(json.dumps({'requires_import': True, 'game': 'screamer'}))
         builder.bootstrap_scene(self.resources / 'Scene')
 
+    def test_car_pack_is_private(self):
+        (self.resources / 'RallyCarsHD').mkdir()
+        with self.assertRaises(ValueError):
+            verifier.verify_public(self.app)
+
+    def test_reviewed_terrain_is_rally_only_and_immutable(self):
+        sys.path.insert(0, str(ROOT.parent / 'RallyTextures'))
+        from track_pack import stage_public_art
+        pack = self.resources / 'RallyTracksHD'
+        stage_public_art(pack)
+        with self.assertRaises(ValueError):
+            verifier.verify_public(self.app)
+        (self.resources / 'SelectionConfig.json').write_text(json.dumps({
+            'requires_import': True, 'game': 'screamerrally'}))
+        self.assertTrue(verifier.verify_public(self.app)['requires_import'])
+        (pack / 'gravel.png').write_bytes(b'unverified texture')
+        with self.assertRaises(ValueError):
+            verifier.verify_public(self.app)
+
     def tearDown(self):
         self.temporary.cleanup()
 

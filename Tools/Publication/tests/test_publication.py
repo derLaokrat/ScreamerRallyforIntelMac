@@ -38,6 +38,36 @@ class PublicationTests(unittest.TestCase):
                 self.assertFalse(report["passed"])
                 self.assertIn("binary-content", report["findings"][0]["issues"])
 
+    def test_only_reviewed_art_at_its_exact_path(self):
+        from audit_repository import ART_PATHS
+        source = Path(__file__).resolve().parents[3]
+        for name, digest in ART_PATHS.items():
+            data = (source / name).read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+            self.assertFalse(path_issues(name))
+            self.assertFalse(content_issues(data, name))
+            self.assertTrue(content_issues(data + b'changed', name))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            original = root / name
+            original.parent.mkdir(parents=True)
+            original.write_bytes(data)
+            self.commit(root)
+            self.assertTrue(current_report(root)['passed'])
+            self.assertTrue(history_report(root)['passed'])
+            alias = original.with_name('unknown.png')
+            original.rename(alias)
+            self.commit(root)
+            alias.rename(original)
+            original.write_bytes(b'unreviewed')
+            self.commit(root)
+            self.assertFalse(current_report(root)['passed'])
+            original.write_bytes(data)
+            self.commit(root)
+            self.assertTrue(current_report(root)['passed'])
+            issues = {v['path'] for v in history_report(root)['findings']}
+            self.assertEqual(issues, {name, alias.relative_to(root).as_posix()})
+
     def test_text_can_still_contain_a_payload_or_secret(self):
         self.assertIn("embedded-payload-review-required", content_issues(('"' + 'A' * 2048 + '"').encode()))
         token = ("gh" + "p_" + "a" * 36).encode()

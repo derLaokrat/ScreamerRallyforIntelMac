@@ -4,11 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import sys
 import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'NativeRenderer/RallyArtwork'))
+from rally_art import PUBLIC_ART
+
+ART_PATHS = {'NativeRenderer/RallyArtwork/Art/' + filename: digest for filename, digest in PUBLIC_ART.items()}
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 ALLOWED_ROOTS = {"NativeRenderer", "Tools", "wrappers", "checkpoints", ".github", "docs"}
 ALLOWED_ROOT_FILES = {"README.md", "LICENSE", "LICENSING.md", ".gitignore", "SOURCE-MANIFEST.json"}
@@ -47,12 +53,18 @@ def path_issues(name: str) -> list[str]:
         issues.append("outside-source-allowlist")
     if any(p in BLOCKED_COMPONENTS or p.endswith(".app") or p.startswith("build-") for p in parts[:-1]):
         issues.append("generated-or-game-directory")
+    if name in ART_PATHS:
+        return issues
     if path.suffix.lower() not in TEXT_SUFFIXES and not path.name.startswith(("LICENSE", "NOTICE")) and path.name not in {".gitignore"}:
         issues.append("not-allowlisted-source-type")
     return issues
 
 
-def content_issues(data: bytes) -> list[str]:
+def content_issues(data: bytes, name: str = "") -> list[str]:
+    if name in ART_PATHS:
+        if hashlib.sha256(data).hexdigest() != ART_PATHS[name]:
+            return ["unreviewed-artwork"]
+        return []
     issues = []
     if len(data) > MAX_SOURCE_BYTES:
         issues.append("oversized-source-review-required")
@@ -83,7 +95,7 @@ def current_report(root: Path) -> dict:
         elif not path.is_file():
             issues.append("missing-or-nonregular-file")
         else:
-            issues.extend(content_issues(path.read_bytes()))
+            issues.extend(content_issues(path.read_bytes(), name))
         if issues:
             findings.append({"path": name, "issues": sorted(set(issues))})
     return {"files": len(paths), "findings": findings, "passed": not findings}
@@ -105,7 +117,8 @@ def history_report(root: Path) -> dict:
             continue
         object_id, _, size, _ = fields
         count += 1
-        content_by_object[object_id] = (int(size), content_issues(git(root, "cat-file", "blob", object_id)))
+        data = git(root, "cat-file", "blob", object_id)
+        content_by_object[object_id] = (int(size), content_issues(data), hashlib.sha256(data).hexdigest())
     # The same blob can appear under several names. rev-list's one name per object
     # is insufficient to catch a later rename into a game/archive path.
     versions = set()
@@ -119,7 +132,9 @@ def history_report(root: Path) -> dict:
             if kind == "blob":
                 versions.add((name, object_id, mode))
     for name, object_id, mode in sorted(versions):
-        size, content = content_by_object[object_id]
+        size, content, digest = content_by_object[object_id]
+        if name in ART_PATHS:
+            content = [] if digest == ART_PATHS[name] else ["unreviewed-artwork"]
         issues = path_issues(name) + content
         if mode == "120000":
             issues.append("symlink-not-allowed")

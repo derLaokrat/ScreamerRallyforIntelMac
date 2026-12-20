@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 from macos_deployment import minimum_macos
-from verify_public import verify_public
+from verify_public import PUBLIC_ART, verify_public
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = ROOT.parent
@@ -278,6 +278,8 @@ def source_proof():
               ROOT / 'Tools/Packaging/bundle_runtime.py', ROOT / 'Tools/Packaging/verify_public.py',
               ROOT / 'Tools/Packaging/bundle_selection.py', ROOT / 'Games/build_game.py',
               ROOT / 'build_playable.py', ROOT / 'THIRD_PARTY_NOTICES.md']
+    inputs.extend(ROOT / 'RallyArtwork/Art' / name for name in PUBLIC_ART)
+    inputs.extend([ROOT / 'RallyArtwork/rally_art.py', ROOT / 'Tools/RallyTextures/track_pack.py'])
     for game in GAMES:
         for name in ('launcher.m', 'options-window.inc', game + '-patches.json'):
             inputs.append(REPOSITORY / 'wrappers' / game / name)
@@ -352,6 +354,10 @@ def main():
         contents = app / 'Contents'
         resources = contents / 'Resources'
         runtime_sources(resources, game)
+        if game == 'screamerrally':
+            sys.path.insert(0, str(ROOT / 'Tools/RallyTextures'))
+            from track_pack import stage_public_art
+            stage_public_art(resources / 'RallyTracksHD')
         classic_bundle(resources, contents / 'MacOS', game, title, args.version, args.build_number, engine_resources)
         write_json(resources / 'LiveConfig.json', {'enabled': True, 'game': game, 'render_4k': False,
                    'physics_wait_ticks': 3 if game == 'screamerrally' else 2,

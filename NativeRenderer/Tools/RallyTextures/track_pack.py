@@ -1,10 +1,28 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Stage only the two private ground detail maps before signing a personal app."""
+"""Stage public artwork or private ground detail maps before signing."""
+import hashlib
 import json
+import sys
 from pathlib import Path
 import shutil
 import struct
 import tempfile
+
+
+ART = Path(__file__).resolve().parents[2] / 'RallyArtwork'
+sys.path.insert(0, str(ART))
+from rally_art import PUBLIC_ART
+
+
+def stage_public_art(output):
+    output.mkdir()
+    for name, digest in PUBLIC_ART.items():
+        source = ART / 'Art' / name
+        data = source.read_bytes()
+        if source.is_symlink() or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('Unreviewed artwork ' + name)
+        (output / name).write_bytes(data)
+    (output / 'manifest.json').write_text(json.dumps({'format': 'rally-terrain-v1'}))
 
 
 def compile_tracks(kit, output):

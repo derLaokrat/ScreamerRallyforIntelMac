@@ -8,6 +8,17 @@ Keep original game executables, discs, music, textures, meshes, loading art/icon
 
 A public release can provide the frontend/runtime and import tools without game files. Users supply their own supported game copies. GPL-covered runtime binaries also need complete corresponding source and the applicable notices; see the [GNU GPL FAQ](https://www.gnu.org/licenses/gpl-faq.html#DistributingSourceIsInconvenient). For the DOSBox engine, preserve the exact pinned upstream source plus local patches/build instructions, not only the frontend source.
 
+## Independent Rally art
+
+The only PNGs approved for publication are text-generated originals in
+`NativeRenderer/RallyArtwork/Art`. Review the image, generation inputs and
+metadata before pinning its exact path and SHA-256 in `rally_art.py`.
+Every other image, including game-based redraws, reference-guided liveries,
+rendered packs and screenshots, stays local. Changing a file requires
+another review. Retain old pinned bytes in history when versioning art.
+The same checks apply to the current tree, Git history, the source snapshot
+and the public Rally pack. The public app still requires an owned game.
+
 ## Review and create a sanitized source snapshot
 
 From the repository root:

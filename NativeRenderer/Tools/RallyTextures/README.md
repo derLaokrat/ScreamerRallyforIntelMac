@@ -4,7 +4,7 @@ Build a private copy with the usual `build_personal.py` arguments for
 `--game screamerrally` and add `--rally-car-artwork /absolute/path/to/kit`.
 The builder needs a Metal device. It bakes materials before signing.
 Choose **Upgraded** and enable **High-resolution car textures** to try it.
-The public build ships without art. Keep game data, kits, captures, generated
+Public builds omit all private car artwork. Keep game data, kits, captures, generated
 packs and personal apps out of version control.
 
 The kit has a top-level `layout.json` object and an `Art` directory containing
@@ -51,7 +51,8 @@ material changes can still produce differences in play.
 
 ## Optional road and verge textures
 
-Add `--rally-track-artwork /absolute/path/to/kit` to a personal Rally
+Public Rally builds include independently generated ground detail maps.
+To substitute your own maps, add `--rally-track-artwork /absolute/path/to/kit` to a personal Rally
 build. This flag works independently of the car kit. Supply square grayscale
 detail scans in RGB PNG format as `Art/gravel.png` and `Art/verge.png`
 (512 to 2048 pixels per side). The builder copies only these two images
