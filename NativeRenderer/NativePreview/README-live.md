@@ -22,12 +22,13 @@ including duplicates. The private artwork and game data stay outside Git.
 The independent `--hd-tracks` switch loads `RallyTracksHD`. Public Rally
 builds include the [source art](../RallyArtwork/PROMPTS.md). The
 `hd_terrain_batches` metric counts static ground batches eligible for
-world-space detail. China also matches the track metadata and exported
-texture digests before preparing local materials on the loading queue.
+world-space detail. The renderer checks the bank identity and reports the
+active course in `hd_track_id` (0 through 6, or -1 when inactive).
+China also matches exported texture digests before applying dedicated art.
 `hd_scenery_textures` and `hd_effect_textures` count processed slots.
 `hd_sky_active` reports a visible replacement panorama in the main view.
-Unknown textures keep the original image. Missing scenery artwork or a
-failed compute pass leaves the entire China pass inactive.
+Unrecognized courses and unsupported surfaces keep their original images.
+A failed material pass leaves the local banks intact.
 
 With HD materials loaded and a valid rear pose, the renderer draws the
 rear camera using the same textures within the validated HUD rectangle.

@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+
+struct RallyScenery {
+    id<MTLTexture> day=nil,night=nil,clouds=nil;
+    id<MTLComputePipelineState> panorama=nil;
+    NSUInteger materials=0,effects=0;
+    int track=-1;
+};
+
+// The world ID belongs to the loaded bank. Never infer the course from
+// material order or from the currently requested weather transition.
+static int rallyTrack(NSDictionary *scene) {
+    id sky=scene[@"sky"];
+    if(!hdTracksRequested || ![scene[@"title"] isEqual:@"Screamer Rally: captured original track"] ||
+       ![sky isKindOfClass:NSDictionary.class] ||
+       ![sky[@"source"] isEqual:@"original-owned-Rally-DAT-BCK-low16"])return -1;
+    id index=sky[@"track_id"];
+    if(![index isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)index)==CFBooleanGetTypeID())return -1;
+    double value=[index doubleValue];
+    return value>=0 && value<=6 && value==std::floor(value)?int(value):-1;
+}
+
+static bool validRallyExtent(NSUInteger w,NSUInteger h) {
+    return w>=4 && h>=4 && w<=256 && h<=256;
+}
+
+static NSUInteger rallyScale(ChinaRole role,NSUInteger w,NSUInteger h) {
+    if(role==ChinaRole::Rubber)return 16;
+    if(role==ChinaRole::Road || role==ChinaRole::Forest || role==ChinaRole::Surface)return 4;
+    return std::max(w,h)>128?4:8;
+}
+
+static NSUInteger detailCost(NSUInteger w,NSUInteger h,NSUInteger scale) {
+    // Include the full mip chain, even for narrow images.
+    NSUInteger total=0;
+    for(w*=scale,h*=scale;;w=std::max<NSUInteger>(1,w/2),h=std::max<NSUInteger>(1,h/2)){
+        total+=4*w*h;
+        if(w==1 && h==1)return total;
+    }
+}
+
+static ChinaRole rallyWorldRole(int track,NSString *digest,const Batch &b) {
+    if(track<0 || track>6 || b.instance>=0 || b.blend || b.s1Reflection)return ChinaRole::None;
+    // Only hand-mapped China images get new silhouettes and buildings.
+    // Other tracks keep their own outlines, lettering, palette and seams.
+    if(track==2)return chinaRole(digest);
+    if(b.alphaTest>0)return ChinaRole::Cutout;
+    return b.groundDetail?ChinaRole::Road:ChinaRole::Surface;
+}
+
+static ChinaRole rallyEffectRole(NSString *effect,BlendMode mode) {
+    if([effect isEqual:@"smoke"] && mode==BlendMode::Alpha)return ChinaRole::Dust;
+    if([effect isEqual:@"shadow"] && mode==BlendMode::Alpha)return ChinaRole::Shadow;
+    if([effect isEqual:@"mark"] && mode==BlendMode::Opaque)return ChinaRole::Rubber;
+    if(!effect && mode==BlendMode::Modulate2x)return ChinaRole::Beam;
+    return ChinaRole::None;
+}
+
+// The scene loader runs on its own queue. Only publish the replacement
+// set once both the compute pass and mip generation have completed.
+static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Batch> &batches,
+          NSMutableArray<id<MTLTexture>> *textures,id<MTLCommandQueue> queue,
+          id<MTLLibrary> library,MTKTextureLoader *loader) {
+    int track=rallyTrack(scene);
+    if(track<0)return {};
+    NSArray *metadata=scene[@"textures"];
+    std::map<NSUInteger,ChinaRole> requests;
+    auto visit=[](const Batch &b,const auto &fn){
+        fn(b.texture);
+        for(NSInteger i:b.animationTextures)fn(i);
+    };
+    for(const auto &b:batches){
+        if(b.instance>=0)continue;
+        visit(b,[&](NSInteger index){
+            if(index<0 || (NSUInteger)index>=metadata.count || (NSUInteger)index>=textures.count)return;
+            id item=metadata[index];
+            if(![item isKindOfClass:NSDictionary.class])return;
+            auto tex=textures[index];
+            if(!validRallyExtent(tex.width,tex.height) || std::max(tex.width,tex.height)<16)return;
+            auto role=rallyWorldRole(track,item[@"sha256"],b);
+            if(role!=ChinaRole::None)requests.emplace(index,role);
+        });
+    }
+    if(requests.empty())return {};
+    RallyScenery result;
+    const NSUInteger worldCount=requests.size();
+    // Keep the original particle roster, visibility and animation clocks.
+    for(const auto &b:batches){
+        if(b.instance<0 || b.rallyEffect==ChinaRole::None)continue;
+        visit(b,[&](NSInteger index){
+            if(index<(NSInteger)metadata.count || index>=(NSInteger)textures.count)return;
+            auto tex=textures[index];
+            bool accepted=b.rallyEffect==ChinaRole::Rubber ? tex.width==8 && tex.height==8 :
+                          b.rallyEffect==ChinaRole::Beam ? tex.width==64 && tex.height==140 :
+                          tex.width==64 && tex.height==64;
+            if(accepted)requests.emplace(index,b.rallyEffect);
+        });
+    }
+    if(track==2){
+        result.day=rallyTile(@"karst.png",loader);
+        result.night=rallyTile(@"moonlight.png",loader);
+        if(!result.day || !result.night)return {};
+    }else{
+        // Borrow only the small-scale cloud contrast from the upper sky.
+        // Terrain and color come from the local panorama on each track.
+        result.clouds=rallyTile(@"karst.png",loader);
+        auto function=[library newFunctionWithName:@"rallyPanorama"];
+        if(function && result.clouds)
+            result.panorama=[queue.device newComputePipelineStateWithFunction:function error:nil];
+    }
+    NSMutableArray *art=[NSMutableArray array];
+    for(NSString *name in @[@"courtyard.png",@"outdoors.png",@"hillside.png",@"woodland.png",@"spectators.png"]){
+        auto tex=rallyTile(name,loader,false);
+        if(!tex)return {};
+        [art addObject:tex];
+    }
+    auto kernel=[library newFunctionWithName:@"rallyMaterial"];
+    if(!kernel)return {};
+    auto pipeline=[queue.device newComputePipelineStateWithFunction:kernel error:nil];
+    auto command=[queue commandBuffer];
+    if(!pipeline || !command)return {};
+    auto encoder=[command computeCommandEncoder];
+    if(!encoder)return {};
+    [encoder setComputePipelineState:pipeline];
+    for(NSUInteger n=0;n<art.count;++n)[encoder setTexture:art[n] atIndex:n+2];
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *pending=[NSMutableDictionary dictionary];
+    NSUInteger bytes=0;
+    for(const auto &[index,role]:requests){
+        id<MTLTexture> base=textures[index];
+        if(!validRallyExtent(base.width,base.height)){[encoder endEncoding];return {};}
+        // Road detail is also projected at render time. Reserve the
+        // highest resolution for close cutouts and architectural details.
+        NSUInteger scale=rallyScale(role,base.width,base.height);
+        if(bytes+detailCost(base.width,base.height,scale)>256*1024*1024)scale=2;
+        NSUInteger w=base.width*scale,h=base.height*scale;
+        if(bytes+detailCost(base.width,base.height,scale)>256*1024*1024){[encoder endEncoding];return {};}
+        auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                    width:w height:h mipmapped:YES];
+        d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+        d.storageMode=MTLStorageModePrivate;
+        auto tex=[queue.device newTextureWithDescriptor:d];
+        if(!tex){[encoder endEncoding];return {};}
+        [encoder setTexture:base atIndex:0];[encoder setTexture:tex atIndex:1];
+        uint32_t kind=static_cast<uint32_t>(role);
+        [encoder setBytes:&kind length:sizeof(kind) atIndex:0];
+        [encoder dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        pending[@(index)]=tex;
+        bytes+=detailCost(base.width,base.height,scale);
+    }
+    [encoder endEncoding];
+    if(!pending.count)return {};
+    auto blit=[command blitCommandEncoder];
+    if(!blit)return {};
+    for(NSNumber *index in pending)[blit generateMipmapsForTexture:pending[index]];
+    [blit endEncoding];
+    [command commit];[command waitUntilCompleted];
+    if(command.status!=MTLCommandBufferStatusCompleted)return {};
+    for(NSNumber *index in pending)textures[index.unsignedIntegerValue]=pending[index];
+    result.track=track;
+    result.materials=worldCount;
+    result.effects=pending.count-worldCount;
+    return result;
+}

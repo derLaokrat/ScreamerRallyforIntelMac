@@ -25,19 +25,41 @@ static void near(double a,double b,double epsilon=1e-3) {assert(std::isfinite(a)
 static void checkChinaMaterials() {
     NSMutableDictionary *sky=[@{@"track_id":@2,@"source":@"original-owned-Rally-DAT-BCK-low16"} mutableCopy];
     NSMutableDictionary *scene=[@{@"title":@"Screamer Rally: captured original track",@"sky":sky} mutableCopy];
-    assert(!hdTracksRequested && !isRallyChina(scene));
+    assert(!hdTracksRequested && rallyTrack(scene)==-1);
     hdTracksRequested=true;
-    assert(isRallyChina(scene));
-    sky[@"track_id"]=@1;
-    assert(!isRallyChina(scene));
+    assert(rallyTrack(scene)==2);
+    for(int index=0;index<7;++index){
+        sky[@"track_id"]=@(index);
+        assert(rallyTrack(scene)==index);
+    }
+    for(id invalid in @[@-1,@7,@1.5,@YES,@"2",NSNull.null]){
+        sky[@"track_id"]=invalid;
+        assert(rallyTrack(scene)==-1);
+    }
+    Batch ground{0,3,0,0};
+    assert(rallyWorldRole(2,@"unknown",ground)==ChinaRole::None);
+    assert(rallyWorldRole(3,@"unknown",ground)==ChinaRole::Surface);
+    ground.groundDetail=true;
+    assert(rallyWorldRole(3,nil,ground)==ChinaRole::Road);
+    ground.alphaTest=.5f;
+    assert(rallyWorldRole(6,nil,ground)==ChinaRole::Cutout);
+    ground.instance=0;
+    assert(rallyWorldRole(0,nil,ground)==ChinaRole::None);
+    assert(rallyEffectRole(@"smoke",BlendMode::Alpha)==ChinaRole::Dust);
+    assert(rallyEffectRole(@"mark",BlendMode::Opaque)==ChinaRole::Rubber);
+    assert(rallyEffectRole(@"shadow",BlendMode::Alpha)==ChinaRole::Shadow);
+    assert(rallyEffectRole(nil,BlendMode::Modulate2x)==ChinaRole::Beam);
+    assert(rallyEffectRole(@"prop",BlendMode::Alpha)==ChinaRole::None);
+    assert(!validRallyExtent(256,257) && validRallyExtent(64,140));
+    assert(detailCost(4,8,2)==4*(128+32+8+2+1));
     sky[@"track_id"]=@2;
     scene[@"title"]=@"Screamer 2";
-    assert(!isRallyChina(scene));
+    assert(rallyTrack(scene)==-1);
     scene[@"title"]=@"Screamer Rally: captured original track";
     sky[@"source"]=@"unrecognized";
-    assert(!isRallyChina(scene));
+    assert(rallyTrack(scene)==-1);
     scene[@"sky"]=NSNull.null;
-    assert(!isRallyChina(scene));
+    assert(rallyTrack(scene)==-1);
     hdTracksRequested=false;
     assert(chinaRole(nil)==ChinaRole::None);
     assert(chinaRole(@"short")==ChinaRole::None);

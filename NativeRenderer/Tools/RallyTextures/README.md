@@ -73,6 +73,23 @@ Changes to the source images in other editions can prevent a match.
 Unknown surfaces use their original images. No resulting game textures
 are written to disk by this pass.
 
+### Other courses and effects
+
+The six other courses keep their own skyline, signs, buildings and vegetation.
+The renderer reconstructs local world textures at 4× or 8×, using contrast
+and color to apply detail from the original artwork pack. It preserves
+silhouettes and returns to the authored borders along tiled edges. This
+process can enhance lettering but cannot recover missing text. It also
+builds a 1536 × 1536 panorama from each supplied 256 × 256 backdrop.
+Stadium retains its original day and fog options.
+
+Across all courses, the renderer smooths the original shadow and headlight
+masks, adds directional tire mark detail and reconstructs soft particle
+coverage. The original effect poses, frame selection and blend equations
+remain in use. Unsupported sizes fall back to the original images.
+The material pass budgets 256 MiB of texture data including mipmaps.
+These in-memory results remain local to the player’s device.
+
 ### Ground detail on all tracks
 
 To substitute your own maps, add `--rally-track-artwork /absolute/path/to/kit` to a personal Rally

@@ -22,6 +22,11 @@ enum class ChinaRole : uint32_t {
     Lettering=18,
     Dust=19,
     Wall=20,
+    Surface=21,
+    Cutout=22,
+    Shadow=23,
+    Rubber=24,
+    Beam=25,
 };
 
 static ChinaRole chinaRole(NSString *digest) {
