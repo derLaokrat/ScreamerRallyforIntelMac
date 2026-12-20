@@ -63,7 +63,7 @@ replacements retain the original shading.
 Select **Upgraded** and enable **HD scenery, interface and anti-aliasing**.
 This switch starts off and works independently of the personal car kit.
 Classic always uses the original game artwork. Public Rally builds include
-[nine independently generated images](../../RallyArtwork/PROMPTS.md).
+[independently generated images](../../RallyArtwork/PROMPTS.md).
 Game data still comes from your local import.
 
 ### Presentation
@@ -99,13 +99,24 @@ are written to disk by this pass.
 
 ### Other courses and effects
 
-The six other courses keep their own skyline, signs, buildings and vegetation.
-The renderer reconstructs local world textures at 4× or 8×, using contrast
-and color to apply detail from the original artwork pack. It preserves
-silhouettes and returns to the authored borders along tiled edges. This
-process can enhance lettering but cannot recover missing text. It also
-builds a 1536 × 1536 panorama from each supplied 256 × 256 backdrop.
-Stadium retains its original day and fog options.
+Each course selects a dedicated panorama and materials. The five other
+outdoor tracks have paired day and night paintings. Stadium has one
+floodlit grandstand and retains the original day and fog options.
+The sky and the reflected sky use the same bank. Fog suppresses both.
+
+| Local course | Scenery | Surface artwork |
+| --- | --- | --- |
+| 0 | Rolling hills | Heather and dry stone |
+| 1 | Alpine skyline | Snow and granite |
+| 2 | Karst peaks | Courtyard, forest, trees and spectators |
+| 3 | Canadian Rockies | Spruce and golden cliffs |
+| 4 | Lowland farms | Hedges and stucco |
+| 5 | Desert mesas | Sand and layered sandstone |
+| 6 | Stadium | Asphalt and galvanized steel |
+
+The material pass preserves local signs, silhouettes and seams. It uses
+surface type and color to distribute material detail within larger images.
+The track geometry and original object placement remain intact.
 
 Across all courses, the renderer smooths the original shadow and headlight
 masks, adds directional tire mark detail and reconstructs soft particle

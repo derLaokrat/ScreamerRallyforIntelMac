@@ -1015,23 +1015,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:s.device];
     auto base=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:path]
                                         options:@{MTKTextureLoaderOptionSRGB:@NO} error:nil];
-    if(!s.scenery.panorama || base.width!=256 || base.height!=256)return base;
-    auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                        width:1536 height:1536 mipmapped:NO];
-    desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
-    desc.storageMode=MTLStorageModePrivate;
-    auto tex=[s.device newTextureWithDescriptor:desc];
-    if(!tex)return base;
-    auto cb=[s.queue commandBuffer];
-    auto enc=[cb computeCommandEncoder];
-    if(!enc)return base;
-    [enc setComputePipelineState:s.scenery.panorama];
-    [enc setTexture:base atIndex:0];
-    [enc setTexture:s.scenery.clouds atIndex:1];
-    [enc setTexture:tex atIndex:2];
-    [enc dispatchThreads:MTLSizeMake(tex.width,tex.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
-    [enc endEncoding];[cb commit];[cb waitUntilCompleted];
-    return cb.status==MTLCommandBufferStatusCompleted?tex:base;
+    return base;
 }
 
 @interface PreviewRenderer : NSObject<MTKViewDelegate> {
@@ -1831,6 +1815,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         }
         float viewHeight=viewport.height;
         id<MTLTexture> reflectionSky=nil;
+        float reflectionBank=0.f;
         if(!rear){s.skyActive=false;s.hdSkyActive=false;}
         if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
             [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
@@ -1867,9 +1852,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 // Keep the original camera, horizon, UV progression and fog sky-off rule.
                 bool night=s.nightActive || (s.originalNight&&s.displayedConditions.target==Conditions::Preset::Day);
                 id<MTLTexture> panorama=night?s.scenery.night:s.scenery.day;
-                bool nativeSky=s.scenery.panorama && s.skyTexture.width==1536;
-                if(!rear)s.hdSkyActive=(panorama!=nil || nativeSky) && horizon>0;
-                float skyMode=panorama?-2.f:-1.f;
+                if(!rear)s.hdSkyActive=panorama!=nil && horizon>0;
+                // 1 selects the legacy texture, 2 a full painting, 3/4 the
+                // top/bottom strip. Glass and sky share this exact bank.
+                reflectionBank=!panorama?1.f:s.scenery.pairedSky?(night?4.f:3.f):
+                               s.scenery.track==6?5.f:2.f;
+                float skyMode=-reflectionBank;
                 reflectionSky=panorama?:s.skyTexture;
                 background(0,horizon,uv,(float4){0,0,0,skyMode},reflectionSky);
                 background(horizon,viewHeight-horizon,(float4){0,0,1,1},(float4){latest.skyGround.x,latest.skyGround.y,latest.skyGround.z,1},nil);if(!rear)s.skyActive=true;
@@ -1919,7 +1907,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 bool outdoor=reflectionSky && (env.reflectionTextures.empty() ||
                                               index==env.reflectionTextures.front());
                 [e setFragmentTexture:outdoor?reflectionSky:s.whiteTexture atIndex:2];
-                uniforms.reflectionScroll.w=outdoor?-1.f:0.f;
+                uniforms.reflectionScroll.w=outdoor?-reflectionBank:0.f;
                 [e setFragmentSamplerState:s.skySampler atIndex:1];
                 if(!rear)s.reflectionDraws++;
             }else if(palette!=s.paletteTables.end()){
