@@ -87,6 +87,7 @@ class OriginalTextureTests(unittest.TestCase):
 class CarIdentityTests(unittest.TestCase):
     def test_rally_uses_original_scene_join_instead_of_mesh_table_model_id(self):
         class Capture:
+            metadata = {}
             def link(self, address, size=4): return address
             def rd32(self, address):
                 for index in range(6):
@@ -101,6 +102,35 @@ class CarIdentityTests(unittest.TestCase):
         roots[-1]['id'] = 'scene:999'
         with self.assertRaises(ValueError):
             car_choices(Capture(), roots, 'rally')
+
+    def test_rally_split_reads_only_the_captured_cars_and_joins_by_scene_id(self):
+        class Capture:
+            def __init__(self, count):
+                self.metadata = {'rally_split_roster': count}
+                self.words = {}
+                for index in range(count):
+                    self.words[0x1435cc + index * 44] = index % 2
+                    self.words[0x1435d0 + index * 44] = index
+                    self.words[0x1296c8 + index * 0xcc8 + 0xbf0] = 150 + index * 2
+
+            def link(self, address, size): return address
+            def rd32(self, address): return self.words[address]
+
+        for count in range(2, 7):
+            with self.subTest(count=count):
+                expected = {f'scene:{150 + i * 2}': (i % 2, i + 1) for i in range(count)}
+                roots = [{'id': key} for key in reversed(expected)]
+                self.assertEqual(car_choices(Capture(count), roots, 'rally'), expected)
+
+    def test_rally_rejects_unverified_or_incomplete_rosters_before_reading_cars(self):
+        class Capture:
+            def __init__(self, metadata): self.metadata = metadata
+
+        for count, size in [(None, 3), (1, 1), (7, 7), ('2', 2), (2.0, 2), (3, 2), (2, 3)]:
+            with self.subTest(count=count, size=size):
+                metadata = {} if count is None else {'rally_split_roster': count}
+                with self.assertRaisesRegex(ValueError, 'captured roster'):
+                    car_choices(Capture(metadata), [{'id': f'scene:{i}'} for i in range(size)], 'rally')
 
     def test_s2_matches_auto_number_configuration_and_preserves_mesh_identity(self):
         class Capture:

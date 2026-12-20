@@ -24,8 +24,12 @@ def car_choices(capture, instances, game):
     """Join original loader configuration to captured scene roots, not mesh IDs."""
     result = {}
     if game == 'rally':
-        require(len(instances) == 6, 'Rally Night requires the captured six-car cohort')
-        for index in range(6):
+        # Only the bridge's validated split capture may have fewer than
+        # six cars. Never infer the roster from a partial mesh export.
+        count = capture.metadata.get('rally_split_roster', 6)
+        require(type(count) is int and 2 <= count <= 6 and count == len(instances),
+                'Rally car instances do not match the captured roster')
+        for index in range(count):
             model = capture.rd32(capture.link(0x1435cc + index * 0x2c, 4))
             number = capture.rd32(capture.link(0x1435d0 + index * 0x2c, 4))
             entry = capture.rd32(capture.link(0x1296c8 + index * 0xcc8 + 0xbf0, 4))
