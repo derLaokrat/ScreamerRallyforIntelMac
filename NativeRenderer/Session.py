@@ -32,6 +32,7 @@ def main():
     parser.add_argument('--session-dir',type=Path,required=True)
     parser.add_argument('--data-dir',type=Path,required=True)
     parser.add_argument('--parent-pid',type=int,required=True)
+    parser.add_argument('--hd-split',action='store_true')
     args=parser.parse_args()
     resources=args.resources.resolve(strict=True);session=args.session_dir.resolve()
     content=Path(os.environ.get('SCREAMER_CONTENT_ROOT',str(resources))).resolve(strict=True)
@@ -66,6 +67,7 @@ def main():
                      '--state',state,'--input',session/'input.json','--cache-root',session/'assets',
                      '--extractor-dir',live/'extractor','--parent-pid',args.parent_pid,
                      '--poll-hz','100','--frame-hz','30','--game-root',content/'game/SR']
+        if args.hd_split:bridge_args.append('--hd-split')
         profile=live/'hud-profile.json'
         if profile.is_file():bridge_args+=['--hud-profile',profile]
         bridge_process=spawn(live/'bridge/live_bridge.py',bridge_args,'bridge')

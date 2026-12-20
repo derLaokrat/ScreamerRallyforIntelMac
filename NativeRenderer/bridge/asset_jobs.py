@@ -60,7 +60,8 @@ class AssetJobs:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,start_new_session=True,
                                    env=dict(os.environ,PYTHONDONTWRITEBYTECODE="1"))
         log.close()
-        self.current = {"epoch":epoch,"directory":directory,"process":process,"ram_hash":metadata["ram_sha256"]}
+        self.current = {"epoch":epoch,"directory":directory,"process":process,"ram_hash":metadata["ram_sha256"],
+                        "roster":metadata.get("rally_split_roster",6)}
 
     def poll(self, epoch):
         self.retired = [process for process in self.retired if process.poll() is None]
@@ -77,8 +78,9 @@ class AssetJobs:
             scene, cars = directory / "world/scene.json", directory / "cars/scene.json"
             scene_data=validate_scene(scene, self.current["ram_hash"])
             car_data = validate_scene(cars, self.current["ram_hash"])
-            if len(car_data.get("dynamic_instances", [])) != 6:
-                raise ValueError("Captured race asset set does not contain six cars")
+            expected=self.current.get("roster",6)
+            if not 2<=expected<=6 or len(car_data.get("dynamic_instances", []))!=expected:
+                raise ValueError("Captured race roster changed during asset extraction")
             self.ready = {"epoch":epoch,"scene":str(scene),"cars":str(cars),
                           "world_scene":str(scene),"cars_scene":str(cars),"ram_sha256":self.current["ram_hash"]}
             if scene_data.get("sky"):self.ready["sky_texture"]=str(scene.parent/scene_data["sky"]["path"])

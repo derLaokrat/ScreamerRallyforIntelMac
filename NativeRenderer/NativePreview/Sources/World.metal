@@ -192,7 +192,9 @@ fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4
 // units, with zero reserved for the sky and distant terrain.
 kernel void rallyCaptureScenery(texture2d<float,access::read> color [[texture(0)]],
         depth2d<float,access::read> depth [[texture(1)]],texture2d<half,access::write> map [[texture(2)]],
-        constant float2 &terms [[buffer(0)]],uint2 id [[thread_position_in_grid]]) {
+        constant float2 &terms [[buffer(0)]],constant uint &firstRow [[buffer(1)]],
+        uint2 threadId [[thread_position_in_grid]]) {
+    uint2 id=threadId+uint2(0,firstRow);
     uint2 p=min(id*2u+1u,uint2(color.get_width(),color.get_height())-1u);
     float d=depth.read(p);
     float z=d<1.f ? terms.x/(d+terms.y):0.f;
@@ -625,11 +627,14 @@ float edgeLuma(float3 rgb){return dot(rgb,float3(.25f,.62f,.13f));}
 // history or additional world draws. Sample along a local contour, confine
 // the blend to the local range, and leave low-contrast gravel alone.
 fragment float4 rallyResolve(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],
-                             constant float &night [[buffer(0)]]) {
+                             constant float2 &options [[buffer(0)]]) {
+    float night=options.x;
     constexpr sampler aa(filter::linear,coord::normalized,address::clamp_to_edge);
     float2 stepUV=1.f/float2(tex.get_width(),tex.get_height());
     float2 p=v.uv;
     float3 center=tex.sample(aa,p,level(0.f)).rgb;
+    // The longest AA tap reaches 2.5 pixels. Never sample across players.
+    if(options.y>0.f && abs(v.position.y-options.y)<3.f)return float4(center,1.f);
     float3 nw=tex.sample(aa,p-stepUV,level(0.f)).rgb;
     float3 se=tex.sample(aa,p+stepUV,level(0.f)).rgb;
     float3 ne=tex.sample(aa,p+float2(stepUV.x,-stepUV.y),level(0.f)).rgb;

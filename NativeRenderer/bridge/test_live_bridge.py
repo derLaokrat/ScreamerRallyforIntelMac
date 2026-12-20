@@ -345,6 +345,25 @@ class StateRegressionTests(unittest.TestCase):
             self.assertTrue(s.state(pose)['hud']['complete'])
             publish.assert_called_once()
 
+    def test_two_cameras_need_a_complete_matching_overlay(self):
+        s=self.session
+        s.overlay_raw=b'paired'
+        s.overlay_metadata=dict(s.frame,complete=True)
+        pose=dict(self.pose,flags=0x41,mirror_enabled=True,second_camera={"position":[2,3,4]})
+        with patch("live_bridge.now_ns",return_value=1_020_000_000),patch.object(s.hud_publisher,'publish') as publish:
+            publish.return_value={"complete":True}
+            state=s.state(pose)
+            self.assertEqual(state["mode"],"race")
+            self.assertEqual(state["second_camera"],pose["second_camera"])
+            self.assertFalse(publish.call_args.kwargs["mirror_enabled"])
+            self.assertFalse(publish.call_args.kwargs["edge_anchors"])
+            for change in (dict(complete=False),dict(sequence=9),dict(capture_ns=1)):
+                s.overlay_metadata=dict(dict(s.frame,complete=True),**change)
+                state=s.state(pose)
+                self.assertEqual(state["mode"],"framebuffer")
+                self.assertIsNone(state["second_camera"])
+            self.assertEqual(publish.call_count,1)
+
     def test_split_screen_keeps_both_views_even_with_complete_cached_hud(self):
         s=self.session
         s.overlay_metadata=dict(s.frame,complete=True)

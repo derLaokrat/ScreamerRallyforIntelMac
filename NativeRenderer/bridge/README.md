@@ -60,7 +60,25 @@ A stable real race starts a new asset epoch using track/condition/detail, loaded
 
 While assets are pending, in menus/loading/attract mode, or when a race pose is older than 150 ms, the frontend receives `mode: "framebuffer"`. Attract flag `0x80` preserves the original credits/demo presentation. The bridge marks a stale race as paused. A synchronized wait miss with a valid display pair sets `camera_wait_missed`. A recovered camera with an expired, otherwise coherent pair can set `display_wait_missed`. Neither flag publishes stale assets or a stale HUD.
 
-During a single-player Rally race, a missed camera update with a responsive bridge can leave the last complete widescreen picture on screen until the last drawn pose reaches 250 ms. A delayed HUD can extend an existing hold only. The renderer checks the session, scene, camera mode and render size. Menus, split-screen, errors, explicit pauses and changes of view use the original fallback.
+During a single-player Rally race, a missed camera update with a responsive bridge can leave the last complete widescreen picture on screen until the last drawn pose reaches 250 ms. A delayed HUD can extend an existing hold only. The renderer checks the session, scene, camera mode and render size. The single-player hold never spans menus, split-screen, errors, explicit pauses or changes of view.
+
+### Rally two-player presentation
+
+With HD scenery enabled the launcher passes `--hd-split` to the Rally bridge.
+The native batch must contain two distinct, bounded camera records in slots
+0 and 1. Both views use 200 grid rows. The game supplies the followed cars,
+poses, effects and HUD. On a layout change the bridge retires the old roster
+and overlay before enabling a new pair. It checks the declared two-to-six
+car roster against the asset snapshot and exported meshes. Single-player
+captures still require six cars.
+
+Metal draws two independently projected, forward-facing views and composes
+the shared overlay once. Each camera has its own car visibility and horizon.
+The second slot in the renderer normally used for the mirror now carries
+player two, with no horizontal flip. Other layouts, stale or incomplete pairs
+and unsupported overlays use the game's combined framebuffer. The metric
+`native_split_active` distinguishes the native pair. Two-player alignment
+and performance still require live confirmation.
 
 ### CPU stalls
 

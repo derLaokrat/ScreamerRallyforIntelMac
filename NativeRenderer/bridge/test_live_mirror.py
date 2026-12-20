@@ -71,6 +71,36 @@ class RearCameraTests(unittest.TestCase):
         self.feed.invalidate()
         self.assertIsNone(self.feed.mirror)
 
+    def test_opt_in_pair_uses_camera_slot_one_and_separate_visibility(self):
+        feed, data = self.feed, self.data
+        feed.allow_split = True
+        second = feed.second_owner = 0x360000
+        data[feed.address['view'] + 4] = struct.pack('<I', second)
+        data[feed.address['flags']] = struct.pack('<I', 0x41)
+        data[feed.owner + 0x1c] = data[second + 0x1c] = struct.pack('<I', 200)
+        raw = data[second + 0xa64] = bytearray(data[self.rear + 0xa64])
+        struct.pack_into('<6i', raw, 0, 0, 512, 0, 23, 29, 31)
+        pose = feed.read()
+        self.assertIsNone(pose['mirror_camera'])
+        self.assertFalse(pose['mirror_enabled'])
+        self.assertEqual(pose['hidden_instance_ids'], ['scene:1', 'fx:0:0'])
+        lower = pose['second_camera']
+        self.assertEqual(lower['origin'], [23, 29, 31])
+        self.assertEqual(lower['hidden_instance_ids'], ['scene:3', 'fx:2:0'])
+        self.assertEqual(lower['projection'], pose['camera']['projection'])
+        self.assertEqual(lower['projection']['height'], 240)
+        self.assertEqual(lower['projection']['cy'], 156)
+        self.assertIn((second + 0xa64, len(raw)), feed.ranges())
+        self.assertNotIn((self.rear + 0xa64, len(raw)), feed.ranges())
+        struct.pack_into('<I', raw, 0x80, 6)
+        self.assertEqual(feed.read()['second_camera']['hidden_instance_ids'], [])
+        data[second + 0x1c] = struct.pack('<I', 70)
+        self.assertIsNone(feed.read()['camera'])
+        data[feed.address['view'] + 4] = struct.pack('<I', feed.owner)
+        self.assertIsNone(feed.read()['camera'])
+        self.assertIsNone(feed.second_owner)
+        self.assertIsNone(feed.epoch_key)
+
     def test_split_screen_replaces_both_native_cameras_with_combined_frame(self):
         self.data[self.feed.address['flags']] = struct.pack('<I', 0x40)
         pose = self.feed.read()
