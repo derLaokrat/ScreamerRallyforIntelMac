@@ -53,6 +53,8 @@ struct CarInstance { std::string id; Pose captured; bool effect=false; };
 enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multiply };
 struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque;
     int partSlot=-1;
+    int treadFace=-1;
+    float treadWidth=0;
     float decalBias=0;
     float layerBias=0;
     NSInteger glassEnvironment=-1;
@@ -486,6 +488,27 @@ static std::set<NSInteger> installRallyCarTextures(NSDictionary *cars,NSUInteger
     }
     return installed;
 }
+// Inner tire walls are shaded polygons, separate from the rotating quad.
+// Front wheels also steer. Project the face basis onto the tire frame so
+// chassis motion and steering drop out and only relative axle spin remains.
+static float2 treadPhase(float4x4 tire,float4x4 face) {
+    float2 phase={simd_dot(tire.columns[1].xyz,face.columns[1].xyz),
+                  simd_dot(tire.columns[2].xyz,face.columns[1].xyz)};
+    return simd_length_squared(phase)>.0001f?simd_normalize(phase):float2{1,0};
+}
+
+static int pairedWheelFace(NSArray *names,int slot,const Pose &bind) {
+    if(![names isKindOfClass:NSArray.class] || slot<0 || slot>=(int)names.count)return -1;
+    id name=names[slot];
+    if(![name isKindOfClass:NSString.class])return -1;
+    NSString *pair=@{@"fli":@"flx",@"fri":@"frx",@"rli":@"blx",@"rri":@"brx"}[name];
+    if(!pair)return -1;
+    NSUInteger face=[names indexOfObject:pair];
+    if(face>64)return -1;
+    auto it=bind.parts.find((int)face);
+    return it!=bind.parts.end() && it->second.wheel?(int)face:-1;
+}
+
 static std::vector<float> sceneNormals(NSDictionary *scene,NSString *base,size_t count) {
     std::vector<float> normals(count*3,0);id header=scene[@"normals"];
     if(!header)return normals;
@@ -859,7 +882,7 @@ struct State {
     id<MTLSamplerState> skySampler,grandstandSampler;
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
     NSMutableArray<id<MTLTexture>> *textures;
-    NSUInteger hdCarTextures=0,hdPanes=0;
+    NSUInteger hdCarTextures=0,hdPanes=0,hdTreads=0;
     id<MTLRenderPipelineState> glassPipeline,terrainPipeline;
     id<MTLTexture> gravel,verge;
     id<MTLSamplerState> terrainSampler;
@@ -1178,6 +1201,26 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             b.animationTextures=textureFrames(batch[@"animation_textures"],[cj[@"textures"] count],textureBase);
             if(s.batches.back().s1Reflection)s.batches.back().reflectionTextures=reflectionTextures(batch,[cj[@"textures"] count],textureBase);
         }
+        if(!installed.empty()){
+            std::set<std::pair<NSInteger,int>> faces;
+            for(size_t i=firstCar;i<s.batches.size();++i){
+                const auto &b=s.batches[i];
+                if(b.partSlot>=0 && b.alphaTest && installed.count(b.texture))
+                    faces.emplace(b.instance,b.partSlot);
+            }
+            for(size_t i=firstCar;i<s.batches.size();++i){
+                auto &b=s.batches[i];
+                if(b.texture>=0 || b.partSlot<0 || b.blend || b.instance<0 ||
+                   (NSUInteger)b.instance>=instances.count)continue;
+                NSArray *names=instances[b.instance][@"part_names"];
+                int slot=pairedWheelFace(names,b.partSlot,s.cars[b.instance].captured);
+                if(slot<0 || !faces.count({b.instance,slot}))continue;
+                // Rally tire meshes start at the axle and extend along local ±X.
+                float width=std::abs(b.center.x)*2.f;
+                if(width<20 || width>160)continue;
+                b.treadFace=slot;b.treadWidth=width;s.hdTreads++;
+            }
+        }
         s.hdPanes=prepareRallyGlass(s.batches,firstCar,(const Vertex *)combinedVertices.bytes,
                                     (const uint32_t *)combinedIndices.bytes,normals,installed);
         s.normalBuffer=[s.device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float) options:MTLResourceStorageModeShared];
@@ -1466,7 +1509,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.hdTerrainBatches=source.hdTerrainBatches;
         s.terrainPipeline=source.terrainPipeline;s.terrainSampler=source.terrainSampler;
         s.gravel=source.gravel;s.verge=source.verge;
-        s.hdCarTextures=source.hdCarTextures;s.hdPanes=source.hdPanes;s.glassPipeline=source.glassPipeline;
+        s.hdTreads=source.hdTreads;s.hdCarTextures=source.hdCarTextures;s.hdPanes=source.hdPanes;s.glassPipeline=source.glassPipeline;
         s.worldClock=source.worldClock;s.carClock=source.carClock;
         s.independentParts=source.independentParts;s.articulatedCars=source.articulatedCars;s.vertices=source.vertices;s.triangles=source.triangles;s.carTriangles=source.carTriangles;s.center=source.center;s.radius=source.radius;
         s.loadedWorldScene=world;s.loadedCarsScene=cars;s.loadedAssetsEpoch=assetsEpoch;s.scenePath=world;s.carsPath=cars;
@@ -1725,6 +1768,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                                                    (NSUInteger)ceil(viewport.originY+viewport.height)-y}];
         }
         float viewHeight=viewport.height;
+        id<MTLTexture> reflectionSky=nil;
         if(!rear){s.skyActive=false;s.hdSkyActive=false;}
         if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
             [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
@@ -1764,7 +1808,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 bool nativeSky=s.scenery.panorama && s.skyTexture.width==1536;
                 if(!rear)s.hdSkyActive=(panorama!=nil || nativeSky) && horizon>0;
                 float skyMode=panorama?-2.f:-1.f;
-                background(0,horizon,uv,(float4){0,0,0,skyMode},panorama?:s.skyTexture);
+                reflectionSky=panorama?:s.skyTexture;
+                background(0,horizon,uv,(float4){0,0,0,skyMode},reflectionSky);
                 background(horizon,viewHeight-horizon,(float4){0,0,1,1},(float4){latest.skyGround.x,latest.skyGround.y,latest.skyGround.z,1},nil);if(!rear)s.skyActive=true;
             }else {float3 flat=s.liveNative&&latest.hasSky?latest.skyFlat:(float3){.26f,.42f,.58f};background(0,viewHeight,(float4){0,0,1,1},(float4){flat.x,flat.y,flat.z,1},nil);}
         }
@@ -1790,6 +1835,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias+b.layerBias,0};
             if(!rear&&b.s1Reflection)s.reflectionDraws++;
             uniforms.model=batchModel(b);
+            if(b.treadFace>=0){
+                auto phase=treadPhase(uniforms.model,partTransforms.at(b.instance).at(b.treadFace));
+                uniforms.reflectionScroll=(float4){phase.x,phase.y,uniforms.reflectionScroll.z,b.treadWidth};
+            }
             // Source-authored zero/folded-normal exceptions retain their previous
             // two-sided rendering without disabling culling for the rest of a material.
             [e setCullMode:worldCullMode(s.cullBackFaces,b.doubleSided)];
@@ -1804,6 +1853,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 NSInteger index=reflectionTexture(env,carPhases.at(b.instance));
                 [e setRenderPipelineState:s.glassPipeline];
                 [e setFragmentTexture:s.textures[index] atIndex:1];
+                // Preserve secondary tunnel and floodlight environment frames.
+                bool outdoor=reflectionSky && (env.reflectionTextures.empty() ||
+                                              index==env.reflectionTextures.front());
+                [e setFragmentTexture:outdoor?reflectionSky:s.whiteTexture atIndex:2];
+                uniforms.reflectionScroll.w=outdoor?-1.f:0.f;
                 [e setFragmentSamplerState:s.skySampler atIndex:1];
                 if(!rear)s.reflectionDraws++;
             }else if(palette!=s.paletteTables.end()){
@@ -2008,6 +2062,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"hd_sky_active"]=@(s.hdSkyActive);
     result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);
     result[@"hd_car_textures"]=@(s.hdCarTextures);
+    result[@"hd_tread_batches"]=@(s.hdTreads);
     result[@"hd_window_batches"]=@(s.hdPanes);
     result[@"conditions_night_weight"]=@(s.conditionsWeights.x);result[@"conditions_fog_weight"]=@(s.conditionsWeights.y);
     result[@"conditions_applied"]=@(s.conditionsApplied);result[@"conditions_physics"]=@"visual only; original clocks and handling unchanged";

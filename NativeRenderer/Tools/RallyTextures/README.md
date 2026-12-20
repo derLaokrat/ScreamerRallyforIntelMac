@@ -49,6 +49,15 @@ pack along corresponding opaque intact edges at full resolution. Mirrored
 edges are sampled in both directions. Mipmaps, damage and intentional
 material changes can still produce differences in play.
 
+### Wheels and tires
+
+The private compiler adds the disc pattern behind dark spoke openings
+and raised molding on the tire sidewall, including the spinning variant.
+These are painted details. The renderer pairs each inner tire by part
+name with its own rotating face. It draws the tread from the relative
+rotation, so steering the wheel does not spin the tread. Missing wheel
+replacements retain the original shading.
+
 ## Optional track textures
 
 Select **Upgraded** and enable **High-resolution track textures**.

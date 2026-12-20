@@ -140,6 +140,25 @@ kernel void bake(texture2d<float,access::sample> base [[texture(0)]],
                 hd+=panel(art,q+.5f,r.rect,1.5f)/48.f;
             }
         }
+        // Restrict the brushed steel disc to dark openings behind the
+        // spokes. It rotates with the wheel. The blurred state integrates
+        // the slots around a ring instead of freezing the hole pattern.
+        float radius=length(radial);
+        float theta=atan2(radial.y,radial.x+.00001f);
+        float disc=smoothstep(.095f,.104f,radius)*(1.f-smoothstep(.225f,.238f,radius));
+        float opening=1.f-smoothstep(.115f,.34f,max(hd.r,max(hd.g,hd.b)));
+        float ring=.26f+.025f*sin(radius*580.f)+.013f*sin(radius*810.f);
+        float holes=(1.f-smoothstep(.004f,.008f,abs(radius-.195f)))*
+                    (1.f-smoothstep(.075f,.15f,abs(fract(theta*(16.f/6.2831853f))-.5f)));
+        float metal=ring-(r.mode==5?.008f:.135f*holes);
+        hd=mix(hd,float3(metal,metal*.97f,metal*.90f),disc*opening*.58f);
+        // Raised lettering stays in the artwork. Add two molded beads
+        // and a shallow tread shoulder to the dark outer sidewall.
+        float lip=1.f-smoothstep(.0012f,.0048f,min(abs(radius-.385f),abs(radius-.451f)));
+        float blocks=r.mode==5?.5f:smoothstep(.18f,.31f,abs(fract(theta*(28.f/6.2831853f))-.5f));
+        float shoulder=smoothstep(.456f,.468f,radius)*(1.f-smoothstep(.483f,.49f,radius));
+        float rubber=1.f-smoothstep(.15f,.37f,max(hd.r,max(hd.g,hd.b)));
+        hd=hd*(1.f-rubber*shoulder*.32f*blocks)+rubber*.052f*lip;
         // Avoid isolated color-key holes in the old tire sidewalls.
         orig.a=1.f-smoothstep(.486f,.493f,length(radial));
     } else if(r.mode==6) {

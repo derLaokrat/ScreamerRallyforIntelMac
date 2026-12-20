@@ -15,7 +15,12 @@ association intact across different race grids and animation frame orders.
 The renderer builds mipmaps on the scene-loading worker, shares identical
 textures between cars and keeps the originals for missing or wrong-sized
 replacements. The `hd_car_textures` metric counts replaced material slots,
-including duplicates. The private artwork and game data stay outside Git.
+including duplicates. The `hd_tread_batches` counter records tire meshes
+paired by name with an installed wheel face. Tread motion follows the
+relative orientation of the face and axle. The glass shader adds a
+view-dependent reflection of the active sky to the outdoor environment
+and leaves the original tunnel and floodlight banks in control.
+The private artwork and game data stay outside Git.
 
 ### Optional Rally track textures
 
