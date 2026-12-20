@@ -28,7 +28,7 @@ sys.dont_write_bytecode=True
 from asset_jobs import AssetJobs, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
 from live_mirror import LiveMirror
-from live_display import fresh_display
+from live_display import DISPLAY_MAX_AGE_NS, fresh_display
 import original_draw_distance
 import sky_state
 from hud_layers import HudPublisher
@@ -352,6 +352,7 @@ class Session:
         self.frame=None;self.last_frame_poll=0;self.last_frame_seq=None
         self.last_layout_check=0;self.last_capture_try=0;self.last_pose=None
         self.pose_sequence=0
+        self.wait_missed=False
         self.started=time.monotonic();self.last_error=None
         self.frame_directory=args.state.parent/"frames"
         self.hud_publisher=HudPublisher(args.state.parent/"hud")
@@ -398,6 +399,25 @@ class Session:
         except (NotReady,urllib.error.URLError,KeyError,ValueError,OSError):
             pass
 
+    def read_pose(self):
+        # Only the synchronized wait may explain a missing camera. Scene
+        # invalidation, decoding errors and legacy reads must fall through.
+        self.wait_missed=False
+        misses=self.feed.not_ready
+        try:
+            return self.feed.read()
+        except NotReady:
+            self.wait_missed=self.feed.not_ready!=misses and self.api.frame_sync
+            raise
+
+    def refresh_after_wait(self):
+        # The camera wait can outlive the display pair fetched before it.
+        # Try one normal, rate-limited poll before publishing the new pose.
+        now=now_ns()
+        if self.frame and (not fresh_display(self.frame,self.overlay_metadata,now)
+                           or now-self.frame["capture_ns"]>=DISPLAY_MAX_AGE_NS//2):
+            self.poll_frame(time.monotonic())
+
     def state(self,pose=None):
         now=now_ns();pose=pose or self.last_pose or {}
         phase=pose.get("status","loading" if self.layout else "offline")
@@ -413,7 +433,7 @@ class Session:
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))
             assets["cars_scene"]=assets.get("cars_scene",assets.get("cars"))
-        value={"schema":"screamer-live/v1","epoch":self.epoch,"sequence":self.seq,"seq":self.seq,
+        value={"schema":"screamer-live/v1","profile":"screamerrally-3dfx-v1","epoch":self.epoch,"sequence":self.seq,"seq":self.seq,
                "published_monotonic_ns":now,"sample_monotonic_ns":pose.get("sample_monotonic_ns",now),
                "timestamp_monotonic":pose.get("sample_monotonic_ns",now)/1e9,"physics_period_ms":30,
                "physics_period_source":"configured three100Hz timer ticks; observed clock changes measured separately",
@@ -437,6 +457,21 @@ class Session:
                           "observed_clock_transitions":self.feed.clock_transitions if self.feed else 0,
                           "observed_clock_transitions_hz":self.feed.clock_transitions/(self.feed.active_race_ns/1e9) if self.feed and self.feed.active_race_ns else 0},
                "asset_error":self.jobs.error,"error":self.last_error}
+        # These flags only allow the renderer to leave its last presentation
+        # untouched. Never renew the timestamp, assets or HUD of a stale pose.
+        if (not ready and pose.get("status")=="race" and not (attract or split or self.stop)
+                and self.api.frame_sync and self.assets and self.assets["epoch"]==self.race_epoch
+                and not self.last_error and not self.jobs.error and pose.get("camera")
+                and self.overlay_metadata and self.overlay_metadata.get("complete") is True):
+            if phase=="paused" and self.wait_missed and fresh_display(self.frame,self.overlay_metadata,now):
+                value["camera_wait_missed"]=True
+            elif phase=="race" and self.frame and 0<=age<=.15:
+                # On recovery the new pose may arrive one poll ahead of the
+                # matching display. Only acknowledge an expired coherent pair.
+                stamp=self.frame.get("capture_ns")
+                if (type(stamp) is int and now-stamp>DISPLAY_MAX_AGE_NS
+                        and fresh_display(self.frame,self.overlay_metadata,stamp)):
+                    value["display_wait_missed"]=True
         if ready:
             value["scene_dir"]=str(Path(self.assets["scene"]).parent);value["cars_dir"]=str(Path(self.assets["cars"]).parent)
         if ready and self.overlay_raw is not None and self.overlay_metadata is not None:
@@ -521,17 +556,19 @@ class Session:
                     try:os.kill(self.args.parent_pid,0)
                     except ProcessLookupError:break
                 self.last_error=None
+                self.wait_missed=False
                 self.poll_frame(now)
                 try:
                     self.load_layout(now)
                     if self.feed:
-                        pose=self.feed.read()
+                        pose=self.read_pose()
                         self.handle_pose(pose,now)
                 except NotReady:
                     if self.feed and self.feed.cache_generation!=self.scene_cache_generation:
                         self.assets=None
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     self.last_error=str(error)
+                if (self.last_pose or {}).get("status")=="race":self.refresh_after_wait()
                 self.seq+=1;atomic_json(self.args.state,self.state())
                 due+=1/self.args.poll_hz
                 delay=due-time.monotonic()

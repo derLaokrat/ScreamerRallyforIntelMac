@@ -128,6 +128,33 @@ int main(int argc,const char **argv){@autoreleasepool{try{
     check([images[0] isEqual:images[[names indexOfObject:@"restored-day"]]]&&[images[0] isEqual:images.lastObject],"Returning to Day did not restore the identical original rendered image");
     if(source.night.available)check(![images[0] isEqual:images[[names indexOfObject:@"night"]]],"Original Night assets did not change the rendered image");
     if(!source.fog.available)check([images[0] isEqual:images[[names indexOfObject:@"fog"]]],"Unsupported Fog fabricated a visual effect");
+    if(testMirror && !source.screamer2){
+        // The original Rally fixtures predate the bridge profile. Use the
+        // recorded pose with the new identity and drive the real encoder.
+        auto draw=[&](double sample,double age,bool pending=false){
+            LiveFrame frame=source;
+            frame.sampleAt=frame.pose.t=sample;frame.publishedAt=sample+age;
+            frame.raceSample={frame.epoch,frame.assetsEpoch,sample,frame.cameraMode,true,pending};
+            if(pending){frame.mode="framebuffer";frame.hasCamera=false;frame.hudComplete=false;}
+            s.liveFrames={frame};
+            s.liveClockOffset=nowSeconds()-frame.publishedAt;
+            auto command=[renderer encodeTo:target drawable:nil];
+            [command waitUntilCompleted];
+            check(!command||command.status==MTLCommandBufferStatusCompleted,"Camera replay failed");
+            return command!=nil;
+        };
+        check(draw(1,.015)&&s.liveNative,"No initial Rally presentation");
+        const auto submitted=s.frames,holds=s.cameraHolds,fallback=s.fallbackFrames;
+        check(!draw(1,.162)&&!draw(1,.177),"Old camera produced a new frame");
+        for(double age:{.016491,.033163,.049272,.066515})
+            check(!draw(1.1766,age,true),"Pending display replaced the race");
+        check(s.frames==submitted&&s.fallbackFrames==fallback&&s.cameraHolds==holds+6,
+              "Camera holds counted as frames");
+        check(draw(1.24,.016)&&s.liveNative&&!s.holdingCamera,"Fresh camera failed to resume");
+        check(draw(1.24,.251)&&!s.holdingCamera&&s.fallbackFrames==fallback+1,
+              "Stalled camera held beyond the deadline");
+        check(draw(1.55,.020)&&s.liveNative,"Failed to resume after fallback");
+    }
     // Finish a now-obsolete worker after the user has returned to the
     // loaded scene. No later request should be required to repair the view.
     LiveFrame day=frameWithOriginalFog(frameWithOriginalNight(source,false),

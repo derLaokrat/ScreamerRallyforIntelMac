@@ -160,16 +160,24 @@ struct FogAssets {
 };
 // A missed wait is not a new camera. Keep the previous presentation for
 // at most 100 ms past the cutoff. Heartbeats cannot restart the interval.
-struct S2CameraSample {
+struct RaceCameraSample {
     std::string session, scene;
     double captured=0;
     int view=-1;
 
-    bool canHold(const S2CameraSample &next,double poseAge,double publicationAge) const {
-        return !session.empty() && !scene.empty() && view>=0 && captured>0 &&
-               next.session==session && next.scene==scene &&
-               next.captured==captured && next.view==view &&
-               poseAge>=.150 && poseAge<.250 && publicationAge<.150;
+    bool rally=false, waitingForDisplay=false;
+
+    bool canHold(const RaceCameraSample &next,double poseAge,double publicationAge,bool holding=false) const {
+        if(session.empty()||scene.empty()||view<0||captured<=0||next.rally!=rally||
+           next.session!=session||next.scene!=scene||next.view!=view||publicationAge>=.150)
+            return false;
+        // A fresh camera may precede its display pair. Only extend an existing
+        // Rally hold and keep the deadline anchored to the last drawn pose.
+        if(next.waitingForDisplay){
+            if(!holding||!rally||next.captured<=captured||poseAge>=.150)return false;
+        }else if(next.captured!=captured)return false;
+        const double age=poseAge+(next.captured-captured);
+        return age>=.150 && age<.250;
     }
 };
 struct LiveFrame {
@@ -185,7 +193,7 @@ struct LiveFrame {
     std::set<std::string> rearHidden;
     int cameraMode=-1, screamerHudMode=-1;
     bool screamer2=false;
-    S2CameraSample s2Sample;
+    RaceCameraSample raceSample;
     NightAssets night;
     FogAssets fog;
 };
@@ -606,7 +614,10 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.hudPrimaryValidated=[hud[@"primary_hud_validated"] boolValue]&&anyOverlay;
     }
     NSDictionary *camera=j[@"camera"];
-    if(frame.screamer2 && [camera isKindOfClass:NSDictionary.class] && [j[@"running"] isEqual:@YES] &&
+    const bool rally=[j[@"profile"] isEqual:@"screamerrally-3dfx-v1"] &&
+                     [j[@"is_split_screen"] isEqual:@NO] && [j[@"is_attract"] isEqual:@NO] &&
+                     [j[@"race_flags"] isKindOfClass:NSNumber.class] && !([j[@"race_flags"] intValue]&0xc0);
+    if((frame.screamer2||rally) && [camera isKindOfClass:NSDictionary.class] && [j[@"running"] isEqual:@YES] &&
        [j[@"scene_epoch"] isKindOfClass:NSString.class] && [j[@"scene_epoch"] length]<=128 &&
        (!j[@"error"] || j[@"error"]==NSNull.null) && (!j[@"asset_error"] || j[@"asset_error"]==NSNull.null)){
         const std::string scene=[j[@"scene_epoch"] UTF8String];
@@ -614,7 +625,10 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
                           frame.hudComplete && frame.assetsEpoch==scene;
         const bool missed=frame.mode=="framebuffer" && frame.status=="paused" &&
                           [j[@"camera_wait_missed"] isEqual:@YES];
-        if(racing || missed)frame.s2Sample={frame.epoch,scene,frame.sampleAt,frame.cameraMode};
+        const bool pending=rally && frame.mode=="framebuffer" && frame.status=="race" &&
+                           [j[@"display_wait_missed"] isEqual:@YES];
+        if(racing||missed||pending)
+            frame.raceSample={frame.epoch,scene,frame.sampleAt,frame.cameraMode,rally,pending};
     }
     if(nativeMode(frame.mode)&&[camera isKindOfClass:NSDictionary.class]){
         auto readCamera=[](NSDictionary *camera){
@@ -739,7 +753,7 @@ struct State {
     bool animate=true,followReplay=true;
     double started=nowSeconds(),lastTitle=0;
     uint64_t frames=0,nativeFrames=0,fallbackFrames=0,triangles=0,vertices=0;
-    S2CameraSample lastS2Presentation;
+    RaceCameraSample lastRacePresentation;
     uint64_t cameraHolds=0;
     bool holdingCamera=false;
     NSUInteger renderWidth=0,renderHeight=0;
@@ -1290,6 +1304,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
 }
 - (id<MTLCommandBuffer>)encodeTo:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable {
     State &s=*state;double cpu=nowSeconds();dispatch_semaphore_wait(s.inFlight,DISPATCH_TIME_FOREVER);
+    const bool wasHolding=s.holdingCamera;
     s.holdingCamera=false;
     const bool sameSize=s.renderWidth==target.width && s.renderHeight==target.height;
     s.renderWidth=target.width;s.renderHeight=target.height;
@@ -1304,7 +1319,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     if(hasLive){
         latest=liveFrames.back();s.liveAge=std::max(0.0,nowSeconds()-liveOffset-latest.publishedAt);s.livePoseAge=std::max(0.0,nowSeconds()-liveOffset-latest.sampleAt);s.liveDelay=latest.period;
         if(sameSize && !s.originalView && !s.sessionStopping && !s.liveSceneOnly &&
-           s.lastS2Presentation.canHold(latest.s2Sample,s.livePoseAge,s.liveAge)){
+           s.lastRacePresentation.canHold(latest.raceSample,s.livePoseAge,s.liveAge,wasHolding)){
             // No draw, no stale pose or overlay upload, and no credit toward
             // completed or presented FPS. The next callback retries normally.
             s.holdingCamera=true;
@@ -1655,7 +1670,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
             ss.encodeMs.add(encoded);dispatch_semaphore_signal(ss.inFlight);
         }
     }];
-    s.lastS2Presentation=s.liveNative && latest.hasCamera && !s.liveSceneOnly ? latest.s2Sample : S2CameraSample{};
+    s.lastRacePresentation=s.liveNative && latest.hasCamera && !s.liveSceneOnly ? latest.raceSample : RaceCameraSample{};
     if(s.livePath){if(s.liveNative)s.nativeFrames++;else s.fallbackFrames++;}
     s.frames++;[cb commit];return cb;
 }
@@ -1760,7 +1775,7 @@ static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
     if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
     if(s.diagnosticCapture){result[@"diagnostic_capture_replay"]=@YES;result[@"physics_execution"]=@"none: immutable captured pose used for diagnostic comparison";}
     result[@"camera_hold_callbacks"]=@(s.cameraHolds);
-    if(s.holdingCamera)result[@"presentation_mode"]=@"waiting-for-s2-camera";
+    if(s.holdingCamera)result[@"presentation_mode"]=s.lastRacePresentation.rally?@"waiting-for-rally-camera":@"waiting-for-s2-camera";
     result[@"draw_callbacks"]=@(s.drawTimes.count);
     result[@"draw_callback_hz"]=@(s.drawTimes.hz());
     result[@"drawable_wait_p95_ms"]=@(percentile(s.drawableWaitMs.values(),.95));
