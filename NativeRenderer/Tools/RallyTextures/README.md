@@ -73,9 +73,12 @@ It smooths edges in the scene and rear view before drawing instruments.
 A separate pass reconstructs the live 2D artwork at the output resolution.
 This includes the game’s menus, track previews, loading artwork, dashboard,
 steering wheel, direction arrows and readouts whenever the original game
-draws them. Colors and shapes come from the live framebuffer or transparent
-overlay. This approach will retain some of the original pixel art, especially
-in small lettering. It does not create new instrument or menu graphics.
+draws them. A matching analog HUD gains a vector tachometer with machined
+trim and a new redline. The needle and digital readouts stay live. Dashboard
+and steering trim use grained vinyl and woven carbon on dark opaque regions.
+Wide menus and loading screens use a carbon and harness surround. Menu
+illustrations, text, symbols and changing values retain their game artwork.
+Unrecognized dials keep the reconstructed source layer.
 
 The AA pass needs an additional four bytes per pixel, up to 64 MiB.
 The renderer skips it if that budget is exceeded or allocation fails.
