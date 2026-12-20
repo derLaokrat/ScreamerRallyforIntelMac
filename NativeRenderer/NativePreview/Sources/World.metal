@@ -182,3 +182,26 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
     float3 rgb=mix(tint.rgb,reflected,saturate(visibility));
     return float4(conditionsWorldRGB(rgb,in.position.w>0 ? 1.f/in.position.w : 0.f,u.conditions),1.f);
 }
+
+// Grayscale material detail rides on the original track colors. Keep the
+// texture footprint stationary across sector joins, camera changes and fog.
+fragment float4 rallyTerrainFragment(VertexOut v [[stage_in]], constant Uniforms &u [[buffer(1)]],
+        texture2d<float> base [[texture(0)]],texture2d<float> gravel [[texture(1)]],
+        texture2d<float> verge [[texture(2)]],sampler surface [[sampler(0)]],
+        sampler tile [[sampler(1)]]) {
+    float3 albedo=base.sample(surface,v.uv).rgb;
+    float3 normal=cross(dfdx(v.relativeWorld),dfdy(v.relativeWorld));
+    float slope=abs(normal.y)*rsqrt(max(dot(normal,normal),1.e-12f));
+    float2 pos=v.relativeWorld.xz+u.eye.xz;
+    float2 uv=float2(pos.x*.8f+pos.y*.6f,pos.y*.8f-pos.x*.6f)/1750.f;
+    float2 lawn=float2(pos.x*.6f-pos.y*.8f,pos.y*.6f+pos.x*.8f)/1480.f;
+    // Local contrast removes brightness variations between the two source
+    // scans. Mirror repeat avoids a hard join at the edge of either tile.
+    float chips=gravel.sample(tile,uv).r-gravel.sample(tile,uv,bias(3.f)).r;
+    float grass=verge.sample(tile,lawn).r-verge.sample(tile,lawn,bias(3.f)).r;
+    float green=smoothstep(-.045f,.03f,albedo.g-albedo.r)*smoothstep(.015f,.14f,albedo.g-albedo.b);
+    float detail=mix(chips*1.25f,grass*1.36f,green);
+    float mask=smoothstep(.46f,.77f,slope)*(1.f-smoothstep(5000.f,18500.f,v.viewDepth));
+    float3 rgb=v.color.rgb*albedo*(1.f+mask*clamp(detail,-.42f,.42f));
+    return float4(conditionsWorldRGB(rgb,v.viewDepth,u.conditions),1.f);
+}

@@ -73,3 +73,25 @@ class SeamTests(unittest.TestCase):
         b['vertices'][2] = (0, 0, 1)
         index_edges(edges, b, {'indices': [0, 1, 2]}, ('ambiguous',))
         self.assertEqual(list(match_edges(edges)), [])
+
+
+class TrackKitTests(unittest.TestCase):
+    def test_atomic_tiles_and_allowlist(self):
+        from track_pack import compile_tracks
+        from original_3dfx import png
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp) / 'kit'
+            art = kit / 'Art'
+            art.mkdir(parents=True)
+            output = Path(tmp) / 'pack'
+            (art / 'other.dat').write_bytes(b'ignored')
+            (art / 'gravel.png').write_bytes(png(512, 512, bytes(512 * 512 * 4)))
+            (art / 'verge.png').write_bytes(png(64, 32, bytes(64 * 32 * 4)))
+            with self.assertRaises(ValueError):
+                compile_tracks(kit, output)
+            self.assertFalse(output.exists())
+            (art / 'verge.png').write_bytes((art / 'gravel.png').read_bytes())
+            compile_tracks(kit, output)
+            self.assertEqual({f.name for f in output.iterdir()}, {'gravel.png', 'verge.png', 'manifest.json'})
+            with self.assertRaises(ValueError):
+                compile_tracks(kit, output)

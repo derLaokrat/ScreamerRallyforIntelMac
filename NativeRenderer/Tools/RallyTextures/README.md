@@ -48,3 +48,19 @@ The logged gap measures mean absolute RGB channel difference in the private
 pack along corresponding opaque intact edges at full resolution. Mirrored
 edges are sampled in both directions. Mipmaps, damage and intentional
 material changes can still produce differences in play.
+
+## Optional road and verge textures
+
+Add `--rally-track-artwork /absolute/path/to/kit` to a personal Rally
+build. This flag works independently of the car kit. Supply square grayscale
+detail scans in RGB PNG format as `Art/gravel.png` and `Art/verge.png`
+(512 to 2048 pixels per side). The builder copies only these two images
+and writes the terrain manifest before signing.
+
+In Upgraded, select **High-resolution road and verge textures**. The
+renderer projects the detail onto nearby static ground in world space
+and preserves the base textures, shading, painted markings and weather.
+It estimates ground from orientation and area, and grass coverage from
+the original color. Surface classification is approximate. The pass
+excludes animated objects, alpha-tested trees, and other vertical scenery.
+The first comparison captures cover China and Canada.

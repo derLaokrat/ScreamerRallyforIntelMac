@@ -17,6 +17,13 @@ textures between cars and keeps the originals for missing or wrong-sized
 replacements. The `hd_car_textures` metric counts replaced material slots,
 including duplicates. The private artwork and game data stay outside Git.
 
+### Optional Rally terrain detail
+
+The independent `--hd-tracks` switch selects the private `RallyTracksHD`
+ground detail pack for Rally scenes. Missing tiles leave the original
+terrain active. The `hd_terrain_batches` metric counts eligible static
+ground batches in the loaded scene. See the [private kit guide](../Tools/RallyTextures/README.md).
+
 ### Running the live client
 
 Current game builds use `Screamer Rally.app` and include Classic and Upgraded modes in one app. Internal support folders retain their legacy Metal names; older standalone wrappers and their saves remain separate.
