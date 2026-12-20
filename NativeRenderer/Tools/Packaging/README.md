@@ -1,5 +1,7 @@
 # Private macOS runtime packaging
 
+For game-free distribution builds use the [public signing and notarization workflow](../../../docs/PUBLISHING.md#signing-and-notarizing-on-a-mac). The runtime helper below handles only one part of the signing process.
+
 `bundle_runtime.py` embeds an ARM64 DOSBox engine and Homebrew framework
 Python 3.14 into a freshly staged `.app`. Run this on macOS with Xcode command
 line tools; the Homebrew installation is a **build-time** input only.

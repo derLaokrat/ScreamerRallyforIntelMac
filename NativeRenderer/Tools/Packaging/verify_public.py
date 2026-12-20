@@ -12,11 +12,15 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 
 GAME_EXTENSIONS = {'.exe', '.gog', '.img', '.iso', '.cue', '.ovl', '.pcx', '.bkk', '.lbm', '.mlb', '.unr'}
 GAME_DIRS = {'game', 'cars', 's1scenes', 'replay', 'textures', 'captures'}
 GAME_NAMES = {'gameicon.icns', 'selectionbackground.png', 'scream.dat', 'game.dat'}
+PRIVATE_SUFFIXES = {'.p8', '.p12', '.pfx', '.pem', '.key', '.keychain', '.keychain-db',
+                    '.mobileprovision', '.provisionprofile'}
+PRIVATE_KEY = re.compile(rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\s+[A-Za-z0-9+/]{32,}')
 BOOTSTRAP_FILES = {
     'vertices.bin': b''.join(struct.pack('<9f', *p, 0., 0., .04, .04, .06, 1.)
                            for p in [(-1., -1., 0.), (1., -1., 0.), (0., 1., 0.)]),
@@ -42,6 +46,9 @@ def verify_public(app):
     files = []
     for path in sorted(app.rglob('*')):
         relative = path.relative_to(app)
+        if (path.suffix.lower() in PRIVATE_SUFFIXES or path.name.lower() in {'.env', 'private_keys'}
+                or path.name.lower().startswith(('.env.', 'authkey_'))):
+            raise ValueError('Possible signing credentials in public app')
         if path.is_symlink():
             try:
                 path.resolve(strict=True).relative_to(app)
@@ -56,9 +63,12 @@ def verify_public(app):
             raise ValueError('Original game format in public app: ' + str(relative))
         if path.suffix.lower() == '.bin' and (path.parent != scene or path.name not in BOOTSTRAP_FILES):
             raise ValueError('Unrecognized binary asset in public app: ' + str(relative))
+        data = path.read_bytes()
+        if PRIVATE_KEY.search(data):
+            raise ValueError('Private key material in public app')
         if '_CodeSignature' in relative.parts:
             continue
-        files.append({'path': str(relative), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+        files.append({'path': str(relative), 'sha256': hashlib.sha256(data).hexdigest()})
     return {'schema': 'screamer-public-verification/v1', 'game': profile['game'],
             'requires_import': True, 'original_game_payloads_found': False,
             'bootstrap': 'authored untextured triangle', 'file_count': len(files), 'files': files}

@@ -14,13 +14,15 @@ def main():
  p.add_argument('--scene-dir',type=Path)
  p.add_argument('--cars-dir',type=Path,help='Optional original-car local meshes and captured root transforms')
  p.add_argument('--replay',type=Path,help='Optional captured camera replay to bundle (game data; keep local)')
+ p.add_argument('--release',action='store_true',help='Omit development symbols and local source paths')
  a=p.parse_args();root=Path(__file__).resolve().parent
  a.output.mkdir(parents=True,exist_ok=True)
  if '/' in a.app_name or a.app_name in ('','.', '..'):raise SystemExit('Invalid app bundle name')
  app=a.output/f'{a.app_name}.app'
  if app.exists():raise SystemExit('Use a fresh output folder; refusing to replace an existing app')
  content=app/'Contents';(content/'MacOS').mkdir(parents=True);(content/'Resources').mkdir()
- run('xcrun','clang++','-std=c++17','-arch','arm64','-mmacosx-version-min=12.0','-fobjc-arc','-O2','-g','-Wall','-Wextra','-Werror','-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',root/'Sources/NativePreview.mm','-o',content/'MacOS/RallyMetalPreview')
+ symbols='-ffile-prefix-map='+str(root)+'=.' if a.release else '-g'
+ run('xcrun','clang++','-std=c++17','-arch','arm64','-mmacosx-version-min=12.0','-fobjc-arc','-O2',symbols,'-Wall','-Wextra','-Werror','-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',root/'Sources/NativePreview.mm','-o',content/'MacOS/RallyMetalPreview')
  shutil.copyfile(root/'Sources/World.metal',content/'Resources/World.metal')
  if a.scene_dir:
   if not (a.scene_dir/'scene.json').is_file():raise SystemExit('Scene directory has no scene.json')

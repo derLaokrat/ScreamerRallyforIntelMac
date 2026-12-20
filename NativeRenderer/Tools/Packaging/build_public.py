@@ -13,12 +13,14 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
 import sys
 
 from macos_deployment import minimum_macos
+from verify_public import verify_public
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = ROOT.parent
@@ -58,8 +60,22 @@ def write_plist(path, value):
     path.write_bytes(plistlib.dumps(value))
 
 
-def sign(path):
-    run('codesign', '--force', '--sign', '-', '--timestamp=none', path)
+def developer_identity(selector):
+    """Use the certificate fingerprint, never export the private signing key."""
+    listing = subprocess.check_output(
+        ['/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning'], text=True)
+    matches = set(re.findall(r'\b([0-9A-F]{40})\s+"Developer ID Application:', listing))
+    if selector != 'auto':
+        matches &= {selector.upper()}
+    if len(matches) != 1:
+        raise ValueError('Expected one valid Developer ID Application identity. '
+                         'Use --developer-id with its certificate fingerprint to select one.')
+    return matches.pop()
+
+
+def sign(path, identity='-'):
+    options = ['--timestamp=none'] if identity == '-' else ['--options', 'runtime', '--timestamp']
+    run('/usr/bin/codesign', '--force', '--sign', identity, *options, path)
 
 
 def compile_launcher(source, output):
@@ -124,7 +140,6 @@ def helper_bundle(destination, executable, *, name, identifier, version, build, 
     if accessory:
         info['LSUIElement'] = True
     write_plist(contents / 'Info.plist', info)
-    sign(destination)
 
 
 def classic_bundle(resources, macos, game, title, version, build, engine_resources):
@@ -200,8 +215,6 @@ exit
     helper_info['CFBundleExecutable'] = 'GameOptions'
     (helper / 'Contents/MacOS/GameSelection').rename(helper / 'Contents/MacOS/GameOptions')
     write_plist(helper_info_path, helper_info)
-    sign(helper)
-    sign(app)
 
 
 def runtime_sources(resources, game):
@@ -258,6 +271,7 @@ def source_proof():
               ROOT / 'NativePreview/Sources/S1Palette.hpp',
               ROOT / 'NativePreview/Sources/World.metal', ROOT / 'Launcher/Launcher.m',
               ROOT / 'Launcher/FirstLaunchImport.inc', Path(__file__).resolve(),
+              ROOT / 'NativePreview/build-native.py', ROOT / 'Tools/Engine/build_engine.py',
               ROOT / 'Tools/Execution/session_cache.py',
               ROOT / 'Tools/Packaging/macos_deployment.py',
               ROOT / 'Tools/Packaging/bundle_runtime.py', ROOT / 'Tools/Packaging/verify_public.py',
@@ -286,15 +300,20 @@ def main():
     parser.add_argument('--game', choices=GAMES, action='append', help='Default: all three games')
     parser.add_argument('--version', default='0.4.0')
     parser.add_argument('--build-number', type=int, default=13)
+    parser.add_argument('--developer-id', nargs='?', const='auto', metavar='FINGERPRINT',
+                        help='Sign all code for distribution using a Developer ID Application identity in Keychain')
     args = parser.parse_args()
     if sys.platform != 'darwin':
         parser.error('Building native apps requires macOS and Xcode command-line tools')
     if args.output.exists() or args.output.is_symlink():
         parser.error('--output must be a fresh directory; no working apps will be replaced')
+    if args.developer_id is not None and not args.developer_id:
+        parser.error('A signing identity selector cannot be empty')
     if args.build_number < 1:
         parser.error('--build-number must be positive')
     if not (ROOT / 'Importer/import_game.py').is_file():
         parser.error('Importer source is missing')
+    identity = developer_identity(args.developer_id) if args.developer_id else '-'
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True)
     engine_resources = output / 'engine-resources'
@@ -302,13 +321,16 @@ def main():
     # All downstream build outputs are confined to the caller's isolated output.
     component_dir = output / 'components'
     run(sys.executable, ROOT / 'NativePreview/build-native.py', '--output', component_dir,
-        '--app-name', 'Public Runtime Build', '--bundle-id', 'local.screamer.public-build')
+        '--app-name', 'Public Runtime Build', '--bundle-id', 'local.screamer.public-build', '--release')
     base = component_dir / 'Public Runtime Build.app'
+    if identity != '-':
+        run('xcrun', 'strip', '-S', base / 'Contents/MacOS/RallyMetalPreview')
     resources = base / 'Contents/Resources'
     bootstrap_scene(resources / 'Scene')
     run(sys.executable, ROOT / 'Tools/Packaging/bundle_runtime.py', '--app', base,
         '--engine', args.engine, '--python-prefix', args.python_prefix,
-        '--engine-resources', engine_resources)
+        '--engine-resources', engine_resources,
+        *(['--identity', identity, '--distribution'] if identity != '-' else []))
     # Public metadata lists portable component names, not the developer's paths.
     manifest_path = resources / 'runtime-manifest.json'
     runtime_manifest = json.loads(manifest_path.read_text())
@@ -350,15 +372,17 @@ def main():
         requirements = minimum_macos(app)
         declare_minimum_macos(app, requirements['minimum_macos'])
         write_json(output / (game + '-macos-requirements.json'), requirements)
+        verify_public(app)
         for nested in sorted(app.rglob('*.app'), key=lambda path: len(path.parts), reverse=True):
-            sign(nested)
-        sign(contents / 'MacOS/RallyMetalPreview')
-        sign(app)
+            sign(nested, identity)
+        sign(contents / 'MacOS/RallyMetalPreview', identity)
+        sign(app, identity)
         run('codesign', '--verify', '--deep', '--strict', app)
         run(sys.executable, ROOT / 'Tools/Packaging/verify_public.py', app,
             '--manifest', output / (game + '-public-manifest.json'))
         results.append({'game': game, 'app': app.name, 'version': args.version,
                         'build': args.build_number, 'original_game_data': False,
+                        'signing': 'developer-id' if identity != '-' else 'ad-hoc',
                         'minimum_macos': requirements['minimum_macos']})
     write_json(output / 'public-build.json', {'schema': 'screamer-public-build/v1', 'applications': results,
                                              'source_inputs': source_proof()})

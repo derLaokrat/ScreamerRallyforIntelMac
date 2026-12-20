@@ -73,7 +73,7 @@ python3 NativeRenderer/Tools/Packaging/build_public.py \
 
 The output contains `Screamer.app`, `Screamer 2.app` and `Screamer Rally.app`. Both output directories must be fresh. Build outputs stay in ignored `NativeRenderer/build-*/` directories. `--game screamer`, `--game screamer2` or `--game screamerrally` builds a selected game; the default builds all three. Public packages default to **0.4.0 / build 13** and bundle their ARM64 engine, Python and libraries. Homebrew and build tools are build-time dependencies.
 
-The public builder takes runtime/compiler inputs without original game files. Its artifact check rejects known game payloads and verifies an authored startup placeholder. Local packages use ad-hoc signing; Developer ID signing, notarization and binary-release dependency/source compliance remain separate release work. See [building public app candidates](docs/PUBLISHING.md#building-a-public-app-candidate).
+The public builder takes runtime and compiler inputs without original game files. It checks for known game payloads, signing credentials and changes to the startup placeholder. Local builds default to ad hoc signatures. For distribution, use the [Developer ID and notarization workflow](docs/PUBLISHING.md#signing-and-notarizing-on-a-mac) on a Mac with the signing identity and notary credentials in Keychain. Review dependency notices and corresponding source before publishing a binary release.
 
 ## Current limitations and validation
 

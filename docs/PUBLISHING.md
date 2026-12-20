@@ -70,4 +70,33 @@ python3 NativeRenderer/Tools/Packaging/build_public.py \
 
 The default builds all three game-data-free apps at version **0.4.0 / build 13**. The minimum for every public app and helper is **macOS 27.2**. The builder checks bundled Mach-O deployment targets and raises the minimum when a dependency requires a newer macOS version. It does not require original game data as a build input. The public apps must be inventoried separately from the complete private working copies; keep the latter for recovery.
 
-See the import tool's `--help` and public packager's `--help` for their implemented options and current limitations. Do not label a binary release ready until import, launch, signing, corresponding-source packaging and the final no-game-data inventory have passed for that exact artifact. Notarization/Developer ID distribution remains a separate release step.
+See the import tool's `--help` and public packager's `--help` for their implemented options and current limitations. Verify import, launch, signing, corresponding-source packaging and the final game-data inventory for the exact artifact you distribute.
+
+## Signing and notarizing on a Mac
+
+Use the public builder on a trusted Mac. Keep the signing private key in Keychain and any original App Store Connect key file outside every checkout and build directory. Never put credentials in Git, GitHub Actions, a ZIP or a release log. The release tools do not need a GitHub token.
+
+1. Install a valid Developer ID Application certificate with its private key. The builder selects the only valid identity by default when you pass `--developer-id`. If you have several, supply the public certificate fingerprint after that option.
+2. Save a local profile using [Apple’s notarytool instructions](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool). The example below uses a file-based login keychain. Omit `--login-keychain` from the submission command for a profile stored in the default data protection keychain. Only the profile name is passed to the release tool.
+3. Build in a fresh directory. Choose a new version and build number for each release. The builder signs the embedded runtime, libraries, Python extensions and nested apps before signing the outer bundles. It enables Hardened Runtime and secure timestamps, retaining the JIT entitlement for the two DOSBox executables in each app.
+
+```sh
+tools=NativeRenderer/Tools/Packaging
+engine=NativeRenderer/build-engine/build
+build=NativeRenderer/build-distribution
+python3 "$tools/build_public.py" --engine "$engine/dosbox" \
+  --engine-resources "$engine/Resources" --output "$build" \
+  --version 0.6.6 --build-number 23 --developer-id
+python3 "$tools/notarize_public.py" --build "$build"
+```
+
+The last command runs local checks only. It verifies game and credential exclusions, app identities, per-file signatures and the contents of the extracted ZIPs. The submission command repeats those checks before sending one ZIP per verified app to Apple.
+
+```sh
+python3 "$tools/notarize_public.py" --build "$build" --submit \
+  --keychain-profile ScreamerTrilogy --login-keychain
+```
+
+The tool saves submission IDs and inventory fingerprints beside the candidate apps. Rerun the same command after a timeout to resume those submissions. For a rejected submission, inspect the [notary log](https://developer.apple.com/documentation/security/resolving-common-notarization-issues) privately and rebuild into a new directory after fixing the problem.
+
+After Apple accepts every app, the tool staples tickets to copies and verifies the final ZIPs with Gatekeeper. Use the apps and ZIPs in `$build/release/`. The parent directory contains unstapled candidates and intermediate files. No step publishes a GitHub release. Complete the license and corresponding-source review before distributing the archives.
