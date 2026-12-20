@@ -14,6 +14,10 @@ import json
 from pathlib import Path
 import re
 import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'RallyArtwork'))
+from rally_art import PUBLIC_ART
 
 GAME_EXTENSIONS = {'.exe', '.gog', '.img', '.iso', '.cue', '.ovl', '.pcx', '.bkk', '.lbm', '.mlb', '.unr'}
 GAME_DIRS = {'game', 'cars', 's1scenes', 'replay', 'textures', 'captures'}
@@ -44,6 +48,20 @@ def verify_public(app):
     for name, expected in BOOTSTRAP_FILES.items():
         if (scene / name).read_bytes() != expected:
             raise ValueError('Public bootstrap mesh differs from authored source: ' + name)
+    cars = resources / 'RallyCarsHD'
+    if cars.exists() or cars.is_symlink():
+        raise ValueError('Private car pack in public app')
+    terrain = resources / 'RallyTracksHD'
+    if terrain.exists() or terrain.is_symlink():
+        if (profile['game'] != 'screamerrally' or terrain.is_symlink() or not terrain.is_dir()
+                or {f.name for f in terrain.iterdir()} != {*PUBLIC_ART, 'manifest.json'}
+                or any(f.is_symlink() or not f.is_file() for f in terrain.iterdir())):
+            raise ValueError('Unexpected public terrain pack')
+        if (terrain / 'manifest.json').read_bytes() != b'{"format": "rally-terrain-v1"}':
+            raise ValueError('Unexpected public terrain manifest')
+        for name, digest in PUBLIC_ART.items():
+            if hashlib.sha256((terrain / name).read_bytes()).hexdigest() != digest:
+                raise ValueError('Unreviewed public terrain art')
     files = []
     for path in sorted(app.rglob('*')):
         relative = path.relative_to(app)

@@ -97,7 +97,15 @@ def build_personal(args):
             sys.path.insert(0, str(ROOT / 'Tools/RallyTextures'))
         if terrain:
             from track_pack import compile_tracks
-            compile_tracks(terrain, resources / 'RallyTracksHD')
+            pack = resources / 'RallyTracksHD'
+            if pack.exists():
+                # Only override the two ground maps in the new staging copy.
+                custom = Path(temp) / 'custom'
+                compile_tracks(terrain, custom)
+                for name in ('gravel.png', 'verge.png'):
+                    (custom / name).replace(pack / name)
+            else:
+                compile_tracks(terrain, pack)
         if artwork:
             from compile_pack import compile_pack
             compile_pack(resources / 'game/SR', artwork, resources / 'RallyCarsHD')

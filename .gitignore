@@ -50,6 +50,8 @@ Imports/
 *.[iI][cC][oO]
 *.[iI][cC][nN][sS]
 *.[pP][nN][gG]
+# Only reviewed names and bytes pass the public artwork audit.
+!NativeRenderer/RallyArtwork/Art/*.png
 *.[wW][aA][vV]
 *.[oO][gG][gG]
 *.[mM][pP]3

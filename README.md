@@ -2,14 +2,14 @@
 
 Play **Screamer**, **Screamer 2** and **Screamer Rally** on Apple Silicon Macs running **macOS 27.2 or later** using native ARM64 DOSBox Staging and an experimental Metal renderer. Rosetta is not required.
 
-This [repository](https://github.com/ronaldmannak/ScreamerTrilogy) contains source and build tools. **There is currently no downloadable binary release.** Build the apps locally, then import your own supported game copies. Original games, discs, music, textures, loading art and icons are excluded from the repository.
+This [repository](https://github.com/ronaldmannak/ScreamerTrilogy) contains source, build tools and [independent Rally artwork](NativeRenderer/RallyArtwork/PROMPTS.md). **There is currently no downloadable binary release.** Build the apps locally, then import your own supported game copies. Original games, discs, music, textures, loading art and icons are excluded from the repository.
 
 ## Classic and Upgraded
 
 Each app offers two experiences after setup:
 
 - **Classic:** original graphics, original 4:3 framing and original draw distance.
-- **Upgraded:** Metal rendering at the window/display's pixel resolution, including Retina scaling, a wider **16:9 field of view**, and **full-track draw distance**. Widescreen extends the horizontal view. Original textures retain their source resolution.
+- **Upgraded:** Metal rendering at the window/display's pixel resolution, including Retina scaling, a wider **16:9 field of view**, and **full-track draw distance**. Widescreen extends the horizontal view. Rally includes an optional **High-resolution road and verge textures** switch. It starts off. Original game textures come from the local import.
 
 The original game logic runs in DOSBox. Physics retains approximately **50 Hz** for Screamer and Screamer 2, and **33 Hz** for Rally. Metal presentation targets **60 FPS**, interpolating camera/car snapshots between game updates. Menus, loading screens and unsupported views use the original framebuffer.
 

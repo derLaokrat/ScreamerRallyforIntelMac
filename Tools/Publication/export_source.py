@@ -27,13 +27,13 @@ def export_source(root: Path, output: Path) -> dict:
     # Revalidate the bytes copied, rather than trusting an earlier mutable-tree scan.
     from audit_repository import content_issues
     for name, data in files:
-        if (root / name).is_symlink() or content_issues(data):
+        if (root / name).is_symlink() or content_issues(data, name):
             raise ValueError("Source changed while preparing export: " + name)
     manifest = {"schema": 1, "kind": "game-data-free-source-snapshot",
                 "source_commit": git(root, "rev-parse", "HEAD").decode().strip(),
                 "working_tree_changes": bool(git(root, "status", "--porcelain")),
                 "files": {name: hashlib.sha256(data).hexdigest() for name, data in files},
-                "note": "Contains current source only; original games, generated assets and Git history are excluded."}
+                "note": "Includes reviewed source artwork. Excludes game data, captures and Git history."}
     files.append(("SOURCE-MANIFEST.json", (json.dumps(manifest, indent=2) + "\n").encode()))
     output.parent.mkdir(parents=True, exist_ok=True)
     raw = output.open("xb")
