@@ -40,6 +40,13 @@ rear camera using the same textures within the validated HUD rectangle.
 Otherwise the original mirror stays in place unless a weather change
 needs a native mirror. See the [pack guide](../Tools/RallyTextures/README.md).
 
+The track switch also enables a spatial anti-aliasing pass before the HUD,
+8× anisotropic road filtering, and a separate reconstruction filter for
+the original 2D framebuffer and premultiplied overlays. The renderer
+reports `hd_aa_active`, `hd_interface_active` and `hd_road_anisotropy`.
+A menu frame has no AA pass and a scene-only diagnostic has no interface.
+A missing pass or an oversized AA attachment falls back independently.
+
 ### Running the live client
 
 Current game builds use `Screamer Rally.app` and include Classic and Upgraded modes in one app. Internal support folders retain their legacy Metal names; older standalone wrappers and their saves remain separate.

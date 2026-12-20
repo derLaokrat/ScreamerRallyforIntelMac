@@ -60,11 +60,26 @@ replacements retain the original shading.
 
 ## Optional track textures
 
-Select **Upgraded** and enable **High-resolution track textures**.
+Select **Upgraded** and enable **HD scenery, interface and anti-aliasing**.
 This switch starts off and works independently of the personal car kit.
 Classic always uses the original game artwork. Public Rally builds include
 [nine independently generated images](../../RallyArtwork/PROMPTS.md).
 Game data still comes from your local import.
+
+### Presentation
+
+The renderer uses 8× anisotropic filtering for road materials and detail.
+It smooths edges in the scene and rear view before drawing instruments.
+A separate pass reconstructs the live 2D artwork at the output resolution.
+This includes the game’s menus, track previews, loading artwork, dashboard,
+steering wheel, direction arrows and readouts whenever the original game
+draws them. Colors and shapes come from the live framebuffer or transparent
+overlay. This approach will retain some of the original pixel art, especially
+in small lettering. It does not create new instrument or menu graphics.
+
+The AA pass needs an additional four bytes per pixel, up to 64 MiB.
+The renderer skips it if that budget is exceeded or allocation fails.
+The launcher and any pre-game import screens use the native macOS interface.
 
 ### China
 

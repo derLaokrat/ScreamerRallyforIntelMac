@@ -22,6 +22,23 @@ static double presentedPointAspect(double renderAspect,double drawableW,double d
     return viewW*quadX/(viewH*quadY);
 }
 static void near(double a,double b,double epsilon=1e-3) {assert(std::isfinite(a)&&std::fabs(a-b)<epsilon);}
+static void checkRallyPresentation() {
+    for(bool enabled:{false,true})for(bool original:{false,true})for(bool rally:{false,true}){
+        const bool opted=enabled && !original && rally;
+        auto menu=rallyPresentation(enabled,original,rally,false,false,1280,720);
+        assert(menu.interface==opted && !menu.antialias);
+        auto race=rallyPresentation(enabled,original,rally,true,false,3840,2160);
+        assert(race.interface==opted && race.antialias==opted);
+        auto diagnostic=rallyPresentation(enabled,original,rally,true,true,1024,576);
+        assert(!diagnostic.interface && diagnostic.antialias==opted);
+    }
+    assert(rallyPresentation(true,false,true,true,false,4096,4096).antialias);
+    auto huge=rallyPresentation(true,false,true,true,false,7680,4320);
+    assert(huge.interface && !huge.antialias);
+    assert(!rallyPresentation(true,false,true,true,false,SIZE_MAX,2).antialias);
+    assert(!rallyPresentation(true,false,true,true,false,1920,0).antialias);
+}
+
 static void checkRallyTread() {
     Pose bind{};
     bind.parts[0].wheel=true;
@@ -466,6 +483,7 @@ static void checkRallyTerrain() {
 int main() {
     checkRallyTerrain();
     checkRallyPanes();
+    checkRallyPresentation();
     checkRallyTread();
     checkChinaMaterials();
     checkS1Palette();

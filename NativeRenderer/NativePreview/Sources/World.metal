@@ -429,3 +429,87 @@ kernel void rallyPanorama(texture2d<float> source [[texture(0)]],
     rgb+=sky*clamp(grain,-.14f,.14f)*min(.45f,luminanceChina(mid)*.72f);
     output.write(float4(rgb,1.f),gid);
 }
+
+// Reconstruct at output resolution. Favor the diagonal whose endpoints
+// agree, keeping the exact value at each source pixel center and a
+// continuous boundary between cells. Work in premultiplied RGBA, including
+// the alpha edge of a black glyph. Menu images are always opaque.
+float uiDistance(float4 a,float4 b) {
+    float4 d=abs(a-b);
+    return max(d.a,dot(d.rgb,float3(.27f,.58f,.15f)));
+}
+float4 rallyInterface(texture2d<float> tex,float2 uv,bool overlay) {
+    int2 size=int2(tex.get_width(),tex.get_height());
+    float2 pos=clamp(uv*float2(size)-.5f,0.f,float2(size-1));
+    int2 lo=int2(pos),hi=min(lo+1,size-1);
+    float4 a=tex.read(uint2(lo)),b=tex.read(uint2(hi.x,lo.y));
+    float4 c=tex.read(uint2(lo.x,hi.y)),d=tex.read(uint2(hi));
+    if(!overlay){a.a=1.f;b.a=1.f;c.a=1.f;d.a=1.f;}
+    float2 t=fract(pos);
+    float ad=uiDistance(a,d),bc=uiDistance(b,c);
+    // The horizontal and vertical weights are edge-local. Neighboring
+    // cells agree at every point along their shared boundary.
+    float2 edge=float2(mix(uiDistance(a,b),uiDistance(c,d),t.y),
+                       mix(uiDistance(a,c),uiDistance(b,d),t.x));
+    float2 gain=smoothstep(.055f,.36f,edge)*(overlay?.56f:.33f);
+    t=mix(t,smoothstep(0.f,1.f,t),gain);
+    float4 result=mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+    float diagonal=smoothstep(.04f,.33f,abs(ad-bc));
+    // The bilinear-to-triangle correction vanishes at all four boundaries.
+    float weight=ad<bc ? min(t.x,t.y)-t.x*t.y : max(t.x+t.y-1.f,0.f)-t.x*t.y;
+    result+=(a-b-c+d)*(weight*diagonal*.77f);
+    if(overlay){
+        float opacity=mix(result.a,smoothstep(.16f,.84f,result.a),.68f);
+        result.rgb*=opacity/max(result.a,.0001f);
+        result.a=opacity;
+        result.rgb=clamp(result.rgb,0.f,opacity);
+    }
+    return result;
+}
+fragment float4 rallyMenuFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]]) {
+    return rallyInterface(tex,v.uv,false);
+}
+fragment float4 rallyOverlayFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]]) {
+    return rallyInterface(tex,v.uv,true);
+}
+
+float edgeLuma(float3 rgb){return dot(rgb,float3(.25f,.62f,.13f));}
+// Spatial edge antialiasing after the rear view, before the HUD. No motion
+// history or additional world draws. Sample along a local contour, confine
+// the blend to the local range, and leave low-contrast gravel alone.
+fragment float4 rallyResolve(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],
+                             constant float &night [[buffer(0)]]) {
+    constexpr sampler aa(filter::linear,coord::normalized,address::clamp_to_edge);
+    float2 stepUV=1.f/float2(tex.get_width(),tex.get_height());
+    float2 p=v.uv;
+    float3 center=tex.sample(aa,p,level(0.f)).rgb;
+    float3 nw=tex.sample(aa,p-stepUV,level(0.f)).rgb;
+    float3 se=tex.sample(aa,p+stepUV,level(0.f)).rgb;
+    float3 ne=tex.sample(aa,p+float2(stepUV.x,-stepUV.y),level(0.f)).rgb;
+    float3 sw=tex.sample(aa,p+float2(-stepUV.x,stepUV.y),level(0.f)).rgb;
+    float4 lum=float4(edgeLuma(nw),edgeLuma(ne),edgeLuma(sw),edgeLuma(se));
+    float mean=edgeLuma(center);
+    float low=min(mean,min(min(lum.x,lum.y),min(lum.z,lum.w)));
+    float high=max(mean,max(max(lum.x,lum.y),max(lum.z,lum.w)));
+    float3 rgb=center;
+    float range=high-low;
+    if(range>max(.065f,.16f*high)){
+        float2 tangent=float2(lum.z+lum.w-lum.x-lum.y,lum.x+lum.z-lum.y-lum.w);
+        tangent=clamp(tangent/(min(abs(tangent.x),abs(tangent.y))+.09f),-5.f,5.f)*stepUV;
+        float3 nearPair=.5f*(tex.sample(aa,p-tangent*.167f,level(0.f)).rgb+
+                              tex.sample(aa,p+tangent*.167f,level(0.f)).rgb);
+        float3 farPair=.5f*nearPair+.25f*(tex.sample(aa,p-tangent*.5f,level(0.f)).rgb+
+                                           tex.sample(aa,p+tangent*.5f,level(0.f)).rgb);
+        float luma=edgeLuma(farPair);
+        float3 smooth=(luma<low || luma>high)?nearPair:farPair;
+        rgb=mix(center,smooth,.86f*smoothstep(.065f,.24f,range));
+    }
+    if(night>0.f){
+        // A short halo around bright night lights, restricted to dark
+        // neighbors. Never apply gain to the HUD or to the fog fill.
+        float3 bright=max(max(nw,se),max(ne,sw));
+        float amount=smoothstep(.72f,.98f,high)*(1.f-smoothstep(.20f,.69f,mean));
+        rgb+=bright*(.047f*night*amount);
+    }
+    return float4(rgb,1.f);
+}

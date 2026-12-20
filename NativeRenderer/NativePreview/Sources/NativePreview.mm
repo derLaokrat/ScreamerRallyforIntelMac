@@ -238,7 +238,7 @@ struct LiveFrame {
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
     std::set<std::string> rearHidden;
     int cameraMode=-1, screamerHudMode=-1;
-    bool screamer2=false;
+    bool screamer2=false,rally=false;
     RaceCameraSample raceSample;
     NightAssets night;
     FogAssets fog;
@@ -599,6 +599,21 @@ static bool hasPositionStrip(const HudLayer &layer, NSData *pixels, bool s2) {
     return empty>=64;
 }
 
+struct RallyPresentation {
+    bool interface=false;
+    bool antialias=false;
+};
+
+static RallyPresentation rallyPresentation(bool enabled,bool original,bool isRally,
+                                           bool native,bool sceneOnly,size_t width,size_t height) {
+    if(!enabled || original || !isRally)return {};
+    // One additional BGRA8 buffer up to 64 MiB. Keep the native renderer
+    // and overlays available if an unusually large window exceeds that.
+    constexpr size_t maxPixels=64*1024*1024/4;
+    bool fits=height && width && width<=maxPixels/height;
+    return {!native || !sceneOnly,native && fits};
+}
+
 static bool extendDashboard(const LiveFrame &frame, const HudRect &rect, float margin) {
     bool cockpit=(frame.screamer2 && frame.cameraMode==6) ||
                  (frame.skyKind=="s1" && frame.screamerHudMode==1);
@@ -723,6 +738,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
             }
         }
     }
+    frame.rally=[j[@"profile"] isEqual:@"screamerrally-3dfx-v1"];
     frame.screamer2=[j[@"profile"] isEqual:@"screamer2-3dfx-v1"];
     if([j[@"camera_mode"] isKindOfClass:NSNumber.class])frame.cameraMode=[j[@"camera_mode"] intValue];
     // S1 publishes its view as a HUD mode. The S2/Rally camera numbers
@@ -773,7 +789,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.hudPrimaryValidated=[hud[@"primary_hud_validated"] boolValue]&&anyOverlay;
     }
     NSDictionary *camera=j[@"camera"];
-    const bool rally=[j[@"profile"] isEqual:@"screamerrally-3dfx-v1"] &&
+    const bool rally=frame.rally &&
                      [j[@"is_split_screen"] isEqual:@NO] && [j[@"is_attract"] isEqual:@NO] &&
                      [j[@"race_flags"] isKindOfClass:NSNumber.class] && !([j[@"race_flags"] intValue]&0xc0);
     const bool screamer=[j[@"profile"] isEqual:@"screamer1-original"] && frame.skyKind=="s1" &&
@@ -875,6 +891,10 @@ struct State {
     std::map<NSInteger,id<MTLBuffer>> paletteTables;
     id<MTLRenderPipelineState> framebufferPipeline;
     id<MTLRenderPipelineState> presentationPipeline;
+    id<MTLRenderPipelineState> hdResolve,hdOverlay,hdMenu;
+    id<MTLTexture> hdTarget;
+    id<MTLSamplerState> roadSampler;
+    bool hdAAActive=false,hdInterfaceActive=false;
     id<MTLRenderPipelineState> overlayPipeline,skyPipeline,dashboardPipeline;
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
@@ -1259,7 +1279,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         tile.minFilter=tile.magFilter=MTLSamplerMinMagFilterLinear;
         tile.mipFilter=MTLSamplerMipFilterLinear;
         tile.sAddressMode=tile.tAddressMode=MTLSamplerAddressModeMirrorRepeat;
-        tile.maxAnisotropy=4;
+        tile.maxAnisotropy=8;
         s.terrainSampler=[s.device newSamplerStateWithDescriptor:tile];
     }
     if(s.hdPanes){
@@ -1285,11 +1305,27 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     fp.vertexFunction=[library newFunctionWithName:@"framebufferVertex"];fp.fragmentFunction=[library newFunctionWithName:@"framebufferFragment"];
     fp.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;fp.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
     s.framebufferPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.framebufferPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    if(hdTracksRequested){
+        // These pipelines belong to the renderer, including the bootstrap
+        // scene. Availability must not depend on a track having loaded yet.
+        auto hd=[&](NSString *name){
+            MTLRenderPipelineDescriptor *pass=[fp copy];
+            pass.fragmentFunction=[library newFunctionWithName:name];
+            return pass.fragmentFunction?[s.device newRenderPipelineStateWithDescriptor:pass error:nil]:nil;
+        };
+        s.hdMenu=hd(@"rallyMenuFragment");
+        s.hdResolve=hd(@"rallyResolve");
+    }
     fp.fragmentFunction=[library newFunctionWithName:@"overlayFragment"];
     fp.colorAttachments[0].blendingEnabled=YES;
     fp.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorOne;fp.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     fp.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;fp.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     s.overlayPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.overlayPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    if(hdTracksRequested){
+        MTLRenderPipelineDescriptor *pass=[fp copy];
+        pass.fragmentFunction=[library newFunctionWithName:@"rallyOverlayFragment"];
+        if(pass.fragmentFunction)s.hdOverlay=[s.device newRenderPipelineStateWithDescriptor:pass error:nil];
+    }
     fp.fragmentFunction=[library newFunctionWithName:@"dashboardSideFragment"];
     s.dashboardPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];
     if(!s.dashboardPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
@@ -1301,6 +1337,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     MTLDepthStencilDescriptor *dd=[MTLDepthStencilDescriptor new];dd.depthCompareFunction=MTLCompareFunctionLessEqual;dd.depthWriteEnabled=YES;s.depthState=[s.device newDepthStencilStateWithDescriptor:dd];
     dd.depthWriteEnabled=NO;s.blendDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
     MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];sd.minFilter=MTLSamplerMinMagFilterLinear;sd.magFilter=MTLSamplerMinMagFilterLinear;sd.mipFilter=MTLSamplerMipFilterLinear;sd.sAddressMode=MTLSamplerAddressModeClampToEdge;sd.tAddressMode=MTLSamplerAddressModeClampToEdge;s.sampler=[s.device newSamplerStateWithDescriptor:sd];
+    if(hdTracksRequested){
+        MTLSamplerDescriptor *road=[sd copy];
+        road.maxAnisotropy=8;
+        s.roadSampler=[s.device newSamplerStateWithDescriptor:road];
+    }
     sd.mipFilter=MTLSamplerMipFilterNotMipmapped;
     s.grandstandSampler=[s.device newSamplerStateWithDescriptor:sd];
     sd.mipFilter=MTLSamplerMipFilterLinear;
@@ -1642,6 +1683,27 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     bool replaying=!samples.empty() && (s.livePath||s.followReplay);
     id<MTLCommandBuffer> cb=[s.queue commandBuffer];cb.label=@"Screamer frame";
     id<MTLRenderCommandEncoder> e=nil;
+    // Only opt in on Rally frames. The title check covers diagnostic
+    // replays, while the profile also covers menus before the first race.
+    bool isRally=s.livePath?latest.rally:[s.sceneName isEqual:@"Screamer Rally: captured original track"];
+    auto plan=rallyPresentation(hdTracksRequested,s.originalView,isRally,
+                                !s.livePath || s.liveNative,s.liveSceneOnly,target.width,target.height);
+    s.hdInterfaceActive=plan.interface && s.livePath && s.framebufferTexture &&
+        (s.liveNative ? s.hdOverlay!=nil : s.hdMenu!=nil);
+    s.hdAAActive=false;
+    id<MTLTexture> worldTarget=target;
+    if(plan.antialias && s.hdResolve){
+        if(s.hdTarget.width!=target.width || s.hdTarget.height!=target.height){
+            auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                         width:target.width height:target.height mipmapped:NO];
+            desc.storageMode=MTLStorageModePrivate;
+            desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+            s.hdTarget=[s.device newTextureWithDescriptor:desc];
+        }
+        if(s.hdTarget){worldTarget=s.hdTarget;s.hdAAActive=true;}
+    }else if(!plan.antialias && !s.holdingCamera){
+        s.hdTarget=nil;
+    }
     // A camera resample can entirely skip one effect emission. Bracket the
     // original actor ticks independently, using the same playback timestamp.
     const auto &actors=s.replayActors.empty()?samples:s.replayActors;
@@ -1754,7 +1816,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             }
         }
         MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
+        pass.colorAttachments[0].texture=worldTarget;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
         pass.depthAttachment.texture=s.depthTexture;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionDontCare;pass.depthAttachment.clearDepth=1;
         if(rear){
             [e endEncoding];
@@ -1870,6 +1932,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             id<MTLSamplerState> sampler=b.s1Reflection?s.skySampler:s.sampler;
+            if(b.groundDetail && s.roadSampler)sampler=s.roadSampler;
             if(b.grandstand)sampler=s.grandstandSampler;
             [e setFragmentSamplerState:sampler atIndex:0];
             [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
@@ -1904,8 +1967,29 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             break;
         }
     }
+    if(s.hdAAActive){
+        [e endEncoding];
+        MTLRenderPassDescriptor *resolve=[MTLRenderPassDescriptor renderPassDescriptor];
+        resolve.colorAttachments[0].texture=target;
+        resolve.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+        resolve.colorAttachments[0].storeAction=MTLStoreActionStore;
+        resolve.depthAttachment.texture=s.depthTexture;
+        resolve.depthAttachment.loadAction=MTLLoadActionDontCare;
+        resolve.depthAttachment.storeAction=MTLStoreActionDontCare;
+        e=[cb renderCommandEncoderWithDescriptor:resolve];
+        [e setRenderPipelineState:s.hdResolve];
+        [e setFragmentTexture:worldTarget atIndex:0];
+        float night=(s.nightActive || s.originalNight) && !s.fogActive && !s.originalFog ? 1.f:0.f;
+        [e setFragmentBytes:&night length:sizeof(night) atIndex:0];
+        FramebufferUniforms quad{(float4){0,0,1,1},(float4){0,0,1,1}};
+        [e setVertexBytes:&quad length:sizeof(quad) atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+    }
     if(s.livePath&&s.framebufferTexture){
-        [e setRenderPipelineState:s.framebufferPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];[e setFragmentTexture:s.framebufferTexture atIndex:0];
+        if(s.hdAAActive || s.hdInterfaceActive)[e setFragmentSamplerState:s.sampler atIndex:0];
+        [e setRenderPipelineState:(s.hdInterfaceActive && !s.liveNative)?s.hdMenu:s.framebufferPipeline];
+        [e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
+        [e setFragmentTexture:s.framebufferTexture atIndex:0];
         float sourceW=s.framebufferTexture.width,sourceH=s.framebufferTexture.height,w=target.width,h=target.height;
         auto quad=[&](float x,float y,float width,float height,float4 uv){
             FramebufferUniforms f{(float4){2*(x+width*.5f)/w-1,1-2*(y+height*.5f)/h,width/w,height/h},uv};
@@ -1922,6 +2006,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 quad((w-sourceW*scale)*.5f+216*scale,(latest.screamer2?10:14)*scale,
                      209*scale,15*scale,(float4){0,0,1,1});
             }
+            if(s.hdInterfaceActive)[e setRenderPipelineState:s.hdOverlay];
             for(size_t n=0;n<latest.hudLayers.size();n++){const auto &layer=latest.hudLayers[n];const auto &rect=layer.rect;
                 float x=hudLeft(rect,scale,sourceW,w);
                 [e setFragmentTexture:s.hudTextures[n] atIndex:0];
@@ -2056,6 +2141,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     auto intervals=s.presentedTimes.intervals();
     NSMutableDictionary *result=[@{@"scene":s.scenePath,@"device":s.device.name,@"drawable_width":@(s.renderWidth),@"drawable_height":@(s.renderHeight),@"submitted_frames":@(s.frames),@"native_world_frames":@(s.nativeFrames),@"original_fallback_frames":@(s.fallbackFrames),@"presented_frames":@(s.presentedTimes.session.count),@"presented_fps":@(s.presentedTimes.session.hz()),@"recent_presented_fps":@(s.presentedTimes.recentHz()),@"metrics_window_samples":@(FrameMetrics::window),@"present_interval_p50_ms":@(percentile(intervals,.5)),@"present_interval_p95_ms":@(percentile(intervals,.95)),@"gpu_mean_ms":@(s.gpuMs.mean()),@"gpu_p95_ms":@(percentile(s.gpuMs.values(),.95)),@"cpu_encode_p95_ms":@(percentile(s.encodeMs.values(),.95)),@"vertices":@(s.vertices),@"triangles":@(s.triangles),@"draw_batches":@(s.batches.size()),@"textures":@(s.textures.count),@"replay_camera_samples":@(s.replay.size()),@"cars":@(std::count_if(s.cars.begin(),s.cars.end(),[](const auto &c){return !c.effect;})),@"visible_cars":@(s.visibleCars),@"visible_effects":@(s.visibleEffects),@"car_triangles":@(s.carTriangles),@"replay_instance_samples":@(s.carPoseSamples),@"car_pose_source":s.replay.empty()?@"captured fixed poses":@"recorded id+model-guarded root poses; position lerp and quaternion slerp",@"car_limitations":@"frozen wheel/part poses; approximate reflection UV; batch-sorted transparency",@"physics_execution":@"none: viewer reads captured game geometry/camera poses",@"render_target_fps":@60} mutableCopy];
     result[@"conditions_preset"]=[NSString stringWithUTF8String:Conditions::key(s.conditionsTransition.target)];
+    result[@"hd_aa_active"]=@(s.hdAAActive);
+    result[@"hd_interface_active"]=@(s.hdInterfaceActive);
+    result[@"hd_road_anisotropy"]=@(s.roadSampler && s.hdTerrainBatches?8:0);
     result[@"hd_track_id"]=@(s.scenery.track);
     result[@"hd_effect_textures"]=@(s.scenery.effects);
     result[@"hd_scenery_textures"]=@(s.scenery.materials);
