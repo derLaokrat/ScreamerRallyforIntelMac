@@ -22,6 +22,29 @@ static double presentedPointAspect(double renderAspect,double drawableW,double d
     return viewW*quadX/(viewH*quadY);
 }
 static void near(double a,double b,double epsilon=1e-3) {assert(std::isfinite(a)&&std::fabs(a-b)<epsilon);}
+static void checkChinaMaterials() {
+    NSMutableDictionary *sky=[@{@"track_id":@2,@"source":@"original-owned-Rally-DAT-BCK-low16"} mutableCopy];
+    NSMutableDictionary *scene=[@{@"title":@"Screamer Rally: captured original track",@"sky":sky} mutableCopy];
+    assert(!hdTracksRequested && !isRallyChina(scene));
+    hdTracksRequested=true;
+    assert(isRallyChina(scene));
+    sky[@"track_id"]=@1;
+    assert(!isRallyChina(scene));
+    sky[@"track_id"]=@2;
+    scene[@"title"]=@"Screamer 2";
+    assert(!isRallyChina(scene));
+    scene[@"title"]=@"Screamer Rally: captured original track";
+    sky[@"source"]=@"unrecognized";
+    assert(!isRallyChina(scene));
+    scene[@"sky"]=NSNull.null;
+    assert(!isRallyChina(scene));
+    hdTracksRequested=false;
+    assert(chinaRole(nil)==ChinaRole::None);
+    assert(chinaRole(@"short")==ChinaRole::None);
+    assert(chinaRole(@"0000000000000000000000000000000000000000000000000000000000000000")==ChinaRole::None);
+    assert(chinaRole(@"dd9bafe6c6cb0c517137504251a0c11bbaf9fd58277ee6f90c5b6ceebed70d19")==ChinaRole::Road);
+}
+
 static void checkS1Palette() {
     // Distinct RGB666 entries, asymmetrical channels and a non-linear SMG.
     std::vector<uint8_t> input(S1Palette::tableBytes);
@@ -402,6 +425,7 @@ static void checkRallyTerrain() {
 int main() {
     checkRallyTerrain();
     checkRallyPanes();
+    checkChinaMaterials();
     checkS1Palette();
     checkWeatherChanges();
     float3 smokeExtent={600,580,0};

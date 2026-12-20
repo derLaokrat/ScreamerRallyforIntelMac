@@ -144,6 +144,16 @@ fragment float4 dashboardSideFragment(FramebufferOut v [[stage_in]],
 }
 fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4 &color [[buffer(0)]],constant Uniforms &u [[buffer(1)]],texture2d<float> tex [[texture(0)]],sampler sampling [[sampler(0)]]) {
     float4 result=color.a>=0 ? color : float4(tex.sample(sampling,v.uv).rgb,1);
+    if(color.a< -1.5f){
+        // Cross the panorama wrap with a short region sampled from both
+        // edges. Use the same normalized mapping for the mirror and front.
+        float u=fract(v.uv.x+.5f)-.5f;
+        float y=clamp(v.uv.y,.002f,.998f);
+        constexpr sampler sky(coord::normalized,filter::linear,address::clamp_to_edge);
+        float3 left=tex.sample(sky,float2(.966f+.932f*u,y),level(0.f)).rgb;
+        float3 right=tex.sample(sky,float2(.034f+.932f*u,y),level(0.f)).rgb;
+        result.rgb=mix(left,right,smoothstep(-.036f,.036f,u));
+    }
     return float4(conditionsSkyRGB(result.rgb,u.conditions),result.a);
 }
 
@@ -204,4 +214,102 @@ fragment float4 rallyTerrainFragment(VertexOut v [[stage_in]], constant Uniforms
     float mask=smoothstep(.46f,.77f,slope)*(1.f-smoothstep(5000.f,18500.f,v.viewDepth));
     float3 rgb=v.color.rgb*albedo*(1.f+mask*clamp(detail,-.42f,.42f));
     return float4(conditionsWorldRGB(rgb,v.viewDepth,u.conditions),1.f);
+}
+
+// Material roles correspond to ChinaMaterials.inc. Generate in private GPU
+// memory from the player's current bank. No scene data is saved by this pass.
+constexpr sampler atlas(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
+float3 chinaTile(texture2d<float> sheet,float2 origin,float2 uv,float lod=0.f){
+    // Inset the four charts so a neighbouring chart never bleeds through.
+    return sheet.sample(atlas,origin*.5f+.014f+.472f*uv,level(lod)).rgb;
+}
+float luminanceChina(float3 c){return dot(c,float3(.26f,.63f,.11f));}
+kernel void chinaMaterial(texture2d<float> base [[texture(0)]],
+                texture2d<float, access::write> output [[texture(1)]],
+                texture2d<float> building [[texture(2)]],texture2d<float> ground [[texture(3)]],
+                texture2d<float> hillside [[texture(4)]],texture2d<float> woodland [[texture(5)]],
+                texture2d<float> crowd [[texture(6)]],constant uint &role [[buffer(0)]],
+                uint2 gid [[thread_position_in_grid]]) {
+    float2 size=float2(output.get_width(),output.get_height());
+    if(any(float2(gid)>=size))return;
+    float2 uv=(float2(gid)+.5f)/size;
+    float4 original=base.sample(atlas,uv,level(0.f));
+    float3 color=original.rgb;
+    float3 low=base.sample(atlas,uv,level(1.5f)).rgb;
+    float3 sharp=color+clamp((color-low)*.46f,-.11f,.11f);
+    float brightness=luminanceChina(low);
+    // Return to the authored border on tiled surfaces. Neighboring assets
+    // can have different crops, rotations and lighting.
+    float2 border=min(1.f-uv,uv)*size;
+    float weight=smoothstep(.5f,10.f,min(border.x,border.y));
+    float3 hd=sharp;
+    if(role==19){
+        // Straight-alpha dust has a small number of opacity steps. Average
+        // neighboring coverage in source space without darkening its rim.
+        float2 t=.62f/float2(base.get_width(),base.get_height());
+        float coverage=0.f;
+        float3 pigment=original.rgb;
+        for(int i=-1;i<=1;++i)for(int j=-1;j<=1;++j){
+            float4 tap=base.sample(atlas,uv+t*float2(i,j),level(0.f));
+            coverage+=tap.a;
+            if(tap.a>0.f)pigment=max(pigment,tap.rgb);
+        }
+        float3 grain=chinaTile(ground,float2(0,0),uv);
+        float variation=luminanceChina(grain-chinaTile(ground,float2(0,0),uv,3.f));
+        float a=mix(original.a,coverage/9.f,.38f);
+        output.write(float4(pigment,saturate(a*(1.f+variation*.68f))),gid);
+        return;
+    }
+    if(role>=11 && role<=17){
+        // A real alpha silhouette replaces the old solid chroma key.
+        float2 span=role==11 ? float2(.028f,.294f) :
+                    role==12 ? float2(.296f,.690f) : float2(.695f,.990f);
+        if(role>=14)span=role==14 ? float2(0.f,1.f) : role==15 ? float2(.41f,.701f) :
+                         role==16 ? float2(.315f,.419f) : float2(.674f,.796f);
+        float2 q=float2(mix(span.x,span.y,uv.x),uv.y);
+        float4 pixel=role<=13 ? woodland.sample(atlas,q,level(0.f)) : crowd.sample(atlas,q,level(0.f));
+        pixel.a=smoothstep(.18f,.68f,pixel.a);
+        pixel.rgb*=role<=13 ? float3(.88f,.87f,.85f) : float3(.94f);
+        output.write(pixel,gid);
+        return;
+    }
+    if(role==1){
+        float3 dirt=chinaTile(ground,float2(0,0),uv);
+        float3 avg=chinaTile(ground,float2(0,0),uv,3.f);
+        float clay=smoothstep(.045f,.24f,low.r-low.b)*smoothstep(-.04f,.07f,low.r-low.g);
+        hd+=clay*(dirt-avg)*.85f;
+    }else if(role==2 || role==3 || role==4 || role==9){
+        float2 quadrant=role==3 ? float2(1,0) : role==4 ? float2(1,1) : float2(0,1);
+        float3 sampleRGB=role==2 ? chinaTile(building,quadrant,uv) : chinaTile(ground,quadrant,uv);
+        float3 avg=role==2 ? chinaTile(building,quadrant,uv,3.7f) : chinaTile(ground,quadrant,uv,3.7f);
+        float detail=luminanceChina(sampleRGB-avg);
+        hd+=detail*mix(.22f,1.12f,saturate(brightness*1.8f));
+        if(role==2 && original.a>.98f){
+            float3 stone=low*(sampleRGB+.09f)/(avg+.09f);
+            hd=mix(hd,stone,.45f*smoothstep(.22f,.6f,brightness));
+        }
+    }else if(role==5 || role==6){
+        float3 tile=chinaTile(building,float2(0,0),uv);
+        float relief=luminanceChina(tile)/.47f;
+        hd=mix(sharp,low*relief,role==5 ? .8f : .49f);
+    }else if(role==7 || role==8){
+        float3 design=chinaTile(building,float2(1,role==7?1:0),uv);
+        float light=clamp(.48f+brightness*1.65f,.48f,1.15f);
+        // Only borrow broad illumination for the new arch. Blending the
+        // original outlines would draw two doorways with different spans.
+        float gateLight=clamp(.60f+luminanceChina(base.sample(atlas,uv,level(3.f)).rgb),.64f,1.10f);
+        hd=role==7 ? design*gateLight : mix(sharp,design*light,.83f);
+    }else if(role==10){
+        float3 leaves=hillside.sample(atlas,uv,level(1.f)).rgb;
+        float3 avg=hillside.sample(atlas,uv,level(5.f)).rgb;
+        hd=low*clamp((leaves+.11f)/(avg+.11f),.52f,1.65f)+.38f*(color-low);
+    }else if(role==20){
+        float3 stones=chinaTile(building,float2(0,1),uv);
+        float3 tint=base.sample(atlas,uv,level(3.f)).rgb;
+        hd=mix(stones*(tint+.04f)/float3(.76f,.625f,.49f),sharp,.12f);
+    }else if(role==18){
+        // Retain the original wording on the player's machine.
+        hd=color+clamp(.8f*(color-low),-.14f,.14f);
+    }
+    output.write(float4(mix(color,hd,weight),original.a),gid);
 }

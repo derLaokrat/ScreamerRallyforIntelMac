@@ -9,7 +9,7 @@ This [repository](https://github.com/ronaldmannak/ScreamerTrilogy) contains sour
 Each app offers two experiences after setup:
 
 - **Classic:** original graphics, original 4:3 framing and original draw distance.
-- **Upgraded:** Metal rendering at the window/display's pixel resolution, including Retina scaling, a wider **16:9 field of view**, and **full-track draw distance**. Widescreen extends the horizontal view. Rally includes an optional **High-resolution road and verge textures** switch. It starts off. Original game textures come from the local import.
+- **Upgraded:** Metal rendering at the window/display's pixel resolution, including Retina scaling, a wider **16:9 field of view**, and **full-track draw distance**. Widescreen extends the horizontal view. In Rally, **High-resolution track textures** adds road and verge detail across tracks, plus new scenery and day and night skies in China. This [optional pack](NativeRenderer/Tools/RallyTextures/README.md#optional-track-textures) starts off and uses your local game import.
 
 The original game logic runs in DOSBox. Physics retains approximately **50 Hz** for Screamer and Screamer 2, and **33 Hz** for Rally. Metal presentation targets **60 FPS**, interpolating camera/car snapshots between game updates. Menus, loading screens and unsupported views use the original framebuffer.
 

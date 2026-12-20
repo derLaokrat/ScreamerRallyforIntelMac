@@ -49,17 +49,39 @@ pack along corresponding opaque intact edges at full resolution. Mirrored
 edges are sampled in both directions. Mipmaps, damage and intentional
 material changes can still produce differences in play.
 
-## Optional road and verge textures
+## Optional track textures
 
-Public Rally builds include independently generated ground detail maps.
+Select **Upgraded** and enable **High-resolution track textures**.
+This switch starts off and works independently of the personal car kit.
+Classic always uses the original game artwork. Public Rally builds include
+[nine independently generated images](../../RallyArtwork/PROMPTS.md).
+Game data still comes from your local import.
+
+### China
+
+The renderer prepares larger textures from the local scene at load time.
+It matches known surface images by digest, so texture order can change.
+The China test scene has 190 matching world images and nine smoke and
+dust frames. These counts include multiple uses of the same source art.
+The pack replaces tree and spectator silhouettes, adds detail to masonry,
+roofs, wood and hillsides, and sharpens local sign lettering. Existing
+geometry, particle animation and weather controls still come from the game.
+Day and night have separate panoramas. Fog keeps the game's sky suppression.
+The mirror uses the same artwork when a rear camera is available.
+
+Changes to the source images in other editions can prevent a match.
+Unknown surfaces use their original images. No resulting game textures
+are written to disk by this pass.
+
+### Ground detail on all tracks
+
 To substitute your own maps, add `--rally-track-artwork /absolute/path/to/kit` to a personal Rally
 build. This flag works independently of the car kit. Supply square grayscale
 detail scans in RGB PNG format as `Art/gravel.png` and `Art/verge.png`
 (512 to 2048 pixels per side). The builder copies only these two images
 and writes the terrain manifest before signing.
 
-In Upgraded, select **High-resolution road and verge textures**. The
-renderer projects the detail onto nearby static ground in world space
+The renderer projects the detail onto nearby static ground in world space
 and preserves the base textures, shading, painted markings and weather.
 It estimates ground from orientation and area, and grass coverage from
 the original color. Surface classification is approximate. The pass
