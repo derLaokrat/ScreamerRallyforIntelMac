@@ -349,7 +349,34 @@ static void checkLiveReader() {
     assert([NSFileManager.defaultManager removeItemAtPath:path error:nil]);
 }
 
+static void checkRallyPanes() {
+    Vertex v[6]={};
+    v[1].x=v[4].x=1;v[2].y=v[5].y=1;
+    uint32_t indices[]={0,1,2,4,3,5};
+    std::vector<float> normals(18,0);
+    normals[11]=normals[14]=normals[17]=1;
+    Batch pane={0,3,2,0}, reflection={3,3,3,0};
+    pane.partSlot=reflection.partSlot=1;
+    pane.instance=reflection.instance=2;
+    pane.blend=true;pane.blendMode=BlendMode::Alpha;
+    reflection.s1Reflection=true;reflection.reflectionTextures={3,4};
+    std::vector<Batch> batches={pane,reflection};
+    assert(!prepareRallyGlass(batches,0,v,indices,normals,{}));
+    assert(!prepareRallyGlass(batches,0,v,indices,normals,{2,3}));
+    batches[1].instance=3;
+    assert(!prepareRallyGlass(batches,0,v,indices,normals,{2,3,4}));
+    batches[1].instance=2;
+    v[3].z=1;
+    assert(!prepareRallyGlass(batches,0,v,indices,normals,{2,3,4}));
+    assert(!batches[1].combinedGlass&&batches[0].blend&&normals[2]==0);
+    v[3].z=0;
+    assert(prepareRallyGlass(batches,0,v,indices,normals,{2,3,4})==1);
+    assert(batches[1].combinedGlass&&batches[0].glassEnvironment==1);
+    assert(!batches[0].blend&&normals[2]==1&&normals[5]==1&&normals[8]==1);
+}
+
 int main() {
+    checkRallyPanes();
     checkS1Palette();
     checkWeatherChanges();
     float3 smokeExtent={600,580,0};

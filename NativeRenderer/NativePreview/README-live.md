@@ -1,5 +1,24 @@
 # Live runtime client
 
+### Optional Rally car textures
+
+Private Rally builds can include a local texture pack before signing. Put a
+`manifest.json` with `{"format":"rally-cars-rgba8-8x-v1"}` under
+`Contents/Resources/RallyCarsHD/`. The launcher then offers **High-resolution
+car textures** under **Upgraded**. The choice starts off. Only an explicit
+opt-in passes `--hd-cars` to the renderer. Classic always uses original data.
+
+Each replacement is a tightly packed, top-down RGBA8 file with straight alpha,
+eight times the source width and height. Name it `<sha256>.rgba` using the
+digest from the corresponding exported car texture entry. This keeps the
+association intact across different race grids and animation frame orders.
+The renderer builds mipmaps on the scene-loading worker, shares identical
+textures between cars and keeps the originals for missing or wrong-sized
+replacements. The `hd_car_textures` metric counts replaced material slots,
+including duplicates. The private artwork and game data stay outside Git.
+
+### Running the live client
+
 Current game builds use `Screamer Rally.app` and include Classic and Upgraded modes in one app. Internal support folders retain their legacy Metal names; older standalone wrappers and their saves remain separate.
 
 The renderer accepts `--live /path/to/state.json --input /path/to/input.json`. Without `--live`, captured-scene/replay behavior remains available. The lifecycle supervisor owns the DOSBox process, audio, bridge worker, session folder and shutdown; the renderer does not launch or advance the game.

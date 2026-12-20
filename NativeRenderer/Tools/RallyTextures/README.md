@@ -1,0 +1,36 @@
+# Optional Rally car artwork
+
+Build a private copy with the usual `build_personal.py` arguments for
+`--game screamerrally` and add `--rally-car-artwork /absolute/path/to/kit`.
+The builder needs a Metal device. It bakes materials before signing.
+Choose **Upgraded** and enable **High-resolution car textures** to try it.
+The public build ships without art. Keep game data, kits, captures, generated
+packs and personal apps out of version control.
+
+The kit has a top-level `layout.json` object and an `Art` directory containing
+local PNGs, including `impact.png` (grayscale dent detail) and
+`cloud-detail.png` (sky detail). For each exported car texture digest
+(`sha256` in the car scene), provide a recipe such as
+
+```json
+{
+  "art": "paint",
+  "rect": [0.05, 0.1, 0.95, 0.55],
+  "mode": "normal",
+  "flip": false,
+  "reference": "digest-of-intact-panel"
+}
+```
+
+Use the filename stem under `Art` and normalized left, top, right, bottom
+coordinates. Flip mirrors the panel horizontally. Use the same digest for
+the reference except for a lit or damaged frame, where the compiler needs
+the matching unlit or undamaged panel. Modes include `normal`, `lit`,
+`damage`, `wheel`, `spin`, `trim`, `glass`, `hatch`, `frontStrip` and `redStrip`.
+Trim can use an empty art name. The compiler reads environment frames from
+each original track bank and preserves the game's selection and scroll.
+It skips additive lights. A kit must cover the selected model banks in full.
+
+For standalone development use `compile_pack.py --game-root /path/to/SR
+--artwork /path/to/kit --output /fresh/path/RallyCarsHD`. See the
+[renderer notes](../../NativePreview/README-live.md) for the output format.

@@ -146,3 +146,39 @@ fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4
     float4 result=color.a>=0 ? color : float4(tex.sample(sampling,v.uv).rgb,1);
     return float4(conditionsSkyRGB(result.rgb,u.conditions),result.a);
 }
+
+// The private Rally pack supplies straight-alpha glass paint plus a repeating
+// environment. Interpolate normals, not already reflected texture coordinates.
+struct RallyPane {
+    float4 position [[position]];
+    float2 uv;
+    float3 normal;
+    float3 view;
+};
+vertex RallyPane rallyGlassVertex(VertexIn v [[stage_in]], constant Uniforms &u [[buffer(1)]]) {
+    float4 world=u.localToWorld*float4(v.position,1);
+    RallyPane out;
+    out.position=u.relativeWorldToClip*float4(world.xyz-u.eye.xyz,1);
+    out.uv=v.uv;
+    out.normal=(u.reflectionWorldToView*u.localToWorld*float4(v.normal,0)).xyz;
+    out.view=(u.reflectionWorldToView*world).xyz;
+    return out;
+}
+fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms &u [[buffer(1)]],
+        texture2d<float> paint [[texture(0)]],texture2d<float> sky [[texture(1)]],
+        sampler surface [[sampler(0)]], sampler wrap [[sampler(1)]]) {
+    float3 v=in.view*rsqrt(max(dot(in.view,in.view),1e-10f));
+    float3 n=in.normal*rsqrt(max(dot(in.normal,in.normal),1e-10f));
+    float3 ray=2.f*dot(n,v)*n-v;
+    // Use pane coordinates to keep the footprint two-dimensional at grazing
+    // angles. The reflected ray and original scroll move the sky as we turn.
+    float2 stretch=float2(paint.get_width(),paint.get_height());
+    stretch=max(float2(.38f),stretch*.82f/max(stretch.x,stretch.y));
+    float2 uv=.5f+(in.uv-.5f)*stretch+ray.xz*.16f-u.reflectionScroll.xy;
+    float4 tint=paint.sample(surface,in.uv);
+    float3 reflected=sky.sample(wrap,uv).rgb;
+    float grazing=powr(saturate(1.f-abs(dot(v,n))),4.f);
+    float visibility=(1.f-tint.a)*(1.f+.20f*grazing);
+    float3 rgb=mix(tint.rgb,reflected,saturate(visibility));
+    return float4(conditionsWorldRGB(rgb,in.position.w>0 ? 1.f/in.position.w : 0.f,u.conditions),1.f);
+}

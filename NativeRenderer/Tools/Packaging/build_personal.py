@@ -60,6 +60,9 @@ def set_metadata(app, icon, version, build):
 
 
 def build_personal(args):
+    artwork = getattr(args, 'rally_car_artwork', None)
+    if artwork and args.game != 'screamerrally':
+        raise ValueError('Car artwork requires Screamer Rally')
     title, identifier = GAMES[args.game]
     source = args.build.resolve(strict=True) / (title + '.app')
     output = args.output.resolve()
@@ -89,6 +92,10 @@ def build_personal(args):
         contents = staged / 'Contents'
         resources = contents / 'Resources'
         copy_content(args.game, content, resources)
+        if artwork:
+            sys.path.insert(0, str(ROOT / 'Tools/RallyTextures'))
+            from compile_pack import compile_pack
+            compile_pack(resources / 'game/SR', artwork, resources / 'RallyCarsHD')
         profile = resources / 'SelectionConfig.json'
         settings = json.loads(profile.read_text())
         settings.update(requires_import=False, bundled_content=True)
@@ -121,6 +128,7 @@ def main():
     p.add_argument('--build', type=Path, required=True, help='Local build_public.py output directory')
     p.add_argument('--content', type=Path, required=True, help='Verified private Content directory')
     p.add_argument('--icon', type=Path)
+    p.add_argument('--rally-car-artwork', type=Path, help='Local Rally artwork kit for optional HD cars')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--version', required=True)
     p.add_argument('--build-number', type=int, required=True)

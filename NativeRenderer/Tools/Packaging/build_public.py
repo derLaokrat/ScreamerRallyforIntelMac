@@ -267,6 +267,7 @@ def source_proof():
     inputs = [ROOT / 'NativePreview/Sources/NativePreview.mm',
               ROOT / 'NativePreview/Sources/Conditions.inc',
               ROOT / 'NativePreview/Sources/Motion.inc',
+              ROOT / 'NativePreview/Sources/RallyGlass.inc',
               ROOT / 'NativePreview/Sources/FrameMetrics.hpp',
               ROOT / 'NativePreview/Sources/S1Palette.hpp',
               ROOT / 'NativePreview/Sources/World.metal', ROOT / 'Launcher/Launcher.m',
