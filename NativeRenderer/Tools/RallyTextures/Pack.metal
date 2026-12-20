@@ -47,6 +47,14 @@ kernel void bake(texture2d<float,access::sample> base [[texture(0)]],
     float2 p=r.flip?float2(1.f-uv.x,uv.y):uv;
     float2 ratio=(r.rect.zw-r.rect.xy)*float2(art.get_width(),art.get_height())/size;
     float lod=clamp(log2(min(ratio.x,ratio.y)),0.f,2.f);
+    // UVs on the upper door edges start below the top of the atlas.
+    // Reserve that margin for paint so the windows never clip lettering.
+    if(base.get_width()==254u && r.variant>1u){
+        float inset=r.variant==3u ? .21f : (r.variant==5u ? .025f : .104f);
+        float body=smoothstep(.11f,.24f,uv.x)*(1.f-smoothstep(.72f,.8f,uv.x));
+        float pad=inset*body;
+        p.y=saturate((p.y-pad)/(1.f-pad));
+    }
     float3 hd=panel(art,p,r.rect,lod);
     if(r.mode==10u) {
         // Keep the original light positions and track palette. Add fine
@@ -80,8 +88,12 @@ kernel void bake(texture2d<float,access::sample> base [[texture(0)]],
     }
     float3 delta=orig.rgb-reference.sample(source,uv,level(0.f)).rgb;
     if(r.mode==1) {
-        // Reuse the original brake lamp difference against the unlit panel.
-        hd=saturate(hd+delta);
+        // Preserve the original lamp state. Spread the light to adjacent
+        // lens pixels while suppressing bleed onto paint and bumper text.
+        float3 lamp=base.sample(source,uv,level(1.f)).rgb-reference.sample(source,uv,level(1.f)).rgb;
+        float red=smoothstep(.06f,.24f,hd.r-max(hd.g,hd.b));
+        float mask=smoothstep(.035f,.24f,max(lamp.r,delta.r));
+        hd=saturate(hd+mix(delta*.55f,delta+float3(.29f,.076f,.022f)*mask,red));
     } else if(r.mode==2) {
         // Apply the actual damage frame where it diverges from the intact paint.
         float severity=smoothstep(.10f,.65f,length(delta));
@@ -117,13 +129,14 @@ kernel void bake(texture2d<float,access::sample> base [[texture(0)]],
         // Avoid isolated color-key holes in the old tire sidewalls.
         orig.a=1.f-smoothstep(.486f,.493f,length(radial));
     } else if(r.mode==6) {
-        // Retain small trim colors, window boundaries and transparent areas.
-        float2 t=8.f/size;
-        float3 mean=(base.sample(source,uv+float2(t.x,0),level(0.f)).rgb+
-                     base.sample(source,uv-float2(t.x,0),level(0.f)).rgb+
-                     base.sample(source,uv+float2(0,t.y),level(0.f)).rgb+
-                     base.sample(source,uv-float2(0,t.y),level(0.f)).rgb)*.25f;
-        hd=orig.rgb+clamp(orig.rgb-mean,-.08f,.08f)*.72f*step(.999f,orig.a);
+        // Small spoiler endplates and returns retain their own color field.
+        // Reconstruct the edge highlight and recessed lip at pack resolution.
+        float2 border=min(uv,1.f-uv)*size;
+        float edge=min(border.x,border.y);
+        float bevel=smoothstep(.5f,3.f,edge);
+        float sheen=exp(-.25f*pow(abs(edge-3.f),2.f));
+        float3 pigment=mix(orig.rgb,base.sample(source,uv,level(1.f)).rgb,.23f);
+        hd=pigment*(.74f+.26f*bevel)+.115f*sheen*(1.f-uv.y);
     } else if(r.mode==7) {
         hd*=.78f;
     }
@@ -144,6 +157,9 @@ kernel void bake(texture2d<float,access::sample> base [[texture(0)]],
             coverage+=weight*base.sample(source,uv+stepUV,level(0.f)).a;
         }
         orig.a=smoothstep(.44f,.53f,coverage/81.f);
+        // Isolated keyed runs on doors and stripes are paint.
+        if((uv.x>.31f && uv.x<.68f) || uv.y<.20f ||
+           (r.variant==2u && uv.y<.32f))orig.a=1.f;
     }
     result.write(float4(hd,orig.a),gid);
 }

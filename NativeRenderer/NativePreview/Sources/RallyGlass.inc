@@ -1,4 +1,4 @@
-// Match the two authored layers by part and position. Their triangulations
+// Match the two authored layers by body and position. Their triangulations
 // differ, so applying both materials to the tint mesh avoids coplanar flicker.
 // All indices were bounds-checked when loading the scene.
 static size_t prepareRallyGlass(std::vector<Batch> &batches, size_t firstCar,
@@ -23,8 +23,13 @@ static size_t prepareRallyGlass(std::vector<Batch> &batches, size_t firstCar,
         std::set<Point> covered;
         for(size_t k=firstCar;k<batches.size();++k){
             Batch &b=batches[k];
-            if(b.instance!=env.instance || b.partSlot!=env.partSlot ||
+            // Split hatches use the second body slot in the same local space.
+            // Restrict cross-slot matches to a complete set of pane vertices.
+            bool hatch=env.partSlot==0 && b.partSlot==1;
+            if(b.instance!=env.instance || (b.partSlot!=env.partSlot && !hatch) ||
                b.blendMode!=BlendMode::Alpha || !installed.count(b.texture))continue;
+            if(hatch && !std::all_of(indices+b.first,indices+b.first+b.count,
+                    [&](uint32_t v){return samples.count(point(v));}))continue;
             // A pillar can share coordinates with another pane but have
             // a different normal. Select the normal nearest this pane's mean.
             float3 axis={0,0,0};

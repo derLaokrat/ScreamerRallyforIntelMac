@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / 'Conditions'))
 from original_3dfx import RawAssets, archive_entry
 
-MODELS = (1,)
+MODELS = (1, 2, 3, 4, 5)
 FORMAT = 'rally-cars-rgba8-8x-v1'
 MODES = {'normal', 'wheel', 'spin', 'glass', 'hatch', 'damage', 'lit', 'trim', 'frontStrip', 'redStrip'}
 
