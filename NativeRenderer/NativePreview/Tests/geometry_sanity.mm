@@ -62,6 +62,78 @@ static void checkS1Palette() {
     assert(rejected([&]{S1Palette::validateRows(rows,4,2,2);}));
 }
 
+// Durations in ms from the 1280x720 race captures. Each entry is one
+// actual menu change. Day/Fog share the loaded textures (no wait).
+static void checkWeatherChanges() {
+    using P=Conditions::Preset;
+    constexpr auto D=P::Day,N=P::Night,F=P::Fog;
+    struct Switch { P preset; int ms; };
+    auto replay=[](std::initializer_list<Switch> changes){
+        State s{};
+        s.liveEpoch=@"session";s.loadedAssetsEpoch=@"track";
+        LiveFrame source;
+        source.epoch="session";source.assetsEpoch="track";source.mode="race";
+        source.worldScene="day";source.carsScene="cars";source.skyPath=@"day.png";
+        source.hasSky=source.skyEnabled=true;
+        source.night.available=source.night.hasSky=source.night.skyEnabled=true;
+        source.night.worldScene="night";source.night.carsScene="night-cars";source.night.skyPath=@"night.png";
+        source.fog.available=true;source.fog.worldScene="day";source.fog.carsScene="cars";
+        s.loadedWorldScene=@"day";s.loadedCarsScene=@"cars";
+        double now=1;
+        for(auto change:changes){
+            auto prior=s.displayedConditions.target;
+            s.conditionsTransition.select(change.preset,now);
+            for(int ms=0;ms<change.ms;ms+=16){
+                source.seq++;source.pose.t=now+ms*.001;
+                auto frame=weatherFrame(source,change.preset);
+                assert(selectLoadedWeather(s,source,frame,source.pose.t));
+                assert(frame.seq==source.seq&&frame.pose.t==source.pose.t);
+                assert(s.displayedConditions.target==prior);
+                assert(s.nightActive==(prior==P::Night)&&s.fogActive==(prior==P::Fog));
+                assert(frame.skyEnabled==(prior!=P::Fog));
+                if(frame.skyEnabled)assert([frame.skyPath isEqual:prior==P::Night?@"night.png":@"day.png"]);
+                assert(matchesLiveAssets(s,frame));
+            }
+            auto ready=weatherFrame(source,change.preset);
+            if(change.ms){
+                s.loadedWorldScene=@(ready.worldScene.c_str());
+                s.loadedCarsScene=@(ready.carsScene.c_str());
+            }
+            assert(selectLoadedWeather(s,source,ready,now+change.ms*.001));
+            assert(s.displayedConditions.target==change.preset&&matchesLiveAssets(s,ready));
+            now+=15;
+        }
+        // A different track, even with the same file paths, must never
+        // borrow an old bank. Nor can a new session or non-racing view.
+        s.conditionsTransition.setImmediate(s.displayedConditions.target==P::Night?P::Day:P::Night);
+        auto rejected=[&]{
+            auto frame=weatherFrame(source,s.conditionsTransition.target);
+            return !selectLoadedWeather(s,source,frame,now);
+        };
+        source.assetsEpoch="other";assert(rejected());source.assetsEpoch="track";
+        source.epoch="new";assert(rejected());source.epoch="session";
+        source.mode="framebuffer";assert(rejected());source.mode="race";
+        s.loadedCarsScene=@"wrong";assert(rejected());
+    };
+    // Screamer / Palm Town
+    replay({{N,250},{D,217},{N,266},{D,269},{N,283}});
+    // Screamer 2 / England
+    replay({{N,166},{F,286},{D,0},{F,0},{N,200},{D,302},{N,184},
+            {F,417},{D,0},{F,0},{N,199},{D,681},{N,302},{F,369},
+            {D,0},{F,0},{N,234}});
+    // Screamer 2 / Egypt
+    replay({{N,501},{F,433},{D,0},{F,0}});
+    // Rally / Canada
+    replay({{N,317},{F,285},{D,0},{F,0},{N,366},{D,435},{N,469},
+            {F,318},{D,0},{F,0},{N,418},{D,736},{N,730},{F,387},
+            {D,0},{F,0},{N,367},{D,365},{N,849},{F,336},{D,0},
+            {F,0},{N,632}});
+    // Rally / China (short)
+    replay({{N,685},{F,483},{D,0},{F,0}});
+    // Rally / China
+    replay({{N,833},{F,551},{D,0}});
+}
+
 static void checkS2CameraGaps(NSDictionary *camera) {
     NSMutableDictionary *message=[@{@"schema":@"screamer-live/v1",@"epoch":@"session",@"seq":@1,
         @"timestamp_monotonic":@1,@"mode":@"race",@"status":@"race",@"profile":@"screamer2-3dfx-v1",
@@ -97,6 +169,7 @@ static void checkS2CameraGaps(NSDictionary *camera) {
 
 int main() {
     checkS1Palette();
+    checkWeatherChanges();
     float3 smokeExtent={600,580,0};
     near(particleDepthBias(@"smoke",BlendMode::Alpha,smokeExtent),600);
     near(particleDepthBias(@"smoke",BlendMode::Alpha,smokeExtent*10.f),600);

@@ -49,6 +49,7 @@ int main(int argc,const char **argv){@autoreleasepool{try{
     if(source.night.available)[names addObject:@"night"];
     if(source.night.available&&source.fog.available)[names addObject:@"fog-from-night"];
     [names addObjectsFromArray:@[@"restored-day",@"fog",@"restored-after-fog"]];
+    std::map<std::string,int> baseline;
     for(NSString *name in names){
         Conditions::Preset preset=[name isEqual:@"night"]?Conditions::Preset::Night:([name hasPrefix:@"fog"]?Conditions::Preset::Fog:Conditions::Preset::Day);
         s.conditionsTransition.setImmediate(preset);
@@ -62,14 +63,28 @@ int main(int argc,const char **argv){@autoreleasepool{try{
             id<MTLCommandBuffer> command=[renderer encodeTo:target drawable:nil];[command waitUntilCompleted];
             check(command.status==MTLCommandBufferStatusCompleted,"Metal command failed during original asset switching");
             ready=s.liveNative&&[s.loadedWorldScene isEqual:[NSString stringWithUTF8String:expected.worldScene.c_str()]]&&[s.loadedCarsScene isEqual:[NSString stringWithUTF8String:expected.carsScene.c_str()]];
+            // China changed to a 960x720 guest image with two 160px bars
+            // during loading. A settled image alone misses that regression.
+            if(!ready && images.count){
+                check(s.liveNative && s.liveAssetsReady,"Weather change fell back to the original framebuffer");
+                NSMutableData *waiting=[NSMutableData dataWithLength:1280*720*4];
+                [target getBytes:waiting.mutableBytes bytesPerRow:1280*4 fromRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0];
+                check([waiting isEqual:images.lastObject],"Pending bank mixed the previous view with new weather");
+            }
         }while(!ready&&nowSeconds()<deadline);
         check(ready,"Original day/night live asset switch failed to become ready");
         size_t active=0,roots=0;
+        std::map<std::string,int> models;
         for(const auto &car:s.cars){
+            models.emplace(car.id,car.captured.model);
             if(source.hiddenInstanceIds.count(car.id))continue;
+            // S1 cockpit omits the player's exterior and shadow slots.
+            if(s.independentParts&&source.screamerHudMode==1&&!source.pose.cars.count(car.id))continue;
             if(!car.effect)roots++;
             else if(source.pose.cars.count(car.id))active++;
         }
+        if(images.count==0)baseline=models;
+        check(models==baseline,"Weather switch changed the captured model list");
         check(s.visibleCars==roots,"Original night assets lost a captured car/part model identity");
         check(s.visibleEffects==active,"Active effect instance mismatch");
         check(!s.inputPath&&!s.sessionTask&&s.inputSeq==0,"Visual asset selection touched game input or a game session");
@@ -128,6 +143,16 @@ int main(int argc,const char **argv){@autoreleasepool{try{
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
     check(!s.liveAssetLoading&&s.vertexBuffer==vertices&&s.retryAssetsAfter==0,
           "Superseded weather selection replaced or blocked the loaded bank");
+
+    // A load may also finish just before a new selection. Do not install
+    // the obsolete result, even for a single callback.
+    [renderer requestLiveAssets:obsolete];
+    deadline=nowSeconds()+20;
+    while(s.liveAssetLoading&&nowSeconds()<deadline)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    check(!s.liveAssetLoading&&s.retryAssetsAfter==0,"Weather worker did not finish");
+    [renderer requestLiveAssets:day];
+    check(!s.liveAssetLoading&&s.vertexBuffer==vertices,"Completed weather worker overrode a newer selection");
 
     // A failed PNG or raw read must retry even if the bridge is paused and
     // never advances the sequence. Keep displaying the last complete frame.

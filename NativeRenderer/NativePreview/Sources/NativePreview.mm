@@ -705,6 +705,7 @@ struct State {
     bool hudLayersReady=false,skyActive=false,mirrorActive=false;
     bool cullBackFaces=false,diagnosticCapture=false;
     bool render4K=false,widescreen=true,extendedDistance=true;float activeFarPlane=0;
+    Conditions::Transition displayedConditions;
     Conditions::Transition conditionsTransition;float2 conditionsWeights={0,0};bool conditionsApplied=false;
     bool nightKnown=false,nightAvailable=false,originalNight=false,nightActive=false;std::string nightReason;
     bool fogKnown=false,fogAvailable=false,originalFog=false,fogActive=false;std::string fogReason;
@@ -759,7 +760,51 @@ struct State {
     dispatch_semaphore_t inFlight=dispatch_semaphore_create(3);
 };
 
-@interface PreviewRenderer : NSObject<MTKViewDelegate> { @public std::unique_ptr<State> state; }
+// Day and Fog normally share a bank. Use both paths and the race identity:
+// Rally can change only the cars, and a restart can reuse both paths.
+static bool matchesLiveAssets(const State &s,const LiveFrame &frame) {
+    return !frame.worldScene.empty() && [s.loadedWorldScene isEqual:@(frame.worldScene.c_str())] &&
+           (frame.carsScene.empty() ? !s.loadedCarsScene : [s.loadedCarsScene isEqual:@(frame.carsScene.c_str())]) &&
+           (frame.assetsEpoch.empty() ? !s.loadedAssetsEpoch.length : [s.loadedAssetsEpoch isEqual:@(frame.assetsEpoch.c_str())]);
+}
+
+static LiveFrame weatherFrame(const LiveFrame &source,Conditions::Preset preset) {
+    if(preset==Conditions::Preset::Night)return frameWithOriginalNight(source,true);
+    if(preset==Conditions::Preset::Fog||source.fog.originalFog)return frameWithOriginalFog(source,true);
+    return source;
+}
+
+// Resolve against the newest pose, never a saved frame. While the loader is
+// busy the active bank keeps its own sky, haze, mirror and HUD composition.
+static bool selectLoadedWeather(State &s,const LiveFrame &source,LiveFrame &frame,double now) {
+    using Conditions::Preset;
+    const auto &request=s.conditionsTransition;
+    if(matchesLiveAssets(s,frame)){
+        if(request.started==0)s.displayedConditions.setImmediate(request.target);
+        else s.displayedConditions.select(request.target,now);
+    }else{
+        if(source.mode!="race"||source.assetsEpoch.empty()||![s.liveEpoch isEqual:@(source.epoch.c_str())])
+            return false;
+        LiveFrame active=weatherFrame(source,s.displayedConditions.target);
+        if(!matchesLiveAssets(s,active))return false;
+        frame=std::move(active);
+    }
+    const auto visible=s.displayedConditions.target;
+    s.nightActive=visible==Preset::Night&&source.night.available;
+    s.fogActive=source.fog.available&&(visible==Preset::Fog||(source.fog.originalFog&&visible==Preset::Day));
+    return !(source.fog.originalFog&&visible==Preset::Day&&!source.fog.available);
+}
+
+static id<MTLTexture> loadSky(id<MTLDevice> device,NSString *path) {
+    MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:device];
+    return [loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:path]
+                                      options:@{MTKTextureLoaderOptionSRGB:@NO} error:nil];
+}
+
+@interface PreviewRenderer : NSObject<MTKViewDelegate> {
+    PreviewRenderer *preparedAssets;
+    @public std::unique_ptr<State> state;
+}
 - (instancetype)initWithScene:(NSString *)scene shader:(NSString *)shader replay:(NSString *)replay cars:(NSString *)cars report:(NSString *)report;
 - (id<MTLCommandBuffer>)encodeTo:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable;
 - (NSDictionary *)metrics;
@@ -1168,33 +1213,46 @@ struct State {
     State &s=*state;
     // Record every selection, including a return to the already loaded bank.
     // Main-thread completions may install only the still-requested identity.
-    if(frame.worldScene.empty()){s.requestedAssets=nil;return;}
+    if(frame.worldScene.empty()){s.requestedAssets=nil;preparedAssets=nil;return;}
     NSString *world=[NSString stringWithUTF8String:frame.worldScene.c_str()],*cars=frame.carsScene.empty()?nil:[NSString stringWithUTF8String:frame.carsScene.c_str()];
     NSString *assetsEpoch=[NSString stringWithUTF8String:frame.assetsEpoch.c_str()];
-    NSArray *key=@[@(frame.epoch.c_str()),assetsEpoch,world,cars?:@""];
+    NSString *sky=frame.hasSky&&frame.skyEnabled ? frame.skyPath : nil;
+    NSArray *key=@[@(frame.epoch.c_str()),assetsEpoch,world,cars?:@"",sky?:@""];
     if(![s.requestedAssets isEqual:key]){
+        preparedAssets=nil;
         s.requestedAssets=key;
         s.retryAssetsAfter=0;
     }
     if(s.liveAssetLoading||nowSeconds()<s.retryAssetsAfter)return;
-    if([world isEqual:s.loadedWorldScene]&&((!cars&&!s.loadedCarsScene)||[cars isEqual:s.loadedCarsScene])&&((!assetsEpoch.length&&!s.loadedAssetsEpoch.length)||[assetsEpoch isEqual:s.loadedAssetsEpoch]))return;
+    // Commit only on a frame that still requests this exact selection.
+    // A menu event can supersede a finished worker between display callbacks.
+    if(preparedAssets){
+        State &source=*preparedAssets->state;
+        s.vertexBuffer=source.vertexBuffer;s.indexBuffer=source.indexBuffer;s.normalBuffer=source.normalBuffer;s.reflectionTriangles=source.reflectionTriangles;s.textures=source.textures;s.batches=source.batches;s.cars=source.cars;
+        s.paletteTables=source.paletteTables;s.palettePipeline=source.palettePipeline;
+        s.worldClock=source.worldClock;s.carClock=source.carClock;
+        s.independentParts=source.independentParts;s.articulatedCars=source.articulatedCars;s.vertices=source.vertices;s.triangles=source.triangles;s.carTriangles=source.carTriangles;s.center=source.center;s.radius=source.radius;
+        s.loadedWorldScene=world;s.loadedCarsScene=cars;s.loadedAssetsEpoch=assetsEpoch;s.scenePath=world;s.carsPath=cars;
+        if(sky){s.loadedSkyPath=sky;s.skyTexture=source.skyTexture;}
+        preparedAssets=nil;
+    }
+    if(matchesLiveAssets(s,frame))return;
     if(![NSFileManager.defaultManager fileExistsAtPath:world])return;
     s.liveAssetLoading=true;
     NSString *shader=s.shaderPath;__weak PreviewRenderer *weakSelf=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
         try{
             PreviewRenderer *replacement=[[PreviewRenderer alloc] initWithScene:world shader:shader replay:nil cars:cars report:nil];
+            if(sky){
+                replacement->state->skyTexture=loadSky(replacement->state->device,sky);
+                if(!replacement->state->skyTexture)throw std::runtime_error("Cannot load weather sky");
+            }
             dispatch_async(dispatch_get_main_queue(),^{
                 PreviewRenderer *r=weakSelf;if(!r)return;
                 State &target=*r->state;
                 target.liveAssetLoading=false;
                 if(![target.requestedAssets isEqual:key])return;
-                State &source=*replacement->state;
-                target.vertexBuffer=source.vertexBuffer;target.indexBuffer=source.indexBuffer;target.normalBuffer=source.normalBuffer;target.reflectionTriangles=source.reflectionTriangles;target.textures=source.textures;target.batches=source.batches;target.cars=source.cars;
-                target.paletteTables=source.paletteTables;target.palettePipeline=source.palettePipeline;
-                target.worldClock=source.worldClock;target.carClock=source.carClock;
-                target.independentParts=source.independentParts;target.articulatedCars=source.articulatedCars;target.vertices=source.vertices;target.triangles=source.triangles;target.carTriangles=source.carTriangles;target.center=source.center;target.radius=source.radius;
-                target.loadedWorldScene=world;target.loadedCarsScene=cars;target.loadedAssetsEpoch=assetsEpoch;target.scenePath=world;target.carsPath=cars;
+                r->preparedAssets=replacement;
             });
         }catch(const std::exception &){
             dispatch_async(dispatch_get_main_queue(),^{
@@ -1209,8 +1267,7 @@ struct State {
 - (void)updateOverlays:(const LiveFrame &)frame {
     State &s=*state;NSString *epoch=[NSString stringWithUTF8String:frame.epoch.c_str()];
     if(frame.skyPath&&![frame.skyPath isEqual:s.loadedSkyPath]){
-        NSError *error=nil;MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:s.device];
-        id<MTLTexture> texture=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:frame.skyPath] options:@{MTKTextureLoaderOptionSRGB:@NO} error:&error];
+        id<MTLTexture> texture=loadSky(s.device,frame.skyPath);
         if(texture){s.skyTexture=texture;s.loadedSkyPath=frame.skyPath;}
     }
     if(frame.hudLayers.empty()){
@@ -1261,17 +1318,13 @@ struct State {
         if(s.nightKnown&&!s.nightAvailable&&s.conditionsTransition.target==Conditions::Preset::Night)s.conditionsTransition.setImmediate(Conditions::Preset::Day);
         if(s.fogKnown&&!s.fogAvailable&&s.conditionsTransition.target==Conditions::Preset::Fog)s.conditionsTransition.setImmediate(Conditions::Preset::Day);
         const std::string originalWorld=latest.worldScene;
-        s.nightActive=s.conditionsTransition.target==Conditions::Preset::Night&&s.nightAvailable;
-        s.fogActive=s.fogAvailable&&(s.conditionsTransition.target==Conditions::Preset::Fog||(s.originalFog&&s.conditionsTransition.target==Conditions::Preset::Day));
-        latest=frameWithOriginalNight(latest,s.nightActive);
-        latest=frameWithOriginalFog(latest,s.fogActive);
-        NSString *epoch=[NSString stringWithUTF8String:latest.epoch.c_str()];
+        const LiveFrame &source=liveFrames.back();
+        latest=weatherFrame(source,s.conditionsTransition.target);
+        [self requestLiveAssets:latest];
+        const bool assetsMatch=selectLoadedWeather(s,source,latest,cpu);
+        NSString *epoch=@(latest.epoch.c_str());
         if(![epoch isEqual:s.liveEpoch]){[self releaseInput];s.liveEpoch=epoch;[s.pressCounts removeAllObjects];[self publishInput];}
-        [self updateFramebuffer:latest];[self updateOverlays:latest];[self requestLiveAssets:latest];
-        bool assetsMatch=!latest.worldScene.empty()&&[s.loadedWorldScene isEqual:[NSString stringWithUTF8String:latest.worldScene.c_str()]];
-        if(!latest.assetsEpoch.empty())assetsMatch=assetsMatch&&[s.loadedAssetsEpoch isEqual:[NSString stringWithUTF8String:latest.assetsEpoch.c_str()]];
-        if(!latest.carsScene.empty())assetsMatch=assetsMatch&&[s.loadedCarsScene isEqual:[NSString stringWithUTF8String:latest.carsScene.c_str()]];
-        if(s.originalFog&&s.conditionsTransition.target==Conditions::Preset::Day&&!s.fogAvailable)assetsMatch=false;
+        [self updateFramebuffer:latest];[self updateOverlays:latest];
         s.liveAssetsReady=assetsMatch&&latest.hasCamera&&nativeMode(latest.mode)&&s.liveAge<.5&&s.livePoseAge<.15;
         s.liveNotice=latest.rendererNotice.empty()?nil:[NSString stringWithUTF8String:latest.rendererNotice.c_str()];
         s.livePartialHud=!latest.hudComplete&&latest.hudPrimaryValidated&&s.allowPartialHud;
@@ -1281,7 +1334,7 @@ struct State {
         // Keep interpolation on that source clock while the GPU changes resources.
         for(const auto &frame:liveFrames)if(frame.hasCamera&&nativeMode(frame.mode)&&frame.mode==latest.mode&&frame.worldScene==originalWorld)liveSamples.push_back(frame.pose);
         s.projection=latest.projection;if(s.liveAge>.75&&s.inputFocused)[self releaseInput];
-    }else {s.liveNative=false;s.liveAssetsReady=false;s.requestedAssets=nil;}
+    }else {s.liveNative=false;s.liveAssetsReady=false;s.requestedAssets=nil;preparedAssets=nil;}
     const auto &samples=s.livePath?liveSamples:s.replay;
     double elapsed=s.fixedTime>=0 ? s.fixedTime : nowSeconds()-s.started;
     size_t sampleA=0,sampleB=0;float replayAlpha=0;double at=0;
@@ -1342,15 +1395,15 @@ struct State {
         if(!replaying)reflectionView=rotation;
         reflectionView.columns[3]=-(reflectionView*(float4){eye.x,eye.y,eye.z,0});reflectionView.columns[3].w=1;
         if(replaying)reflectionView.columns[3].z+=128.f;
-        s.conditionsWeights=s.conditionsTransition.sample(cpu);
+        s.conditionsWeights=(hasLive?s.displayedConditions:s.conditionsTransition).sample(cpu);
         // S2 23535 and Rally 23575 select black haze by view, independently of clipping.
         int nightFar=latest.cameraMode==1?27000:static_cast<int>(latest.night.fogFar);
         float2 visualWeights=s.conditionsWeights;
         if(hasLive){
             if(!latest.night.fogEnabled||(!s.nightActive&&!s.originalNight))visualWeights.x=0;
-            else if(s.originalNight&&s.conditionsTransition.target!=Conditions::Preset::Fog)visualWeights.x=1;
+            else if(s.originalNight&&s.displayedConditions.target!=Conditions::Preset::Fog)visualWeights.x=1;
             if(!s.fogActive)visualWeights.y=0;
-            else if(s.originalFog&&s.conditionsTransition.target==Conditions::Preset::Day)visualWeights.y=1;
+            else if(s.originalFog&&s.displayedConditions.target==Conditions::Preset::Day)visualWeights.y=1;
         }
         ConditionsUniforms conditions=Conditions::makeUniforms(visualWeights,nightFar,latest.fog.table,latest.fog.color,latest.fog.wScale);
         s.conditionsApplied=(!s.livePath||s.liveNative)&&(visualWeights.x>0||visualWeights.y>0);
