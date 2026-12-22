@@ -1,0 +1,349 @@
+--- a/src/hardware/video/voodoo.cpp
++++ b/src/hardware/video/voodoo.cpp
+@@ -63,6 +63,7 @@
+ #include <atomic>
+ #include <bit>
+ #include <cassert>
++#include <chrono>
+ #include <cmath>
+ #include <condition_variable>
+ #include <cstdlib>
+@@ -1044,7 +1045,7 @@
+  *
+  *************************************/
+ 
+-inline int64_t fast_reciplog(int64_t value, int32_t* log_2)
++[[gnu::always_inline]] inline int64_t fast_reciplog(int64_t value, int32_t* log_2)
+ {
+ 	uint32_t temp;
+ 	uint32_t rlog;
+@@ -3022,13 +3023,36 @@
+     }
+     return true;
+ }
++// While the app draws the race itself, only the HUD and the rear-view mirror of
++// this card's picture are used. Rally uses no depth buffer: it paints the
++// scenery first, then the mirror and the HUD over it, and never reads the
++// picture back. So the scenery can be left out. Each buffer still gets a
++// complete picture twice a second, and every one does as soon as the app asks.
++static bool rally_hide_scenery=false;
++static Webserver::RallyMirror rally_mirror;
++static std::array<uint64_t,3> rally_complete_ns{};
++static void rally_begin_picture(uint32_t buffer) {
++    rally_hide_scenery=false;
++    if(buffer>=rally_complete_ns.size())return;
++    const auto now=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count());
++    if(Webserver::RallySceneryHidden(rally_mirror)&&now-rally_complete_ns[buffer]<500000000)rally_hide_scenery=true;
++    else rally_complete_ns[buffer]=now;
++}
++// The game cuts the mirror's polygons to its rectangle before drawing them.
++// Scenery that happens to lie there is drawn too and then painted over.
++static bool rally_in_mirror(const poly_vertex& a,const poly_vertex& b,const poly_vertex& c) {
++    return std::min({a.x,b.x,c.x})>=rally_mirror.left&&std::max({a.x,b.x,c.x})<=rally_mirror.right&&
++           std::min({a.y,b.y,c.y})>=rally_mirror.top&&std::max({a.y,b.y,c.y})<=rally_mirror.bottom;
++}
+ static void rally_mark_lfb(uint32_t buffer,int x,int y) {
++    rally_hide_scenery=false; // the HUD has begun
+     if(buffer<rally_lfb_coverage.size()&&x>=0&&y>=0&&static_cast<uint32_t>(x)<rally_lfb_width&&static_cast<uint32_t>(y)<rally_lfb_height)
+         rally_lfb_coverage[buffer][static_cast<size_t>(y)*rally_lfb_width+x]=255;
+ }
+-static void rally_raster_pixel(uint32_t buffer,int x,int y,bool overlay) {
+-    if(buffer<rally_lfb_coverage.size()&&x>=0&&y>=0&&static_cast<uint32_t>(x)<rally_lfb_width&&static_cast<uint32_t>(y)<rally_lfb_height)
+-        rally_lfb_coverage[buffer][static_cast<size_t>(y)*rally_lfb_width+x]=overlay?255:0;
++static uint8_t* rally_coverage_row(uint32_t buffer,int y) {
++    if(buffer>=rally_lfb_coverage.size()||static_cast<uint32_t>(y)>=rally_lfb_height)return nullptr;
++    return rally_lfb_coverage[buffer].data()+static_cast<size_t>(y)*rally_lfb_width;
+ }
+ 
+ bool VOODOO_RallyReadTmu(uint32_t unit,uint32_t address,uint32_t size,std::string& data) {
+@@ -3074,9 +3098,11 @@
+ static dither_lut_t dither2_lookup = {};
+ static dither_lut_t dither4_lookup = {};
+ 
+-static inline void raster_generic(const voodoo_state* vs, uint32_t TMUS, uint32_t TEXMODE0,
+-                                  uint32_t TEXMODE1, void* destbase, int32_t y,
+-                                  const poly_extent* extent, stats_block& stats)
++[[gnu::always_inline]] static inline void raster_modes(
++        const voodoo_state* vs, uint32_t TMUS, uint32_t TEXMODE0,
++        uint32_t TEXMODE1, const uint32_t r_fbzColorPath, const uint32_t r_fbzMode,
++        const uint32_t r_alphaMode, const uint32_t r_fogMode, void* destbase,
++        int32_t y, const poly_extent* extent, stats_block& stats)
+ {
+ 	const uint8_t* dither_lookup = nullptr;
+ 	const uint8_t* dither4       = nullptr;
+@@ -3092,10 +3118,6 @@
+ 	const auto& tmu0 = vs->tmu[0];
+ 	const auto& tmu1 = vs->tmu[1];
+ 
+-	const uint32_t r_fbzColorPath = regs[fbzColorPath].u;
+-	const uint32_t r_fbzMode      = regs[fbzMode].u;
+-	const uint32_t r_alphaMode    = regs[alphaMode].u;
+-	const uint32_t r_fogMode      = regs[fogMode].u;
+ 	const uint32_t r_zaColor      = regs[zaColor].u;
+ 
+ 	uint32_t r_stipple = regs[stipple].u;
+@@ -3183,6 +3205,17 @@
+ 		itert1 = tmu1.startt + dy * tmu1.dtdy + dx * tmu1.dtdx;
+ 	}
+ 
++	// The part of the HUD coverage map this scanline draws over, if any
++	const uint32_t coverage_width = rally_lfb_width;
++	const uint8_t coverage_value  = vs->tworker.rally_overlay_line ? 255 : 0;
++	uint8_t* const coverage_row =
++	        (vs->tworker.rally_capture_pixels && FBZMODE_RGB_BUFFER_MASK(r_fbzMode))
++	                ? rally_coverage_row(FBZMODE_DRAW_BUFFER(r_fbzMode) == 0
++	                                             ? fbi.frontbuf
++	                                             : fbi.backbuf,
++	                                     scry)
++	                : nullptr;
++
+ 	/* loop in X */
+ 	for (int32_t x = startx; x < stopx; x++)
+ 	{
+@@ -3460,7 +3493,7 @@
+ 							r_fbzMode, r_fbzColorPath, r_alphaMode, r_fogMode,
+ 							iterz, iterw, iterargb);
+ 		PIXEL_PIPELINE_FINISH(vs, dither_lookup, x, dest, depth, r_fbzMode);
+-        if(vs->tworker.rally_capture_pixels&&FBZMODE_RGB_BUFFER_MASK(r_fbzMode))rally_raster_pixel(FBZMODE_DRAW_BUFFER(r_fbzMode)==0?fbi.frontbuf:fbi.backbuf,x,scry,vs->tworker.rally_overlay_line);
++        if(coverage_row&&static_cast<uint32_t>(x)<coverage_width)coverage_row[x]=coverage_value;
+ 		PIXEL_PIPELINE_END(stats);
+ 
+ 		/* update the iterated parameters */
+@@ -3485,6 +3518,67 @@
+ 	}
+ }
+ 
++using raster_function = void (*)(const voodoo_state*, uint32_t, uint32_t, uint32_t,
++                                 void*, int32_t, const poly_extent*, stats_block&);
++
++static void raster_generic(const voodoo_state* vs, uint32_t TMUS, uint32_t TEXMODE0,
++                           uint32_t TEXMODE1, void* destbase, int32_t y,
++                           const poly_extent* extent, stats_block& stats)
++{
++	const auto regs = vs->reg;
++	raster_modes(vs, TMUS, TEXMODE0, TEXMODE1, regs[fbzColorPath].u,
++	             regs[fbzMode].u, regs[alphaMode].u, regs[fogMode].u,
++	             destbase, y, extent, stats);
++}
++
++// The generic code asks what to do with every pixel anew, for each of the
++// card's features. Screamer Rally draws its races in the few modes below. With
++// those as constants the compiler keeps only the steps they need; the code and
++// therefore every pixel stays the same.
++template <uint32_t ColorPath, uint32_t FbzMode, uint32_t AlphaMode, uint32_t TexMode>
++static void raster_fixed(const voodoo_state* vs, uint32_t, uint32_t, uint32_t,
++                         void* destbase, int32_t y, const poly_extent* extent,
++                         stats_block& stats)
++{
++	raster_modes(vs, 1, TexMode, 0, ColorPath, FbzMode, AlphaMode,
++	             vs->reg[fogMode].u, destbase, y, extent, stats);
++}
++
++static raster_function choose_raster(const voodoo_state* vs, uint32_t TMUS, uint32_t TEXMODE0)
++{
++	struct raster_mode {
++		uint32_t color_path, fbz_mode, alpha_mode, tex_mode;
++		raster_function function;
++	};
++#define FIXED(C, F, A, T) {C, F, A, T, raster_fixed<C, F, A, T>}
++	static constexpr raster_mode modes[] = {
++	        // Road, scenery and cars; the second one with see-through texels
++	        FIXED(0x0c000035, 0x00084321, 0x00040400, 0x8c2615cf),
++	        FIXED(0x0c000035, 0x00084323, 0x00040400, 0x8c2615cf),
++	        FIXED(0x0c000035, 0x00084321, 0x00040400, 0x8c261acf),
++	        FIXED(0x0c000035, 0x00084323, 0x00040400, 0x8c261acf),
++	        FIXED(0x0c000034, 0x00084321, 0x00040400, 0x8c261ccf),
++	        // Sky and other large surfaces
++	        FIXED(0x0c000035, 0x00084321, 0x00040400, 0x8c261a0f),
++	        FIXED(0x0c000036, 0x00084321, 0x00040400, 0x8c261a0f),
++	        // Dust and smoke
++	        FIXED(0x0c000035, 0x00084321, 0x00045110, 0x8c261ccf),
++	};
++#undef FIXED
++	const auto regs = vs->reg;
++	if (TMUS == 1) {
++		for (const auto& mode : modes) {
++			if (mode.tex_mode == TEXMODE0 &&
++			    mode.fbz_mode == regs[fbzMode].u &&
++			    mode.color_path == regs[fbzColorPath].u &&
++			    mode.alpha_mode == regs[alphaMode].u) {
++				return mode.function;
++			}
++		}
++	}
++	return raster_generic;
++}
++
+ #ifdef C_ENABLE_VOODOO_OPENGL
+ /*-------------------------------------------------
+     add_rasterizer - add a rasterizer to our
+@@ -3867,6 +3961,7 @@
+     if(rally_prepare_coverage()){
+         ++rally_swap_sequence;
+         auto& next=rally_lfb_coverage[fbi.backbuf];std::fill(next.begin(),next.end(),0);
++        rally_begin_picture(fbi.backbuf);
+     }
+ }
+ 
+@@ -4388,6 +4483,7 @@
+ 	                                       : (v3.x - v2.x) / (v3.y - v2.y);
+ 
+ 	stats_block my_stats = {};
++	const auto raster = choose_raster(v, tmus, texmode0);
+ 
+ 	// The number of workers represents the total work, while the start and
+ 	// end represent a fraction (up to 100%) of the total total.
+@@ -4439,7 +4535,7 @@
+ 			extent.stopx -= (sumpix - to);
+ 		}
+ 
+-		raster_generic(v, tmus, texmode0, texmode1, tworker.drawbuf, curscan, &extent, my_stats);
++		raster(v, tmus, texmode0, texmode1, tworker.drawbuf, curscan, &extent, my_stats);
+ 	}
+ 	sum_statistics(&v->thread_stats[work_start], &my_stats);
+ }
+@@ -4811,7 +4907,13 @@
+ 	tworker.drawbuf = drawbuf;
+ 	tworker.v1y = v1y;
+ 	tworker.v3y = v3y;
+-	triangle_worker_run(tworker);
++	if (tworker.rally_overlay_line) {
++		rally_hide_scenery = false;
++	}
++	if (!rally_hide_scenery || FBZMODE_DRAW_BUFFER(regs[fbzMode].u) != 1 ||
++	    rally_in_mirror(*v1, *v2, *v3)) {
++		triangle_worker_run(tworker);
++	}
+ 
+ 	/* update stats */
+ 	regs[fbiTrianglesOut].u++;
+--- a/src/webserver/rally.cpp
++++ b/src/webserver/rally.cpp
+@@ -20,6 +20,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <map>
+@@ -111,11 +112,35 @@
+ static std::set<KBD_KEYS> held_keys;
+ static uint64_t input_lease=0;
+ 
++// This runs up to 60 times a second on the thread that also runs the game, so
++// the 16-bit formats of the 3dfx card convert in a loop the compiler can turn
++// into vector code. x*2106>>8 is x*255/31 and x*4+(x*49>>10) is x*255/63 for
++// every value a channel can have.
++template<bool six_bit_green>
++static void packed16_to_bgra(const uint8_t* __restrict row,uint8_t* __restrict dest,int width) {
++    for(int x=0;x<width;x++) {
++        uint16_t c=0;std::memcpy(&c,row+x*2,2);
++        const uint32_t red=(c>>(six_bit_green?11:10))&31u,green=(c>>5)&(six_bit_green?63u:31u),blue=c&31u;
++        const uint32_t pixel=0xff000000u|(red*2106u>>8)<<16|(six_bit_green?green*4+(green*49u>>10):green*2106u>>8)<<8|blue*2106u>>8;
++        std::memcpy(dest+x*4,&pixel,4);
++    }
++}
++static uint64_t covered_to_overlay(const uint8_t* __restrict pixels,const uint8_t* __restrict coverage,
++                                   uint8_t* __restrict overlay,size_t count) {
++    uint32_t covered=0;
++    for(size_t i=0;i<count;i++) {
++        const uint32_t mask=coverage[i]?0xffffffffu:0u;
++        uint32_t pixel=0;std::memcpy(&pixel,pixels+i*4,4);
++        pixel=(pixel|0xff000000u)&mask;covered-=mask;std::memcpy(overlay+i*4,&pixel,4);
++    }
++    return covered;
++}
+ void RallyPublishFrame(const Render& source) {
+     if(!RallyEnabled())return;
+     const auto width=source.src.width,height=source.src.height;
+     if(width<=0||height<=0||width>2048||height>1536||source.scale.cache_pitch<=0)return;
+-    DisplayFrame frame;
++    static DisplayFrame frame;static std::string coverage; // keep their memory from frame to frame
++    frame.swap_sequence=0;frame.coverage_pixels=0;frame.hud_complete=false;
+     frame.width=static_cast<uint32_t>(width);frame.height=static_cast<uint32_t>(height);frame.capture_ns=monotonic_ns();
+     frame.coverage_profile=needle_profile;frame.needle_count=needle_primitives;
+     frame.pixels.resize(static_cast<size_t>(width)*height*4);
+@@ -123,18 +148,12 @@
+     for(int y=0;y<height;y++) {
+         const uint8_t* row=input+static_cast<size_t>(y)*source.scale.cache_pitch;
+         auto dest=reinterpret_cast<uint8_t*>(frame.pixels.data())+static_cast<size_t>(y)*width*4;
++        if(source.src.pixel_format==PixelFormat::RGB565_Packed16){packed16_to_bgra<true>(row,dest,width);continue;}
++        if(source.src.pixel_format==PixelFormat::RGB555_Packed16){packed16_to_bgra<false>(row,dest,width);continue;}
+         for(int x=0;x<width;x++,dest+=4) {
+             uint8_t r=0,g=0,b=0;
+             switch(source.src.pixel_format) {
+             case PixelFormat::Indexed8: { const auto c=source.palette.rgb[row[x]];r=c.red;g=c.green;b=c.blue;break; }
+-            case PixelFormat::RGB555_Packed16:
+-            case PixelFormat::RGB565_Packed16: {
+-                uint16_t c=0;std::memcpy(&c,row+x*2,2);
+-                if(source.src.pixel_format==PixelFormat::RGB565_Packed16) {
+-                    r=static_cast<uint8_t>(((c>>11)&31)*255/31);g=static_cast<uint8_t>(((c>>5)&63)*255/63);
+-                } else {r=static_cast<uint8_t>(((c>>10)&31)*255/31);g=static_cast<uint8_t>(((c>>5)&31)*255/31);}
+-                b=static_cast<uint8_t>((c&31)*255/31);break;
+-            }
+             case PixelFormat::BGR24_ByteArray:b=row[x*3];g=row[x*3+1];r=row[x*3+2];break;
+             case PixelFormat::BGRX32_ByteArray:b=row[x*4];g=row[x*4+1];r=row[x*4+2];break;
+             default:return;
+@@ -142,23 +161,38 @@
+             dest[0]=b;dest[1]=g;dest[2]=r;dest[3]=255;
+         }
+     }
+-    std::string coverage;
+     if(VOODOO_RallyCopyLfbCoverage(frame.width,frame.height,coverage,frame.swap_sequence)){
+         frame.hud_complete=rally_helper&&needle_primitives>0;
+-        frame.overlay=frame.pixels;
+-        for(size_t i=0;i<coverage.size();++i){
+-            auto* pixel=reinterpret_cast<uint8_t*>(frame.overlay.data())+4*i;
+-            if(coverage[i]){pixel[3]=255;++frame.coverage_pixels;}
+-            else std::memset(pixel,0,4);
+-        }
+-    }
++        frame.overlay.resize(frame.pixels.size());
++        frame.coverage_pixels=covered_to_overlay(reinterpret_cast<const uint8_t*>(frame.pixels.data()),reinterpret_cast<const uint8_t*>(coverage.data()),
++                                                 reinterpret_cast<uint8_t*>(frame.overlay.data()),coverage.size());
++    } else frame.overlay.clear();
+     std::lock_guard<std::mutex> lock(display_mutex);
+     frame.sequence=latest.sequence+1;
+     S1NativePublishFrame(source,frame.pixels,frame.sequence,frame.capture_ns);
+-    latest=std::move(frame);
++    std::swap(latest,frame);
++}
++// The app renews this with every frame it fetches while it draws the race
++// itself. Any other request for the frame and its overlay ends it at once.
++static std::mutex scenery_mutex;
++static uint64_t scenery_hidden_until=0;
++static RallyMirror scenery_mirror;
++bool RallySceneryHidden(RallyMirror& mirror) {
++    std::lock_guard<std::mutex> lock(scenery_mutex);
++    mirror=scenery_mirror;return monotonic_ns()<scenery_hidden_until;
++}
++static void rally_scenery_request(const httplib::Request& request) {
++    RallyMirror mirror;
++    const bool hidden=request.get_param_value("scenery")=="hidden";
++    if(hidden&&request.has_param("mirror")&&
++       std::sscanf(request.get_param_value("mirror").c_str(),"%f,%f,%f,%f",&mirror.left,&mirror.top,&mirror.right,&mirror.bottom)!=4)
++        throw std::invalid_argument("Invalid mirror rectangle");
++    std::lock_guard<std::mutex> lock(scenery_mutex);
++    scenery_mirror=mirror;scenery_hidden_until=hidden?monotonic_ns()+250000000:0;
+ }
+ void RallyFrame(const httplib::Request& request,httplib::Response& response) {
+     if(!RallyEnabled()){response.status=404;return;}
++    if(request.has_param("include_overlay"))rally_scenery_request(request);
+     DisplayFrame frame;
+     {std::lock_guard<std::mutex> lock(display_mutex);frame=latest;}
+     if(frame.pixels.empty()){response.status=503;response.set_content("Frame not ready","text/plain");return;}
+--- a/src/webserver/rally.h
++++ b/src/webserver/rally.h
+@@ -7,6 +7,10 @@
+ namespace Webserver {
+ bool RallyEnabled();
+ bool RallyNeedlePrimitive();
++// Whether the app shows its own scenery at the moment, and the part of the
++// original picture it still uses: the rear-view mirror, if there is one.
++struct RallyMirror { float left=0,top=0,right=0,bottom=0; };
++bool RallySceneryHidden(RallyMirror& mirror);
+ void RallyPublishFrame(const Render& source);
+ void RallyInputWatchdog();
+ void RallyRead(const httplib::Request&, httplib::Response&);

@@ -31,7 +31,7 @@ from live_mirror import LiveMirror, FOLLOWED, HEIGHT, MODE, MIRROR_SIZE
 from live_display import DISPLAY_MAX_AGE_NS, fresh_display
 import original_draw_distance
 import sky_state
-from hud_layers import HudPublisher
+from hud_layers import HudPublisher, MIRROR
 from overlay_api import paired_display
 from view_visibility import ViewVisibility, VisibilitySceneChanged
 from clock_shared import now_ns
@@ -428,6 +428,7 @@ class Session:
         self.frame_directory=args.state.parent/"frames"
         self.hud_publisher=HudPublisher(args.state.parent/"hud")
         self.overlay_raw=None;self.overlay_metadata=None;self.overlay_supported=None
+        self.presenting=False;self.full_picture_until=0
         self.hud=json.loads(args.hud_profile.read_text()) if args.hud_profile else None
 
     def load_layout(self,now):
@@ -445,6 +446,17 @@ class Session:
         except FileNotFoundError:
             pass
 
+    def unseen_scenery(self,now):
+        """The mirror rectangle while the app draws the rest of a race itself.
+
+        Pausing brings the original picture back, so ask for a complete one
+        as soon as its key goes down.
+        """
+        if self.keyboard.held&{"escape","p"}:self.full_picture_until=now+1
+        if not self.presenting or not self.input.draws_scenery(now) or now<self.full_picture_until:return None
+        x,y,width,height=MIRROR
+        return x-2,y-2,x+width+2,y+height+2
+
     def poll_frame(self,now):
         if now-self.last_frame_poll<1/self.args.frame_hz:return
         self.last_frame_poll=now
@@ -452,7 +464,7 @@ class Session:
             overlay=overlay_metadata=None
             if self.overlay_supported is not False:
                 try:
-                    data,value,overlay,overlay_metadata=paired_display(self.api)
+                    data,value,overlay,overlay_metadata=paired_display(self.api,self.unseen_scenery(now))
                     self.overlay_supported=True
                 except (KeyError,ValueError,NotReady):
                     # Intro/VGA frames precede Voodoo HUD metadata. Keep probing
@@ -503,6 +515,7 @@ class Session:
         native_phase=pair_ready if split else (phase=="race" or (self.diagnostic_native_attract and phase=="attract"))
         ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
                    and fresh_display(self.frame,self.overlay_metadata,now))
+        self.presenting=ready and not split
         assets=dict(self.assets) if ready else None
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))

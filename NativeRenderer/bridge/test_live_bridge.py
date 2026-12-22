@@ -31,10 +31,10 @@ class LeaseTests(unittest.TestCase):
         self.lease=InputLease(self.path,"test")
         self.seq=0
     def tearDown(self):self.directory.cleanup()
-    def write(self,keys=(),counts=None,focused=True,epoch="test"):
+    def write(self,keys=(),counts=None,focused=True,epoch="test",**fields):
         self.seq+=1
         atomic_json(self.path,{"schema":"screamer-input/v1","epoch":epoch,"seq":self.seq,
-                              "focused":focused,"pressed_keys":list(keys),"press_counts":counts or {}})
+                              "focused":focused,"pressed_keys":list(keys),"press_counts":counts or {},**fields})
     def test_fast_released_tap_survives_until_minimum_pulse(self):
         self.write(counts={"enter":1})
         self.assertEqual(self.lease.desired(100),{"enter"})
@@ -55,6 +55,16 @@ class LeaseTests(unittest.TestCase):
     def test_unknown_key_is_rejected_without_partial_input(self):
         self.write(["up","nonexistent"])
         self.assertEqual(self.lease.desired(100),set())
+    def test_app_scenery_survives_a_short_hold_but_not_the_original_view(self):
+        self.lease.desired(99)
+        self.assertFalse(self.lease.draws_scenery(99))
+        self.write(native_render_requested=True,native_renderer_ready=True);self.lease.desired(100)
+        self.write(native_render_requested=True,native_renderer_ready=False);self.lease.desired(100.1)
+        self.assertTrue(self.lease.draws_scenery(100.3))
+        self.assertFalse(self.lease.draws_scenery(100.5))
+        self.write(native_render_requested=True,native_renderer_ready=True);self.lease.desired(101)
+        self.write(native_render_requested=False,native_renderer_ready=False);self.lease.desired(101.1)
+        self.assertFalse(self.lease.draws_scenery(101.1))
     def test_aliases_and_function_keys_are_canonical(self):
         self.assertEqual(canonical("return"),"enter")
         self.assertEqual(canonical("ctrl"),"lctrl")
@@ -384,6 +394,26 @@ class StateRegressionTests(unittest.TestCase):
         self.assertEqual(value["mode"],"race")
         self.assertEqual(value["assets"]["world_scene"],self.session.assets["scene"])
         self.assertEqual(value["assets"]["cars_scene"],self.session.assets["cars"])
+    def test_scenery_is_hidden_only_while_the_app_draws_the_race(self):
+        s=self.session
+        s.input.native_requested,s.input.native_seen=True,50
+        def hidden(pose,now=50.1,stamp=1_010_000_000):
+            with patch("live_bridge.now_ns",return_value=stamp):s.state(pose)
+            return s.unseen_scenery(now)
+        self.assertEqual(hidden(self.pose),(159,32,483,120))
+        self.assertIsNone(hidden(self.pose,stamp=1_200_000_000))  # paused
+        self.assertIsNone(hidden(dict(self.pose,flags=0x81)))  # demonstration
+        self.assertIsNone(hidden(self.pose,now=51))  # the app fell silent
+        s.overlay_raw,s.overlay_metadata=b'paired',dict(s.frame,complete=True)
+        with patch.object(s.hud_publisher,'publish',return_value={'complete':True}):
+            split=dict(self.pose,flags=0x41,second_camera={"position":[2,3,4]})
+            self.assertIsNone(hidden(split))
+            self.assertIsNotNone(hidden(self.pose))
+            s.keyboard.held={"escape"}
+            self.assertIsNone(hidden(self.pose))
+            s.keyboard.held=set();s.input.native_seen=51
+            self.assertIsNone(hidden(self.pose,now=51))
+            self.assertIsNotNone(hidden(self.pose,now=51.2))
     def test_duplicate_completed_state_retains_first_pose_timestamp(self):
         pose=dict(self.pose,frame_clock_bits='clock1',scene_key=(2,0,2),camera_owner=0x300000)
         self.assertTrue(self.session.retain_pose(pose))

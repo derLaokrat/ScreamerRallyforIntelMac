@@ -107,7 +107,7 @@ def make_metadata(memory, registers, before, after, objects, evidence, markers, 
 def configuration(game, cue, video, port, run):
     return f'''[sdl]
 fullscreen = false
-window_size = 1280x960
+window_size = {'640x480' if video == 'hidden' else '1280x960'}
 output = {'texture' if video == 'hidden' else 'opengl'}
 [dosbox]
 machine = svga_s3

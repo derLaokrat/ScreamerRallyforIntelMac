@@ -1,8 +1,11 @@
 """Read one coherent cached original frame + exact LFB overlay snapshot."""
 
 
-def paired_display(api):
-    data,headers=api.request('GET','/api/v1/rally/frame?include_overlay=1',
+def paired_display(api,mirror=None):
+    """With a mirror rectangle the engine may leave out the scenery around it."""
+    path='/api/v1/rally/frame?include_overlay=1'
+    if mirror:path+='&scenery=hidden&mirror='+','.join(map(str,mirror))
+    data,headers=api.request('GET',path,
         headers={'Accept':'application/octet-stream'},limit=4*1024*1024)
     headers={str(k).lower():v for k,v in headers.items()}
     width,height,stride=(int(headers[k]) for k in ('x-rally-width','x-rally-height','x-rally-pitch'))

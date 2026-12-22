@@ -40,6 +40,15 @@ class InputLease:
         self.focused = False
         self.sequence = -1
         self.error = None
+        self.native_requested, self.native_seen = False, float("-inf")
+
+    def draws_scenery(self, now):
+        """True while the app shows its own scenery instead of the original one.
+
+        It reports itself unready for a moment when it holds a picture, so a
+        short gap between its reports does not count.
+        """
+        return self.native_requested and now - self.native_seen < .4
 
     def desired(self, now=None):
         now = time.monotonic() if now is None else now
@@ -74,6 +83,9 @@ class InputLease:
                 self.signature, self.sequence = signature, seq
                 self.counts, self.focused = parsed_counts, value["focused"]
                 self.held = keys if self.focused else set()
+                self.native_requested = value.get("native_render_requested") is True
+                if value.get("native_renderer_ready") is True:
+                    self.native_seen = now
                 if not self.focused:
                     self.pulses.clear()
                 self.last_seen, self.error = now, None

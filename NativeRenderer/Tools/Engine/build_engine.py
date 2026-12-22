@@ -30,6 +30,7 @@ PATCH_HASHES = {
     's1-minimap-shade.patch': '2a341b2b660c0b3e6ab77fe4b17ba72cef6be85619a9c6eecf483144828d141c',
     'frame-sync.patch': '71e00a7afa221b048e4e36e065357b8173f09b6c21bb6d3d7c3a350a854c5703',
     'frame-sync-intel.patch': '5309b183ca0c947656aeff69e7573de9b77941492647362c650556750806b7d9',
+    'rally-speed.patch': 'ec5f6988b66e9d58f326a8078f61780b8a4a8592a1fa916eaeb180bb8de69dfc',
 }
 
 

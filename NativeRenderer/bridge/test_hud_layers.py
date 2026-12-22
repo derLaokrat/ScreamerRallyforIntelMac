@@ -107,6 +107,13 @@ class PairedAPI(unittest.TestCase):
         return API()
     def test_coherent_pair_has_one_sequence_for_frame_and_alpha(self):
         frame,f,overlay,o=paired_display(self.api());self.assertEqual(len(frame),len(overlay));self.assertEqual(f['sequence'],o['sequence'])
+    def test_scenery_is_left_out_only_on_request(self):
+        api,paths=self.api(),[]
+        answer=api.request
+        api.request=lambda method,path,**kwargs:(paths.append(path),answer())[1]
+        paired_display(api);paired_display(api,(159,32,483,120))
+        self.assertEqual(paths,['/api/v1/rally/frame?include_overlay=1',
+            '/api/v1/rally/frame?include_overlay=1&scenery=hidden&mirror=159,32,483,120'])
     def test_pair_size_or_format_mismatch_is_rejected(self):
         for api in [self.api(body=b'1'),self.api({'X-Rally-Overlay-Format':'rgb565'}),self.api({'X-Rally-Overlay-Offset':'5'})]:
             with self.assertRaises(ValueError):paired_display(api)

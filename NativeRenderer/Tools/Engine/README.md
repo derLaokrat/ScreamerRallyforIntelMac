@@ -10,6 +10,16 @@ The bridge is disabled unless `SCREAMER_METAL_BRIDGE=1`. The launcher binds the 
 
 Only one HTTP worker per emulator can have a capture pending. It waits up to 65 ms. The emulation thread uses a nonblocking lock to service a matching request and never waits for the client. A timeout or busy slot returns HTTP 409 without a sample. Unconditional boot reads and older clients keep the original immediate path. Rebuild the engine along with the Python adapters to enable synchronized reads.
 
+### Rally speed
+
+`rally-speed.patch` lowers the cost of the emulated 3dfx card, which draws in software and largely on the same thread as the game. Every change keeps the pictures the app uses identical:
+
+- The eight drawing modes Rally races are made of get their own copy of the pixel code, with the mode as a compile-time constant. The code itself is unchanged, and other modes keep using the generic one.
+- The published frame is converted in vectorizable loops and reuses its memory.
+- While the app draws a race itself, the engine leaves out the scenery that nobody sees. The HUD and the rear-view mirror are still drawn: Rally uses no depth buffer, paints both over the finished scenery and never reads the picture back. The bridge renews this permission with every frame it fetches (`scenery=hidden&mirror=left,top,right,bottom`). It ends with the first ordinary request or after 250 ms, and each buffer still gets a complete picture twice a second. Menus, pause, demonstrations, split screen and the original view therefore always show the complete original picture.
+
+On a two-core x86-64 test machine the start of a China race went from about 11 to 32 game updates per second, which is Rally's own limit of 33 Hz apart from timer jitter.
+
 Build dependencies on Apple Silicon: Xcode command line tools, CMake, Ninja, pkgconf, SDL2/SDL3, SDL2_image, asio, opusfile, iir1, speexdsp, mt32emu, fluid-synth, libslirp and framework Python 3.14 for application packaging. The tested Homebrew SDL2 is SDL2-compat, which dynamically loads SDL3. Required dependencies are build inputs; the packaged app loads private ARM64 copies.
 
 ```sh
