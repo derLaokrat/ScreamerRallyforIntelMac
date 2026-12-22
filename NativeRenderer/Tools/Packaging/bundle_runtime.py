@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed an ARM64 DOSBox and Homebrew framework Python into a staged .app.
+"""Embed a DOSBox and a framework Python into a staged .app.
 
 Does not sign the outer app; the frontend packager must do that last.
 """
@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import uuid
+
+from macos_deployment import ARCH
 
 MACH_MAGICS = {bytes.fromhex(h) for h in ('cffaedfe', 'cefaedfe', 'feedfacf', 'feedface', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
 SYSTEM = ('/usr/lib/', '/System/Library/')
@@ -38,7 +40,7 @@ def copy_fresh(source, destination):
 
 
 def rpaths(path):
-    lines = command('otool', '-arch', 'arm64', '-l', path).splitlines()
+    lines = command('otool', '-arch', ARCH, '-l', path).splitlines()
     values = []
     for i, line in enumerate(lines):
         if line.strip() == 'cmd LC_RPATH':
@@ -49,12 +51,12 @@ def rpaths(path):
 
 
 def install_id(path):
-    lines = command('otool', '-arch', 'arm64', '-D', path).splitlines()
+    lines = command('otool', '-arch', ARCH, '-D', path).splitlines()
     return next((line.strip() for line in lines if line.strip() and not line.rstrip().endswith(':') and '(architecture ' not in line), None)
 
 
 def dependencies(path):
-    return [line.strip().split(' (', 1)[0] for line in command('otool', '-arch', 'arm64', '-L', path).splitlines()
+    return [line.strip().split(' (', 1)[0] for line in command('otool', '-arch', ARCH, '-L', path).splitlines()
             if line[:1].isspace() and ' (compatibility version ' in line]
 
 
@@ -145,7 +147,9 @@ def main():
     # Keep the public PYTHONHOME contract at Resources/Python. Python's usual
     # prefix/lib/python3.14 lookup follows this entirely bundle-relative link.
     (pyroot / 'lib').symlink_to('Python.framework/Versions/Current/lib')
-    shutil.copyfile(prefix / 'LICENSE', pyroot / 'LICENSE')
+    # Homebrew keeps the license beside its framework, python.org inside it.
+    license_file = prefix / 'LICENSE' if (prefix / 'LICENSE').is_file() else stdlib / 'LICENSE.txt'
+    shutil.copyfile(license_file, pyroot / 'LICENSE')
     engine_target = macos / 'dosbox'
     python_target = pyroot / 'bin/python3.14'
     library_target = pyversion / 'Python'
@@ -202,11 +206,11 @@ def main():
     entitlements.write_bytes(plistlib.dumps({'com.apple.security.cs.allow-jit': True}))
     for source, destination in mapping.items():
         architectures = command('lipo', '-archs', destination).split()
-        if 'arm64' not in architectures:
-            raise RuntimeError(f'No ARM64 slice: {source}: {architectures}')
-        if architectures != ['arm64']:
-            temporary = destination.with_name(destination.name + '.arm64')
-            command('lipo', destination, '-thin', 'arm64', '-output', temporary)
+        if ARCH not in architectures:
+            raise RuntimeError(f'No {ARCH} slice: {source}: {architectures}')
+        if architectures != [ARCH]:
+            temporary = destination.with_name(destination.name + '.' + ARCH)
+            command('lipo', destination, '-thin', ARCH, '-output', temporary)
             temporary.chmod(destination.stat().st_mode & 0o777)
             os.replace(temporary, destination)
         if install_id(source):

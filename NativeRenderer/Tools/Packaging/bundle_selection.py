@@ -7,7 +7,7 @@ import plistlib
 import shutil
 import subprocess
 
-from macos_deployment import minimum_macos
+from macos_deployment import ARCH, minimum_macos
 
 
 def run(*args):
@@ -49,7 +49,7 @@ def bundle_selection(app, classic_app, game, source=None, version="0.3.7", build
     title = profile['title']
     (resources / 'SelectionConfig.json').write_text(json.dumps(profile, indent=2) + '\n')
     executable = contents / 'MacOS/GameLauncher'
-    run('xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=12.0',
+    run('xcrun', 'clang', '-arch', ARCH, '-mmacosx-version-min=12.0',
         '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-Werror',
         '-framework', 'AppKit', '-framework', 'Foundation', source, '-o', executable)
     helper = contents / 'Helpers/Game Selection.app/Contents'

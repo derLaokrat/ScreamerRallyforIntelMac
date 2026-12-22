@@ -386,6 +386,11 @@ static void configureBlend(MTLRenderPipelineColorAttachmentDescriptor *attachmen
         default:attachment.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;attachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;break;
     }
 }
+// Intel and AMD GPUs cannot allocate textures in shared storage. Metal keeps
+// both copies of a managed texture current for replaceRegion uploads.
+static MTLStorageMode uploadStorage(id<MTLDevice> device) {
+    return [device supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
+}
 static id<MTLTexture> loadSceneTexture(id metadata,NSString *base,id<MTLDevice> device,MTKTextureLoader *loader) {
     // PNG loaders may premultiply RGB. Original light masks require their
     // straight source color for alpha and destination-color blend equations.
@@ -394,7 +399,7 @@ static id<MTLTexture> loadSceneTexture(id metadata,NSString *base,id<MTLDevice> 
         NSData *rgba=[NSData dataWithContentsOfFile:assetPath(base,metadata[@"rgba_file"])];
         if(!width||!height||width>4096||height>4096||rgba.length!=width*height*4)throw std::runtime_error("Invalid straight RGBA scene texture");
         auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
-        descriptor.storageMode=MTLStorageModeShared;id<MTLTexture> texture=[device newTextureWithDescriptor:descriptor];
+        descriptor.storageMode=uploadStorage(device);id<MTLTexture> texture=[device newTextureWithDescriptor:descriptor];
         if(!texture)throw std::runtime_error("Could not allocate original material texture");
         [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:rgba.bytes bytesPerRow:width*4];return texture;
     }
@@ -469,7 +474,7 @@ static std::set<NSInteger> installRallyCarTextures(NSDictionary *cars,NSUInteger
             NSData *data=[NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:nil];
             if(data.length!=w*h*4)continue;
             auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:YES];
-            desc.storageMode=MTLStorageModeShared;
+            desc.storageMode=uploadStorage(queue.device);
             replacement=[queue.device newTextureWithDescriptor:desc];
             if(!replacement)continue;
             [replacement replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:data.bytes bytesPerRow:w*4];
@@ -1173,7 +1178,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             paletteCache[table]=buffer;
         }
         auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint width:w height:h mipmapped:NO];
-        descriptor.storageMode=MTLStorageModeShared;
+        descriptor.storageMode=uploadStorage(s.device);
         id<MTLTexture> texture=[s.device newTextureWithDescriptor:descriptor];
         if(!texture)throw std::runtime_error("Could not allocate Screamer effect mask");
         [texture replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:mask.bytes bytesPerRow:w];
@@ -1297,7 +1302,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     s.stripShade=[s.device newTextureWithDescriptor:td];
     [s.stripShade replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:shade bytesPerRow:4];
     NSError *error=nil;NSString *source=[NSString stringWithContentsOfFile:shader encoding:NSUTF8StringEncoding error:&error];
-    id<MTLLibrary> library=source ? [s.device newLibraryWithSource:source options:nil error:&error] : nil;
+    // Only the first Screamer's indexed smoke reads the render target inside a
+    // shader, which Apple GPUs alone support. Leave it out elsewhere.
+    MTLCompileOptions *shaderOptions=[MTLCompileOptions new];
+    if(![s.device supportsFamily:MTLGPUFamilyApple1])shaderOptions.preprocessorMacros=@{@"SCREAMER_NO_FRAMEBUFFER_FETCH":@1};
+    id<MTLLibrary> library=source ? [s.device newLibraryWithSource:source options:shaderOptions error:&error] : nil;
     if (!library) throw std::runtime_error([[NSString stringWithFormat:@"Metal shader compilation failed: %@",error.localizedDescription] UTF8String]);
     s.scenery=prepareRallyScenery(j,s.batches,s.textures,s.queue,library,loader);
     MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];pd.label=@"Rally world";
@@ -1564,7 +1573,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             pixels=converted.data();row=width*4;
         }
         MTLPixelFormat format=bgra?MTLPixelFormatBGRA8Unorm:MTLPixelFormatRGBA8Unorm;
-        auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:width height:height mipmapped:NO];descriptor.storageMode=MTLStorageModeShared;
+        auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:width height:height mipmapped:NO];descriptor.storageMode=uploadStorage(s.device);
         id<MTLTexture> texture=[s.device newTextureWithDescriptor:descriptor];
         if(!texture)throw std::runtime_error("Failed to allocate framebuffer");
         [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:pixels bytesPerRow:row];
@@ -1651,7 +1660,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
            hasRallyDial(layer,pixels))s.dialLayer=(NSInteger)textures.count;
         if(frame.frameWidth==640 && frame.frameHeight==480 && frame.skyKind!="s1" &&
            hasPositionStrip(layer,pixels,frame.screamer2))s.positionStrip=true;
-        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];d.storageMode=MTLStorageModeShared;
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];d.storageMode=uploadStorage(s.device);
         id<MTLTexture> texture=[s.device newTextureWithDescriptor:d];if(!texture)return;
         [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:pixels.bytes bytesPerRow:layer.stride];[textures addObject:texture];
     }
@@ -2581,6 +2590,13 @@ static NSString *gameKey(NSEvent *event) {
 
 static void savePNG(id<MTLTexture> texture,NSString *path) {
     NSUInteger width=texture.width,height=texture.height,row=width*4;std::vector<uint8_t> bytes(row*height);
+    if(texture.storageMode==MTLStorageModeManaged){
+        // The rendered copy lives in video memory until it is synchronized.
+        id<MTLCommandBuffer> copy=[[texture.device newCommandQueue] commandBuffer];
+        id<MTLBlitCommandEncoder> blit=[copy blitCommandEncoder];
+        [blit synchronizeResource:texture];[blit endEncoding];
+        [copy commit];[copy waitUntilCompleted];
+    }
     [texture getBytes:bytes.data() bytesPerRow:row fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
     for (NSUInteger i=0;i<bytes.size();i+=4)std::swap(bytes[i],bytes[i+2]);
     NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:(NSInteger)width pixelsHigh:(NSInteger)height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:(NSInteger)row bitsPerPixel:32];
@@ -2664,7 +2680,7 @@ int main(int argc,const char **argv) {
         }
         if(offscreen){
             renderer->state->displayScheduler=@"offscreen-unpaced";
-            MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:(NSUInteger)width height:(NSUInteger)height mipmapped:NO];d.storageMode=MTLStorageModeShared;d.usage=MTLTextureUsageRenderTarget;
+            MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:(NSUInteger)width height:(NSUInteger)height mipmapped:NO];d.storageMode=uploadStorage(renderer->state->device);d.usage=MTLTextureUsageRenderTarget;
             id<MTLTexture> target=[renderer->state->device newTextureWithDescriptor:d];
             if(live){
                 double deadline=nowSeconds()+8;

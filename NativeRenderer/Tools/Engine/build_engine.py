@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Build the pinned ARM64 DOSBox engine with the local live-game bridge."""
+"""Build the pinned DOSBox engine with the local live-game bridge.
+
+SCREAMER_ARCH=x86_64 builds for Intel Macs (macOS 12 or later) the way DOSBox
+Staging builds its own releases: with static libraries from its pinned vcpkg
+commit. The default remains the ARM64 build against Homebrew libraries.
+"""
 import argparse
 import hashlib
 import json
@@ -24,6 +29,7 @@ PATCH_HASHES = {
     's2-hud-coverage.patch': '8000e231f47d61422488c1c58f0d7bd2ebc6ab03e61d339f68d9da9b83fd699f',
     's1-minimap-shade.patch': '2a341b2b660c0b3e6ab77fe4b17ba72cef6be85619a9c6eecf483144828d141c',
     'frame-sync.patch': '71e00a7afa221b048e4e36e065357b8173f09b6c21bb6d3d7c3a350a854c5703',
+    'frame-sync-intel.patch': '5309b183ca0c947656aeff69e7573de9b77941492647362c650556750806b7d9',
 }
 
 
@@ -33,6 +39,15 @@ def sha256(path):
 
 def run(*arguments, **kwargs):
     subprocess.run(list(map(str, arguments)), check=True, **kwargs)
+
+
+def checkout_vcpkg(source, destination):
+    """Fetch vcpkg at the commit this DOSBox release pins for its libraries."""
+    commit = json.loads((source / 'vcpkg.json').read_text())['builtin-baseline']
+    run('git', 'clone', '--quiet', '--no-checkout', 'https://github.com/microsoft/vcpkg', destination)
+    run('git', '-C', destination, 'checkout', '--quiet', '--detach', commit)
+    run(destination / 'bootstrap-vcpkg.sh', '-disableMetrics')
+    return destination / 'scripts/buildsystems/vcpkg.cmake'
 
 
 def main():
@@ -82,10 +97,18 @@ def main():
     generator = 'Ninja' if shutil.which('ninja') else 'Unix Makefiles'
     # Avoid embedding the developer's absolute checkout path in __FILE__.
     path_map = f'"-ffile-prefix-map={output}=."'
+    if os.environ.get('SCREAMER_ARCH', 'arm64') == 'x86_64':
+        # Keep DOSBox's Intel recompiler. OPT_FORCE_DYNREC would run the ARM64
+        # one here, whose floating-point code is many times slower on Intel.
+        target = ['-DCMAKE_OSX_ARCHITECTURES=x86_64', '-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0',
+                  '-DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON', '-DVCPKG_TARGET_TRIPLET=x64-osx',
+                  f"-DCMAKE_TOOLCHAIN_FILE={checkout_vcpkg(source, output / 'vcpkg')}"]
+    else:
+        target = ['-DUSE_SYSTEM_LIBS=ON', '-DCMAKE_OSX_ARCHITECTURES=arm64',
+                  '-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,/opt/homebrew/opt/libslirp/lib -Wl,-undefined,dynamic_lookup']
     run('cmake', '-S', source, '-B', build, '-G', generator, '-DOPT_TESTS=OFF',
-        '-DUSE_SYSTEM_LIBS=ON', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OSX_ARCHITECTURES=arm64',
-        '-DCMAKE_C_FLAGS=' + path_map, '-DCMAKE_CXX_FLAGS=' + path_map,
-        '-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,/opt/homebrew/opt/libslirp/lib -Wl,-undefined,dynamic_lookup')
+        '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_C_FLAGS=' + path_map,
+        '-DCMAKE_CXX_FLAGS=' + path_map, *target)
     run('cmake', '--build', build, '--parallel', min(os.cpu_count() or 4, 8))
     print(build / 'dosbox')
 

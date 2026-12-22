@@ -1,0 +1,39 @@
+--- a/src/cpu/core_dyn_x86/decoder.h
++++ b/src/cpu/core_dyn_x86/decoder.h
+@@ -1300,6 +1300,17 @@
+ 		else gen_releasereg(DREG(EA));
+ 		gen_releasereg(DREG(TMPW));
+ 	} else {
++		const auto imm = withbyte ? static_cast<int8_t>(decode_fetchb()) : int8_t{0};
++		// Same observer as in core_dynrec. It reads the guest registers from
++		// memory, and the comparison replaces every flag right afterwards.
++		if (withbyte && op == DOP_CMP && decode.big_op &&
++		    ((decode.modrm.rm == G_EAX && (imm == 2 || imm == 3)) ||
++		     (decode.modrm.rm == G_EDX && imm == 2)) &&
++		    Webserver::RallyEnabled()) {
++			dyn_save_critical_regs();
++			gen_call_function((void*)&Webserver::ObserveFrameWait, "%Id",
++			                  decode.op_start - decode.code_start);
++		}
+ 		if (op<=DOP_TEST) {
+ 			if (op==DOP_ADC || op==DOP_SBB) gen_needcarry();
+ 			else gen_discardflags();
+@@ -1307,7 +1318,7 @@
+ 		if (!withbyte) {
+ 			dyn_dop_word_imm(op,decode.big_op,&DynRegs[decode.modrm.rm]);
+ 		} else {
+-			gen_dop_word_imm(op,decode.big_op,&DynRegs[decode.modrm.rm],(int8_t)decode_fetchb());
++			gen_dop_word_imm(op,decode.big_op,&DynRegs[decode.modrm.rm],imm);
+ 		}
+ 	}
+ }
+--- a/src/cpu/core_dyn_x86.cpp
++++ b/src/cpu/core_dyn_x86.cpp
+@@ -32,6 +32,7 @@
+ #include "fpu/fpu.h"
+ #include "hardware/memory.h"
+ #include "hardware/port.h"
++#include "webserver/frame_sync.h"
+ 
+ #define CACHE_MAXSIZE	(4096*3)
+ #define CACHE_TOTAL		(1024*1024*8)

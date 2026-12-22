@@ -1,0 +1,35 @@
+name: Screamer Rally for Intel Macs
+on:
+  workflow_dispatch:
+  push:
+    branches: [intel-rally]
+permissions:
+  contents: read
+jobs:
+  disk-image:
+    # DOSBox Staging builds its own Intel release with this system's tools.
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ hashFiles('NativeRenderer/Tools/Engine/build_engine.py') }}
+          restore-keys: vcpkg-
+      - name: Build the game-data-free app and its disk image
+        run: python3 NativeRenderer/Tools/Packaging/build_intel_rally.py --output "$RUNNER_TEMP/intel-rally"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # Keep finished libraries even when a later step fails.
+        if: always()
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ hashFiles('NativeRenderer/Tools/Engine/build_engine.py') }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Screamer-Rally-Intel
+          path: ${{ runner.temp }}/intel-rally/Screamer-Rally-Intel.dmg
+          if-no-files-found: error

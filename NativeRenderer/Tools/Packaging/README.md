@@ -29,6 +29,16 @@ the app for notarization. A transferred app may require macOS approval.
 The notarized game-free app can also import from a personal copy by selecting
 the personal `.app` in **Choose game files**.
 
+## Screamer Rally for Intel Macs
+
+`build_intel_rally.py --output /path/to/fresh-build` builds the engine and the
+game-free Rally app for Intel Macs with macOS 12 or later, tries the result when
+it runs on an Intel Mac, and packs `Screamer-Rally-Intel.dmg`. It needs Xcode
+command line tools, CMake, Ninja, pkg-config and Python 3.14 from python.org.
+The manual **Screamer Rally for Intel Macs** workflow does the same on a hosted
+Intel Mac. The other two games stay on Apple Silicon: smoke in the first
+Screamer needs a shader feature that only Apple GPUs have.
+
 ## Runtime packaging
 
 `bundle_runtime.py` embeds an ARM64 DOSBox engine and Homebrew framework

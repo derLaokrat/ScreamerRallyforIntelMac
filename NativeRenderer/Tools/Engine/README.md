@@ -17,6 +17,12 @@ python3 NativeRenderer/Tools/Engine/build_engine.py \
   --output /path/to/fresh-engine-build
 ```
 
+### Intel Macs
+
+`SCREAMER_ARCH=x86_64` builds the engine for Intel Macs with macOS 12 or later, on any Mac. It follows the official DOSBox Staging releases: the libraries come from their pinned vcpkg commit and are linked statically, so Homebrew libraries are not needed. `frame-sync-intel.patch` adds the same read-only observer to DOSBox's Intel recompiler, which would otherwise never answer a synchronized read. Forcing the portable recompiler (`OPT_FORCE_DYNREC`) also answers them, but its floating-point code was more than ten times slower in our x86-64 comparison.
+
+`check_frame_sync.py --engine /path/to/dosbox` verifies the synchronized reads of a finished engine with a tiny authored DOS program. It needs no game files.
+
 `--archive /path/to/dosbox-v0.83.1.tar.gz` avoids downloading an already available archive. `--prepare-only` verifies and patches source without configuring or compiling. The archive and every patch have mandatory SHA-256 guards. The order in `PATCH_HASHES` in `build_engine.py` is the application order. S1 graphics callbacks remain inactive until the game-specific runtime validates the owned executable and loaded mappings.
 
 Source: [official v0.83.1](https://github.com/dosbox-staging/dosbox-staging/tree/v0.83.1). Upstream fixes: [system libraries](https://github.com/dosbox-staging/dosbox-staging/commit/e97e927c198960c809d18fae53280554ed0c975f), [zlib discovery](https://github.com/dosbox-staging/dosbox-staging/commit/d12e88ced5ae5b94c48bde4c2809b53da6f6ecae), [zlib linkage](https://github.com/dosbox-staging/dosbox-staging/commit/482477a6f48ba30520920c0a09732371ba1cd772).

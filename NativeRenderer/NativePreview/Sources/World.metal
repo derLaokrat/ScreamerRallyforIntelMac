@@ -118,6 +118,7 @@ fragment float4 worldFragment(VertexOut v [[stage_in]], constant Uniforms &u [[b
     float3 rgb=abs(u.options.z-2.0)<0.1?color.rgb:conditionsWorldRGB(color.rgb,v.viewDepth,u.conditions);
     return float4(rgb, u.options.z > 0.5 ? color.a : 1.0);
 }
+#ifndef SCREAMER_NO_FRAMEBUFFER_FETCH
 // Original Screamer E0 programmable blending. The destination is the
 // current render attachment, so sorted overlapping effects compose in order.
 struct S1PaletteTable {
@@ -137,6 +138,7 @@ fragment float4 s1PaletteFragment(VertexOut v [[stage_in]], float4 destination [
     uint index=table.nearest[(rgb.r*64u+rgb.g)*64u+rgb.b];
     return float4(table.rgba[row*256u+index])/255.0f;
 }
+#endif
 struct FramebufferOut { float4 position [[position]]; float2 uv; };
 struct FramebufferUniforms { float4 destination;float4 source; };
 vertex FramebufferOut framebufferVertex(uint id [[vertex_id]],constant FramebufferUniforms &u [[buffer(0)]]) {

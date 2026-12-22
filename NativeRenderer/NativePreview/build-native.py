@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Build an ARM64 Metal track preview without an Xcode project."""
-import argparse,json,plistlib,shutil,subprocess
+"""Build a Metal track preview without an Xcode project; SCREAMER_ARCH=x86_64 targets Intel Macs."""
+import argparse,json,os,plistlib,shutil,subprocess
 from pathlib import Path
 
 def run(*args):
@@ -22,7 +22,7 @@ def main():
  if app.exists():raise SystemExit('Use a fresh output folder; refusing to replace an existing app')
  content=app/'Contents';(content/'MacOS').mkdir(parents=True);(content/'Resources').mkdir()
  symbols='-ffile-prefix-map='+str(root)+'=.' if a.release else '-g'
- run('xcrun','clang++','-std=c++17','-arch','arm64','-mmacosx-version-min=12.0','-fobjc-arc','-O2',symbols,'-Wall','-Wextra','-Werror','-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',root/'Sources/NativePreview.mm','-o',content/'MacOS/RallyMetalPreview')
+ run('xcrun','clang++','-std=c++17','-arch',os.environ.get('SCREAMER_ARCH','arm64'),'-mmacosx-version-min=12.0','-fobjc-arc','-O2',symbols,'-Wall','-Wextra','-Werror','-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',root/'Sources/NativePreview.mm','-o',content/'MacOS/RallyMetalPreview')
  shutil.copyfile(root/'Sources/World.metal',content/'Resources/World.metal')
  if a.scene_dir:
   if not (a.scene_dir/'scene.json').is_file():raise SystemExit('Scene directory has no scene.json')

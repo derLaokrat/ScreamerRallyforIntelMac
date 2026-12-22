@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Derive the deployment target from the complete bundled ARM64 runtime."""
+"""Derive the deployment target from the complete bundled runtime."""
+import os
 import re
 import subprocess
 
-MACOS_FLOOR = "27.2"
+# SCREAMER_ARCH=x86_64 builds for Intel Macs, which macOS 27 no longer supports.
+ARCH = os.environ.get('SCREAMER_ARCH', 'arm64')
+MACOS_FLOOR = {"arm64": "27.2", "x86_64": "12.0"}[ARCH]
 
 
 def minimum_macos(app):
-    """Apply the product minimum without understating any ARM64 dependency."""
+    """Apply the product minimum without understating any bundled dependency."""
     magic = {bytes.fromhex(h) for h in ('cffaedfe', 'cefaedfe', 'feedfacf', 'feedface',
                                      'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
     requirements = []
@@ -17,7 +20,7 @@ def minimum_macos(app):
         with path.open('rb') as handle:
             if handle.read(4) not in magic:
                 continue
-        result = subprocess.run(['otool', '-arch', 'arm64', '-l', str(path)],
+        result = subprocess.run(['otool', '-arch', ARCH, '-l', str(path)],
                                 check=True, capture_output=True, text=True)
         versions = re.findall(r'^\s*minos\s+([\d.]+)', result.stdout, re.M)
         if not versions:

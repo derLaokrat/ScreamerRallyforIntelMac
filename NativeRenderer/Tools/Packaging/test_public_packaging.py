@@ -1,7 +1,9 @@
 """Public packaging must not accept old app payloads or captured scenes."""
 import importlib.util
 import json
+import os
 import plistlib
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -223,6 +225,24 @@ class PublicPackagingTests(unittest.TestCase):
             result = builder.minimum_macos(self.app)
         self.assertEqual(result['minimum_macos'], '27.10')
         self.assertEqual(len(result['binaries']), 2)
+
+    def test_intel_apps_target_intel_and_its_older_macos(self):
+        for name in ('GameLauncher', 'dosbox'):
+            (self.resources / name).write_bytes(bytes.fromhex('cffaedfe'))
+        script = """
+import json, sys
+from pathlib import Path
+from unittest import mock
+import macos_deployment
+otool = mock.Mock(return_value=mock.Mock(stdout='    minos 10.15\\n'))
+with mock.patch.object(macos_deployment.subprocess, 'run', otool):
+    result = macos_deployment.minimum_macos(Path(sys.argv[1]))
+architectures = {call.args[0][2] for call in otool.call_args_list}
+print(json.dumps([result['minimum_macos'], sorted(architectures)]))
+"""
+        output = subprocess.run([sys.executable, '-c', script, self.app], cwd=ROOT, check=True, text=True,
+                                capture_output=True, env=dict(os.environ, SCREAMER_ARCH='x86_64')).stdout
+        self.assertEqual(json.loads(output), ['12.0', ['x86_64']])
 
     def test_older_runtime_keeps_product_minimum_and_actual_binary_metadata(self):
         (self.resources / 'native').write_bytes(bytes.fromhex('cffaedfe'))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build game-data-free Apple Silicon apps; users import their own games on launch.
+"""Build game-data-free apps; users import their own games on launch.
 
 This builder accepts only runtime/compiler inputs, never a game directory or an
 existing playable .app. Original artwork, disks and captured geometry cannot be
@@ -19,7 +19,7 @@ import struct
 import subprocess
 import sys
 
-from macos_deployment import minimum_macos
+from macos_deployment import ARCH, minimum_macos
 from verify_public import PUBLIC_ART, verify_public
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,7 +79,7 @@ def sign(path, identity='-'):
 
 
 def compile_launcher(source, output):
-    run('xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=12.0',
+    run('xcrun', 'clang', '-arch', ARCH, '-mmacosx-version-min=12.0',
         '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-Werror',
         '-framework', 'AppKit', '-framework', 'Foundation', source, '-o', output)
 
@@ -299,7 +299,7 @@ def source_proof():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='Fresh isolated build directory')
-    parser.add_argument('--engine', type=Path, required=True, help='Built ARM64 DOSBox binary')
+    parser.add_argument('--engine', type=Path, required=True, help='DOSBox binary built for the same processor')
     parser.add_argument('--engine-resources', type=Path, required=True, help='Official DOSBox resources; only listed runtime directories are copied')
     parser.add_argument('--python-prefix', type=Path, default=Path('/opt/homebrew/opt/python@3.14'))
     parser.add_argument('--game', choices=GAMES, action='append', help='Default: all three games')
