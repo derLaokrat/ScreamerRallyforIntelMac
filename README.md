@@ -35,7 +35,7 @@ The renderer translates Screamer's palette light/shadow masks to true-color alph
 2. Choose your owned GOG macOS `.app`, GOG `.pkg`/`.dmg`, or an extracted game installation folder. The importer verifies recognized game versions, copies the required data and prepares local artwork/scene resources.
 3. Choose Classic or Upgraded and start the game.
 
-Installer packages are expanded as data; their installer scripts are not run. Disk images are mounted read-only. Raw ISO/disc images alone are unsupported. The importer checks exact supported file hashes, so other editions or modified executables may be rejected.
+Installer packages are expanded as data; their installer scripts are not run. Disk images are mounted read-only. Raw ISO/disc images alone are unsupported, except the recognized Screamer Rally CD as `.cue` and `.img`. The importer checks exact supported file hashes, so other editions or modified executables may be rejected.
 
 **Screamer 2 also requires a compatible, owned `GLIDE2X.OVL` DOS Glide driver.** If prompted, select that file or an owned Screamer Rally installation containing it.
 

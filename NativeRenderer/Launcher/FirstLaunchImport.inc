@@ -79,7 +79,9 @@ static BOOL contentIsReady(NSString *resources, NSDictionary *profile, NSString 
     (void)sender;NSOpenPanel *panel=[NSOpenPanel openPanel];
     panel.canChooseFiles=YES;panel.canChooseDirectories=YES;panel.allowsMultipleSelection=NO;
     panel.prompt=@"Import";
-    panel.message=self.needsGlide?@"Select your owned Screamer Rally installation, or a compatible GLIDE2X.OVL file, for Screamer 2’s upgraded graphics.":@"Select your owned GOG .app, GOG .pkg or .dmg, or an extracted game installation folder.";
+    panel.message=self.needsGlide?@"Select your owned Screamer Rally installation, or a compatible GLIDE2X.OVL file, for Screamer 2’s upgraded graphics.":
+        [self.profile[@"game"] isEqual:@"screamerrally"]?@"Select the folder with your CD image (.cue and .img), or an installed copy of the game.":
+        @"Select your owned GOG .app, GOG .pkg or .dmg, or an extracted game installation folder.";
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
         if(response!=NSModalResponseOK)return;
         if(self.needsGlide)self.glide=panel.URL.path;
@@ -99,7 +101,9 @@ static BOOL contentIsReady(NSString *resources, NSDictionary *profile, NSString 
     [self label:title frame:NSMakeRect(54,432,392,44) size:32 weight:NSFontWeightBold alpha:1];
     [self label:@"Import your game" frame:NSMakeRect(56,377,388,32) size:22 weight:NSFontWeightSemibold alpha:1];
     [self label:@"Choose your own copy to play Classic or Upgraded. Original game files are not included with this app." frame:NSMakeRect(56,285,388,78) size:16 weight:NSFontWeightRegular alpha:.86];
-    self.status=[self label:@"Supports GOG macOS installers, installed apps, and extracted game folders." frame:NSMakeRect(56,166,388,104) size:13 weight:NSFontWeightRegular alpha:.72];
+    self.status=[self label:[self.profile[@"game"] isEqual:@"screamerrally"]?
+        @"Supports the folder with your CD image (.cue and .img), installed apps, and extracted game folders.":
+        @"Supports GOG macOS installers, installed apps, and extracted game folders." frame:NSMakeRect(56,166,388,104) size:13 weight:NSFontWeightRegular alpha:.72];
     self.progress=[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(56,133,388,8)];self.progress.style=NSProgressIndicatorStyleBar;self.progress.indeterminate=YES;self.progress.displayedWhenStopped=NO;[background addSubview:self.progress];
     self.choose=[NSButton buttonWithTitle:@"Choose game files…" target:self action:@selector(chooseSource:)];self.choose.frame=NSMakeRect(217,61,227,38);self.choose.bezelStyle=NSBezelStyleRounded;self.choose.keyEquivalent=@"\r";[background addSubview:self.choose];
     self.cancelButton=[NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];self.cancelButton.frame=NSMakeRect(56,61,106,38);self.cancelButton.bezelStyle=NSBezelStyleRounded;self.cancelButton.keyEquivalent=@"\033";[background addSubview:self.cancelButton];

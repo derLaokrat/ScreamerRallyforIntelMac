@@ -41,6 +41,42 @@ def image(game):
     return struct.pack('<6I', int.from_bytes(b'VK56', 'little'), 256, 1, 1, 1, 0) + bytes(512) + b'\x01'
 
 
+def raw_disc(files):
+    """A minimal ISO 9660 volume in raw 2352-byte sectors, one directory level deep."""
+    def record(name, first, size, folder=False):
+        body = struct.pack('<BIIII7sBBBHHB', 0, first, 0, size, 0, bytes(7), 2 * folder, 0, 0, 1, 0, len(name)) + name
+        body += b'\x00' * (len(body) % 2 == 0)
+        return bytes([len(body) + 1]) + body
+
+    def padded(data):
+        return data + bytes(-len(data) % 2048)
+
+    folders = sorted({name.rpartition('/')[0] for name in files})
+    children = {folder: sorted(name for name in files if name.rpartition('/')[0] == folder) for folder in folders}
+    where, sectors, following = {}, {}, 18 + len(folders)
+    for name, data in files.items():
+        where[name], sectors[following] = following, padded(data)
+        following += len(sectors[following]) // 2048
+    dots = record(b'\x00', 17, 2048, True) + record(b'\x01', 17, 2048, True)
+    root = dots
+    for number, folder in enumerate(folders):
+        if folder:
+            root += record(folder.encode(), 18 + number, 2048, True)
+            listing = dots + b''.join(record(name.rpartition('/')[2].encode() + b';1', where[name], len(files[name]))
+                                      for name in children[folder])
+            sectors[18 + number] = padded(listing)
+    root += b''.join(record(name.encode() + b';1', where[name], len(files[name])) for name in children.get('', []))
+    volume = bytearray(2048)
+    volume[0:6], volume[40:72] = b'\x01CD001', b'SRALLY'.ljust(32)
+    volume[156:190] = record(b'\x00', 17, 2048, True)
+    sectors[16], sectors[17] = bytes(volume), padded(root)
+    data = bytearray(following * 2048)
+    for first, block in sectors.items():
+        data[first * 2048:first * 2048 + len(block)] = block
+    return b''.join(b'\x00' + b'\xff' * 10 + b'\x00' + bytes(3) + b'\x01' + data[i:i + 2048] + bytes(288)
+                    for i in range(0, len(data), 2048))
+
+
 class Imports(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='screamer-import-unit-')
@@ -106,6 +142,56 @@ class Imports(unittest.TestCase):
                 self.assertEqual(importer.inventory(source), before)
                 self.assertNotIn('source', manifest)
                 self.assertTrue((self.destination / 'SelectionBackground.png').read_bytes().startswith(b'\x89PNG'))
+
+    def rally_disc(self):
+        """The fixture's files where the original CD keeps them, plus files that stay on it."""
+        installed = self.fixture('screamerrally') / 'SR'
+        files = {'START0/START65H.EXE': 'START65H.EXE', 'START0/STRT3FX.EXE': 'STRT3FX.EXE',
+                 'DRV/DOS4GW.EXE': 'DOS4GW.EXE', 'HOTCGL/VOODOO.OVL': 'GLIDE2X.OVL', 'GFX/GRAF2.DAT': 'GFX/GRAF2.DAT'}
+        files = {name: (installed / source).read_bytes() for name, source in files.items()}
+        files.update({'CONFIG/DEFCTRL.CFG': b'default controls', 'DATA/SOUND.DAT': b'S' * 5000, 'TABS/VIS.TAB': b'tab',
+                      'START1/STRT3FX.EXE': b'network build', 'INSTL.EXE': b'installer',
+                      'FILES/FILESALL.NRF': b'1 0 *.* CONFIG CONFIG\r\n1 0 *.* DATA DATA\r\n1\t0\tstrt*.exe\tstart0 .\r\n'
+                                            b'1 0 *.* HOTCGL HOTCGL\r\n1 0 graf2.dat GFX GFX\r\n1 0 *.* TABS TABS\r\n'
+                                            b'1 0 dos4gw.exe drv .\r\n1 0 start65?.exe start0 .\r\n\r\n'})
+        folder = self.root / 'Screamer_Rally_ISO'
+        folder.mkdir()
+        (folder / 'srally.img').write_bytes(raw_disc(files))
+        (folder / 'srally.cue').write_text('FILE "srally.img" BINARY\n   TRACK 1 MODE1/2352\n   INDEX 1 00:00:00\n')
+        (folder / 'srally.ccd').write_text('[CloneCD]')
+        self.discs['screamerrally'] = importer.digest(folder / 'srally.img')
+        return folder, files
+
+    def test_rally_cd_image_becomes_a_full_installation(self):
+        folder, files = self.rally_disc()
+        before = importer.inventory(folder)
+        for number, source in enumerate((folder, folder / 'srally.img', folder / 'srally.cue')):
+            with self.subTest(source=source.name):
+                self.destination = self.root / f'support-{number}' / 'Content'
+                manifest = self.import_fixture('screamerrally', source)
+                self.assertEqual(importer.validate('screamerrally', self.destination, deep=True), manifest)
+                game = self.destination / 'game'
+                self.assertEqual((game / 'SR/STRT3FX.EXE').read_bytes(), files['START0/STRT3FX.EXE'])
+                self.assertEqual((game / 'SR/DATA/SOUND.DAT').read_bytes(), files['DATA/SOUND.DAT'])
+                self.assertEqual((game / 'SR/GLIDE2X.OVL').read_bytes(), self.driver)
+                self.assertEqual((game / 'SR/CONFIG/CONTROLS.CFG').read_bytes(), b'default controls')
+                self.assertEqual((game / 'SR/SCREAMER.CFG').read_bytes(), b'C:\\SR\tD:\tC:\\SR\tc')
+                self.assertEqual((game / 'SR/CONFIG/SETUP.CFG').stat().st_size, 160)
+                self.assertFalse((game / 'SR/INSTL.EXE').exists())
+                self.assertEqual((game / 'cd/srally.img').read_bytes(), (folder / 'srally.img').read_bytes())
+        self.assertEqual(importer.inventory(folder), before)
+
+    def test_other_or_damaged_disc_images_are_rejected(self):
+        folder, _ = self.rally_disc()
+        image = folder / 'srally.img'
+        good = image.read_bytes()
+        for problem, data in (('other volume', good.replace(b'SRALLY', b'OTHER ')), ('short', good[:2352 * 20]),
+                              ('changed music', good + bytes(2352)), ('plain ISO', b'\x01CD001' * 5000)):
+            with self.subTest(problem=problem):
+                image.write_bytes(data)
+                with self.assertRaises((importer.ImportFailure, ValueError)):
+                    self.import_fixture('screamerrally', folder)
+                self.assertFalse(self.destination.exists())
 
     def test_private_copy_is_portable_without_import_or_saves(self):
         for game in self.profiles:

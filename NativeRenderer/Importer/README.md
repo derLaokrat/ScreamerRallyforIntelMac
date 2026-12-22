@@ -4,9 +4,9 @@ The public apps contain renderer/runtime code and tools. They do not contain ori
 
 Supported selections are an installed GOG/wrapper `.app`, an extracted DOS installation folder, a GOG macOS `.pkg`, or a `.dmg` containing an installation or package. Packages are expanded with `pkgutil --expand-full`; installer scripts are never executed. Disk images are mounted read-only. Importing requires neither Xcode nor Rosetta.
 
-Only the recognized original versions whose checksums are listed in `import_game.py` are supported. A raw CD image alone does not contain the required installed DOS layout; extract/install the DOS data first. Windows GOG installers, archives and alternative game revisions are not currently handled by the importer.
+Only the recognized original versions whose checksums are listed in `import_game.py` are supported. For Rally, the supported raw CD image also works: select the folder with its `.cue` and `.img` files. `disc.py` then recreates the full DOS installation from the disc's own file list, with the settings that the original setup program writes for the emulated Voodoo card and Sound Blaster 16. The other games need an installed copy, since a raw CD image alone does not contain the installed DOS layout. Windows GOG installers, archives and alternative game revisions are not currently handled by the importer.
 
-For Screamer and Screamer 2, the installation needs its DOS program, data directories and original CD cue/image pair (`SCREAM.DAT` / `SCREAM.gog`, or `GAME.DAT` / `GAME.GOG`). Rally needs a folder containing `SR/` and `cd/srally.cue` plus `cd/srally.img`. The code validates both Classic and Upgraded executable versions before copying.
+For Screamer and Screamer 2, the installation needs its DOS program, data directories and original CD cue/image pair (`SCREAM.DAT` / `SCREAM.gog`, or `GAME.DAT` / `GAME.GOG`). An installed Rally copy is a folder containing `SR/` and `cd/srally.cue` plus `cd/srally.img`. The code validates both Classic and Upgraded executable versions before copying.
 
 Screamer 2 Upgraded also needs the recognized genuine DOS `GLIDE2X.OVL` driver. If the selected installation lacks it, the import screen asks for an owned driver file or an owned Rally `.app`/folder containing it. The importer copies that driver locally and does not download or redistribute it.
 

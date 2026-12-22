@@ -25,6 +25,7 @@ import uuid
 
 sys.dont_write_bytecode = True
 import artwork
+import disc
 
 SCHEMA = 'screamer-import/v1'
 GLIDE_SHA = '6981a7bd77445be7b360ca367af1e527927db396546db15b69803b16a67676a9'
@@ -186,16 +187,36 @@ def run_tool(command):
         _child = None
 
 
+def find_disc(source):
+    """Find a raw Rally CD image: the selected cue or image, or its folder."""
+    if source.is_dir():
+        cues = [p for p in source.iterdir() if p.suffix.lower() == '.cue' and not has_marker(source, 'screamerrally')]
+    else:
+        cues = [p for p in source.parent.iterdir() if source.suffix.lower() in ('.cue', '.img', '.ccd')
+                and p.name.casefold() == source.stem.casefold() + '.cue']
+    if len(cues) != 1:
+        return None
+    cue = checked_path(cues[0])
+    return cue, child_case(cue.parent, cue_files(cue))
+
+
 @contextlib.contextmanager
-def source_tree(source):
+def source_tree(source, game=None):
     """Expand owned GOG packages as data; never run their installer scripts."""
     source = checked_path(source)
     require(source.exists(), 'The selected source does not exist.')
+    found = find_disc(source) if game == 'screamerrally' else None
+    if found:
+        with tempfile.TemporaryDirectory(prefix='screamer-import-source-') as temporary:
+            disc.install(*found, Path(temporary))
+            yield Path(temporary)
+        return
     if source.is_dir():
         yield source
         return
     require(source.suffix.lower() in ('.pkg', '.dmg'),
-            'Select a game .app, extracted installation folder, GOG .pkg or GOG .dmg. Raw disc images alone are not supported.')
+            'Select a game .app, extracted installation folder, GOG .pkg or GOG .dmg. Of raw disc images, only the '
+            'supported Screamer Rally CD works: select the folder with its .cue and .img files.')
     with tempfile.TemporaryDirectory(prefix='screamer-import-source-') as temporary:
         temp = Path(temporary)
         if source.suffix.lower() == '.pkg':
@@ -404,7 +425,7 @@ def import_game(game, source, destination, resources, glide=None):
         staging = destination.parent / ('.' + destination.name + '.importing-' + uuid.uuid4().hex)
         backup = destination.parent / ('.' + destination.name + '.previous-' + uuid.uuid4().hex)
         try:
-            with source_tree(source) as tree:
+            with source_tree(source, game) as tree:
                 root, files, required = preflight(game, tree, glide)
                 require(destination != root and destination not in root.parents and root not in destination.parents,
                         'The destination must be separate from the original game files.')
@@ -483,7 +504,7 @@ def main(argv=None):
         else:
             require(args.source is not None, 'Choose the owned game files to import.')
             if args.probe:
-                with source_tree(args.source) as source:
+                with source_tree(args.source, args.game) as source:
                     preflight(args.game, source, args.glide)
                 result.update(ok=True, message='The selected game files are supported.')
             else:
