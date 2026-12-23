@@ -47,7 +47,7 @@ static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame f
     NSUInteger width = wide ? 1280 : 640, height = wide ? 720 : 480;
     auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:width height:height mipmapped:NO];
-    desc.storageMode = MTLStorageModeShared;
+    desc.storageMode = uploadStorage(s.device);  // Intel Macs have no shared textures
     desc.usage = MTLTextureUsageRenderTarget;
     id<MTLTexture> target = [s.device newTextureWithDescriptor:desc];
     double deadline = nowSeconds() + 10;
@@ -75,6 +75,14 @@ static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame f
         throw std::runtime_error("Cockpit sky and native projection are misaligned");
     NSString *out = [path.stringByDeletingLastPathComponent
         stringByAppendingPathComponent:wide ? @"wide" : @"render"];
+    if (target.storageMode == MTLStorageModeManaged) {
+        auto copy = [[s.device newCommandQueue] commandBuffer];
+        auto blit = [copy blitCommandEncoder];
+        [blit synchronizeResource:target];
+        [blit endEncoding];
+        [copy commit];
+        [copy waitUntilCompleted];
+    }
     NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];
     [target getBytes:pixels.mutableBytes bytesPerRow:width * 4
         fromRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0];
