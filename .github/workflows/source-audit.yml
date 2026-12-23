@@ -65,6 +65,8 @@ jobs:
         run: python3 NativeRenderer/bridge/verify_metal_contract.py --report "$RUNNER_TEMP/contract.json"
       - name: Compile and check the production frontend without a window
         run: python3 NativeRenderer/NativePreview/Tests/check_geometry.py
+      - name: Check the integrated graphics card after a driver crash
+        run: python3 NativeRenderer/NativePreview/Tests/check_spare_graphics.py
       - name: Check game save locations and isolated support directories
         run: |
           xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=12.0 \

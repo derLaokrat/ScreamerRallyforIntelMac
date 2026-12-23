@@ -90,7 +90,8 @@ def main():
         problem = ('exit code' if code else 'nil argument' if 'STRICT: nil' in log else
                    'GPU error' if report.get('gpu_errors') else 'unreadable state' if report.get('live_parse_errors') else
                    'race never drawn natively' if not report.get('native_world_frames') else
-                   'wrong view' if report['native_split_active'] != (CASES[name][1] == 'split') else None)
+                   'wrong view' if report['presentation_mode'].startswith('native')
+                   and report['native_split_active'] != (CASES[name][1] == 'split') else None)
         if problem:
             failures.append(f'{name}: {problem}')
             print(log[-6000:])

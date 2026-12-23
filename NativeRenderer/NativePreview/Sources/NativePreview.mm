@@ -24,6 +24,7 @@ using simd::float2; using simd::float3; using simd::float4; using simd::float4x4
 #include "Conditions.inc"
 #include "FrameMetrics.hpp"
 #include "S1Palette.hpp"
+#include "SpareGraphics.inc"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
@@ -1035,7 +1036,7 @@ struct State {
     FrameMetrics::Samples gpuMs,encodeMs,drawableWaitMs,foregroundIntervals;
     FrameMetrics::Clock drawTimes,displayTargetTimes;
     FrameMetrics::Presentations presentedTimes;
-    uint64_t gpuErrors=0;
+    uint64_t gpuErrors=0,gpuErrorsInARow=0;
     NSString *lastGpuError=nil;
     NSString *displayScheduler=@"MTKView-60";
     std::atomic<bool> foreground{false};std::atomic<uint64_t> foregroundGeneration{0};
@@ -1114,7 +1115,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     s.shaderPath=shader;s.loadedWorldScene=scene;s.loadedCarsScene=cars;
     s.pressedKeys=[NSMutableSet set];s.pressedCodes=[NSMutableDictionary dictionary];s.pressCounts=[NSMutableDictionary dictionary];
     s.scenePath=scene;s.reportPath=report;s.sceneName=@"Screamer Rally";
-    s.device=MTLCreateSystemDefaultDevice();
+    s.device=graphicsCard();
     if (!s.device) throw std::runtime_error("No Metal device available");
     s.queue=[s.device newCommandQueue];
     NSDictionary *j=jsonFile(scene);NSString *base=scene.stringByDeletingLastPathComponent;
@@ -2237,7 +2238,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if (strongSelf) {
             State &ss=*strongSelf->state;std::lock_guard<std::mutex> guard(ss.metricsLock);
             if (completed.status==MTLCommandBufferStatusCompleted && completed.GPUEndTime>=completed.GPUStartTime) ss.gpuMs.add((completed.GPUEndTime-completed.GPUStartTime)*1000);
-            if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors==1)fprintf(stderr,"Metal frame failed: %s\n",ss.lastGpuError.UTF8String);}
+            if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors==1)fprintf(stderr,"Metal frame failed: %s\n",ss.lastGpuError.UTF8String);
+                // After repeated faults macOS ignores everything this process asks of the card.
+                if(++ss.gpuErrorsInARow==60){leaveDriverNote();dispatch_async(dispatch_get_main_queue(),^{
+                    PreviewRenderer *r=weakSelf;if(r&&!r->state->startupError)r->state->startupError=@"The graphics card stopped working. Please close this window and start the game again.";});}
+            }else ss.gpuErrorsInARow=0;
             ss.encodeMs.add(encoded);dispatch_semaphore_signal(ss.inFlight);
         }
     }];
@@ -2306,7 +2311,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             state->lastTitle=nowSeconds();NSDictionary *m=[self metrics];
             NSString *title=state->livePath?applicationTitle():state->sceneName;
             if(state->livePath&&!state->liveNative)view.window.title=[NSString stringWithFormat:@"%@ — Original view",title];
-            else view.window.title=[NSString stringWithFormat:@"%@ — Metal • %.1f FPS • %lux%lu",title,[m[@"recent_presented_fps"] doubleValue],(unsigned long)state->renderWidth,(unsigned long)state->renderHeight];
+            else view.window.title=[NSString stringWithFormat:@"%@ — Metal • %.1f FPS • %lux%lu%@",title,[m[@"recent_presented_fps"] doubleValue],(unsigned long)state->renderWidth,(unsigned long)state->renderHeight,
+                                    spareGraphicsInUse?[@" • " stringByAppendingString:state->device.name]:@""];
             if(state->livePath&&state->reportPath)[self writeMetrics:m];
         }
     }
@@ -2663,6 +2669,7 @@ int main(int argc,const char **argv) {
         NSDictionary *session=nil;NSString *config=[resources stringByAppendingPathComponent:@"LiveConfig.json"];
         if(!live&&!offscreen&&[NSFileManager.defaultManager fileExistsAtPath:config]&&[jsonFile(config)[@"enabled"] boolValue]){
             session=prepareBundledSession(resources);live=session[@"state"];input=session[@"input"];
+            driverNoteFile=[bundledSupportDirectory(resources) stringByAppendingPathComponent:@"graphics-driver.txt"];
             if(!report)report=[session[@"directory"] stringByAppendingPathComponent:@"performance.json"];
         }
         if(!scene)scene=[resources stringByAppendingPathComponent:@"Scene/scene.json"];

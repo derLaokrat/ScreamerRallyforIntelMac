@@ -171,7 +171,7 @@ def cars(folder, title, lights=False):
         255 if math.hypot(x - 15.5, y - 15.5) < 15 else 0)) for n in range(4)]
     pane = mesh.texture(folder, 'car-0/textures/pane.png', (16, 16), lambda x, y: (20, 40, 60, 150), straight=True)
     beam = mesh.texture(folder, 'car-0/textures/beam.png', (64, 140), lambda x, y: (
-        *[max(0, 200 - int(5 * abs(x - 31.5)) - y)] * 3, 255), straight=True) if lights else -1
+        *[128 + max(0, 110 - int(4 * abs(x - 31.5)) - y // 2)] * 3, 255), straight=True) if lights else -1
     shine = mesh.texture(folder, 'car-0/environment/textures/sky.png', (64, 64), lambda x, y: (100 + y * 2, 140 + y, 255, 255))
     smoke = [mesh.texture(folder, f'effects/textures/smoke{n}.png', (64, 64), lambda x, y, n=n: (
         210, 200, 180, max(0, 200 - n * 40 - int(7 * math.hypot(x - 31.5, y - 31.5)))), straight=True) for n in range(4)]
