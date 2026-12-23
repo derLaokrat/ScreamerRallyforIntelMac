@@ -33,15 +33,26 @@ class ExactCoverage(unittest.TestCase):
         self.assertEqual(rebuilt,raw);self.assertEqual(len(coverage),4)
         self.assertEqual({v['anchor'] for v in layers},{'left','right','center'})
         self.assertEqual(info['anchor_policy'],'verified-edge-regions')
-    def test_unknown_center_message_uses_one_unchanged_transform(self):
-        raw=image([(20,10,(0,20,70,255)),(100,250,(4,5,6,255)),(600,430,(10,20,30,255))])
-        layers,info=split_overlay(raw)
-        self.assertEqual([v['anchor'] for v in layers],['center'])
-        self.assertEqual(recover(layers)[0],raw);self.assertEqual(info['unmapped_pixels'],1)
+    def test_messages_and_car_labels_leave_the_instruments_at_the_edges(self):
+        # A turn arrow, a two-line message and a label above another car.
+        extras=[(x,y,(4,5,6,255)) for x,y in ((300,150),(200,50),(440,60),(260,90),(100,250),(470,290))]
+        instruments=[(20,10,(0,20,70,255)),(20,150,(9,9,9,255)),(600,430,(10,20,30,255)),(600,20,(1,1,1,255))]
+        raw=image(extras+instruments);layers,info=split_overlay(raw)
+        self.assertEqual({v['anchor']:(v['x'],v['y']) for v in layers},{'left':(20,10),'center':(100,50),'right':(600,20)})
+        self.assertEqual(recover(layers)[0],raw);self.assertEqual(info['unmapped_pixels'],6)
+        self.assertEqual(info['anchor_policy'],'edges-with-centered-extras')
+    def test_a_row_reaching_out_of_an_instrument_is_never_cut(self):
+        label=[(x,200,(4,5,6,255)) for x in range(96,128)]
+        raw=image(label+[(20,140,(9,9,9,255))]);layers,_=split_overlay(raw)
+        self.assertEqual([(v['anchor'],v['x'],v['width']) for v in layers],[('center',96,32),('left',20,1)])
+        self.assertEqual(recover(layers)[0],raw)
+    def test_two_players_keep_the_original_layout(self):
+        raw=image([(20,10,(0,20,70,255)),(600,430,(10,20,30,255))]);layers,info=split_overlay(raw,edge_anchors=False)
+        self.assertEqual([v['anchor'] for v in layers],['center']);self.assertEqual(info['anchor_policy'],'center-safe-area')
     def test_conflicting_position_mirror_pixels_do_not_duplicate(self):
         raw=image([(460,50,(100,200,30,255)),(600,50,(40,50,60,255))])
         layers,info=split_overlay(raw,mirror_enabled=True,camera_mode=0)
-        self.assertEqual(info['anchor_policy'],'center-safe-area')
+        self.assertEqual({v['anchor'] for v in layers},{'center','right'})
         self.assertEqual(info['conflicting_anchor_pixels'],1)
         self.assertEqual(recover(layers)[0],raw)
     def test_progress_and_rear_view_share_center_without_reanchoring_position(self):
@@ -79,7 +90,7 @@ class ExactCoverage(unittest.TestCase):
             second=p.publish(raw,meta,False,2)
             self.assertEqual(first['rects'],mirror_rectangle(True,2))
             self.assertEqual(second['rects'],[])
-            self.assertEqual([len(x['layers']) for x in (first,second)],[2,4])
+            self.assertEqual([len(x['layers']) for x in (first,second)],[3,4])
             self.assertEqual(first['sequence'],second['sequence'])
             self.assertNotEqual(first['layer_revision'],second['layer_revision'])
             self.assertFalse({v['path'] for v in first['layers']} & {v['path'] for v in second['layers']})

@@ -64,9 +64,11 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
                   mirror_enabled=False,camera_mode=None):
     """Return disjoint cropped BGRA layers and an honest anchoring policy.
 
-    Unknown or overlapping ownership keeps the entire alpha layer in the
-    original centred safe area. It never keys the world or discards UI pixels.
-    Keeping one original transform is preferable to splitting unknown messages.
+    Everything outside the known instruments keeps its original place in the
+    centred 4:3 area: turn arrows, messages, and the labels above other cars,
+    which only fit the scene there. The instruments stay at the edges meanwhile.
+    It never keys the world or discards UI pixels, and never cuts through a
+    connected row that reaches out of an instrument's area.
     """
     stride=stride or width*4
     if (width,height)!=(WIDTH,HEIGHT) or stride<width*4 or stride>65536 or len(data)!=stride*height:
@@ -82,16 +84,17 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
             # They are geometry/coverage classifications, never a color key.
             if x0==0 and x1==width:
                 spans.append((y,x0,x1,'stretch'));continue
+            owners=set()
             for left,right,choice,count in ownership[y]:
                 start,end=max(x0,left),min(x1,right)
                 if start>=end:continue
                 if not count:unknown+=end-start
                 elif count>1:conflicts+=end-start
-                spans.append((y,start,end,choice or 'center'))
-    center_all=(not edge_anchors or bool(unknown or conflicts))
+                owners.add(choice)
+            spans.append((y,x0,x1,(owners.pop() if len(owners)==1 else None) or 'center'))
     groups={}
     for y,x0,x1,anchor in spans:
-        anchor='center' if center_all and anchor!='stretch' else anchor
+        anchor='center' if not edge_anchors and anchor!='stretch' else anchor
         groups.setdefault(anchor,[]).append((y,x0,x1))
     layers=[]
     for anchor,runs in sorted(groups.items()):
@@ -104,7 +107,8 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
         layers.append(dict(x=x,y=y,width=w,height=h,stride=w*4,format='bgra8',
                            anchor=anchor,premultiplied=True,pixels=bytes(output)))
     return layers,dict(coverage_pixels=pixels,unmapped_pixels=unknown,
-        conflicting_anchor_pixels=conflicts,anchor_policy='center-safe-area' if center_all else 'verified-edge-regions')
+        conflicting_anchor_pixels=conflicts,anchor_policy='center-safe-area' if not edge_anchors else
+            'edges-with-centered-extras' if unknown or conflicts else 'verified-edge-regions')
 
 
 class HudPublisher:
