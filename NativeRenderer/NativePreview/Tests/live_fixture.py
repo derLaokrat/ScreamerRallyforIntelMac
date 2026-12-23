@@ -92,8 +92,11 @@ def checker(one, two, size=8, alpha=lambda x, y: 255):
     return lambda x, y: (*(one if (x // size + y // size) % 2 else two), alpha(x, y))
 
 
-def world(folder, track, digests):
-    """Road, buildings, fences, every blend equation, texture and placement animation."""
+def world(folder, track, digests, large=False):
+    """Road, buildings, fences, every blend equation, texture and placement animation.
+
+    large adds as many triangles, materials and images as a real course has.
+    """
     mesh, noise = Mesh(), random.Random(7)
     digest = iter(digests).__next__ if digests else lambda: None
     road = mesh.texture(folder, 'textures/road.png', (64, 64), lambda x, y: (*[90 + noise.randrange(50)] * 3, 255), digest())
@@ -106,12 +109,13 @@ def world(folder, track, digests):
         *[max(0, 255 - int(17 * math.hypot(x - 15.5, y - 15.5)))] * 3, max(0, 255 - int(17 * math.hypot(x - 15.5, y - 15.5)))))
     frames = [mesh.texture(folder, f'textures/flag{n}.png', (32, 32), checker((250, 220, 40), (200, 40, 40), 2 + 3 * n)) for n in range(4)]
     first = len(mesh.indices)
-    for row in range(34):
-        for column in range(-6, 6):
-            x, z = column * 2000, 8000 - row * 2000
+    step = 250 if large else 2000
+    for row in range(68000 // step):
+        for column in range(-12000 // step, 12000 // step):
+            x, z = column * step, 8000 - row * step
             height = lambda i, k: 0 if abs(i) <= 2000 else 120 * math.sin(i / 3100 + k / 5300)
-            mesh.quad([(i, height(i, k), k) for i, k in ((x, z), (x + 2000, z), (x + 2000, z - 2000), (x, z - 2000))],
-                      uv=((0, 4), (4, 4), (4, 0), (0, 0)))
+            mesh.quad([(i, height(i, k), k) for i, k in ((x, z), (x + step, z), (x + step, z - step), (x, z - step))],
+                      uv=((0, step / 500), (step / 500, step / 500), (step / 500, 0), (0, 0)))
     mesh.batch(first, texture=road)
     first = len(mesh.indices)
     for n in range(20):
@@ -140,6 +144,15 @@ def world(folder, track, digests):
         z = -1500 - n * 5500
         mesh.quad([(1500, 700, z), (2300, 700, z), (2300, 1300, z), (1500, 1300, z)], (0, 0, 1))
     mesh.batch(first, texture=frames[0], animation_textures=frames, animation=-1)
+    for index in range(380 if large else 0):
+        size = ((64, 64), (64, 32), (128, 128), (32, 32), (128, 64), (128, 32), (256, 32), (64, 16), (16, 32), (8, 8))[index % 10]
+        color = [noise.randrange(60, 220) for _ in range(3)]
+        image = mesh.texture(folder, f'textures/block{index}.png', size, checker(color, [c // 2 for c in color], 4))
+        if index % 2 == 0:  # the other images are only loaded, like most of a real course's
+            first = len(mesh.indices)
+            for n in range(12):
+                mesh.box((noise.choice((-1, 1)) * (6200 + noise.randrange(5000)), 500, 5000 - (index * 12 + n) % 230 * 260), (500, 1000, 200))
+            mesh.batch(first, texture=image)
     first = len(mesh.indices)
     mesh.quad([(-400, -400, 0), (400, -400, 0), (400, 400, 0), (-400, 400, 0)], (0, 0, 1))
     turns = [(math.cos(a), math.sin(a)) for a in (2 * math.pi * n / 32 for n in range(32))]
@@ -160,7 +173,7 @@ def parts(spin=0.0):
             for slot, (_, at, wheel) in enumerate(PARTS)]
 
 
-def cars(folder, title, lights=False):
+def cars(folder, title, lights=False, large=False):
     mesh, instances, effects = Mesh(), [], []
     # Original car images come in many sizes, few of them powers of two.
     paint = [mesh.texture(folder, f'car-{n}/textures/paint.png', size, checker(color, (240, 240, 240), 16), straight=n % 2 == 1)
@@ -207,27 +220,27 @@ def cars(folder, title, lights=False):
         if kind == 'smoke':
             pose['billboard_angles'] = [0, 0, 0]
         effects.append(pose)
-    for n in range(24):
+    for n in range(96 if large else 24):
         effect('smoke', n, lambda: mesh.quad([(-150, -150, 0), (150, -150, 0), (150, 150, 0), (-150, 150, 0)], (0, 0, 1)),
                texture=smoke[0], animation_textures=smoke, blend=True, blend_mode='alpha', source_material_type=288)
     for n in range(6):
         effect('shadow', n, lambda: mesh.quad([(-330, 6, 760), (330, 6, 760), (330, 6, -760), (-330, 6, -760)]),
                texture=shade, blend=True, blend_mode='alpha', source_material_type=288)
-    for n in range(12):
+    for n in range(60 if large else 12):
         effect('mark', n, lambda: mesh.quad([(-60, 4, 300), (60, 4, 300), (60, 4, -300), (-60, 4, -300)]), texture=mark)
     mesh.write(folder, title, dynamic_instances=instances, effect_instances=effects, statistics={'car_instances': 6})
 
 
-def write_assets(root, track=2):
+def write_assets(root, track=2, large=False):
     """track selects the HD course; 2 also exercises its hand-mapped materials."""
     digests = []
     if track == 2:
         table = (Path(__file__).resolve().parents[1] / 'Sources/ChinaMaterials.inc').read_text()
         for role in ('Road', 'Brick', 'Forest', 'Crowd'):
             digests.append(next(line.split('"')[1] for line in table.splitlines() if line.strip().startswith('{"') and f'ChinaRole::{role}}}' in line))
-    world(root / 'world', track, digests)
-    cars(root / 'cars', 'Screamer Rally: original Day cars')
-    cars(root / 'night/cars', 'Screamer Rally: original Night cars and light geometry', lights=True)
+    world(root / 'world', track, digests, large)
+    cars(root / 'cars', 'Screamer Rally: original Day cars', large=large)
+    cars(root / 'night/cars', 'Screamer Rally: original Night cars and light geometry', lights=True, large=large)
     png(root / 'sky.png', 256, 256, lambda x, y: (70 + y // 4, 120 + y // 3, 235, 255) if (x // 32 + y // 32) % 5 else (245, 245, 250, 255))
     png(root / 'night/sky.png', 256, 256, lambda x, y: (255, 255, 230, 255) if (x * 37 + y * 91) % 397 == 0 else (8, 10, 40 + y // 8, 255))
 
@@ -287,7 +300,7 @@ REAR = {'width': 640, 'height': 70, 'fx': 256.0, 'fy': 128.0, 'cx': 319.0, 'cy':
 HALF = {**MAIN, 'height': 240, 'cy': 156.0}
 
 
-def poses(t):
+def poses(t, smoke, marks):
     result = []
     travelled = SPEED * t
     for n in range(6):
@@ -299,12 +312,12 @@ def poses(t):
                        'animation': int(t * 9000) % 65536, 'parts': parts(-travelled / 110), 'reflection_scroll': [(t * .3) % 1, (t * .1) % 1],
                        'reflection_phase': 0})
         result.append({'id': f'shadow:{n}', 'model': 1524 + n, 'position': [x, 0, z], 'rotation': turn, 'animation': -1})
-    for n in range(24):
-        age = (t * 1.5 + n / 24) % 1
+    for n in range(smoke):
+        age = (t * 1.5 + n / smoke) % 1
         car = result[(n % 6) * 2]['position']
         result.append({'id': f'smoke:{n}', 'model': 1500 + n, 'position': [car[0] + 200 * (-1) ** n, 60 + age * 300, car[2] + 500 + age * 900],
                        'rotation': IDENTITY, 'billboard_angles': [0, 0, 0], 'animation': int(age * 65535)})
-    for n in range(12):
+    for n in range(marks):
         result.append({'id': f'mark:{n}', 'model': 1530 + n, 'position': [230 * (-1) ** n, 0, -(travelled % LENGTH) + 900 + n * 350],
                        'rotation': IDENTITY, 'animation': -1})
     return result
@@ -323,6 +336,7 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
     layers = hud(session)
     pictures = {race: [frame(n, race) for n in range(6)] for race in (False, True)}
     track = json.loads((assets / 'world/scene.json').read_text())['sky']['track_id']
+    effects = [pose['effect'] for pose in json.loads((assets / 'cars/scene.json').read_text())['effect_instances']]
     grey = {'enabled': False, 'kind': 'rally', 'ground_rgb': [189, 190, 189], 'flat_rgb': [189, 190, 189]}
     sky = {'enabled': True, 'kind': 'rally', 'ground_rgb': [64, 80, 48], 'flat_rgb': [0, 0, 0]}
     paths = lambda folder, picture: {'world_scene': str(assets / 'world/scene.json'), 'cars_scene': str(assets / folder / 'scene.json'),
@@ -362,7 +376,7 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
             t = sample[2]
             z = -(SPEED * t % LENGTH)
             eye = (0, 330, z - 200) if view == 1 else (60 * math.sin(t), 520, z + 1700)
-            state.update(camera=camera(eye, .05 * math.sin(t * .7), -.12, MAIN), instances=poses(t), sky=sky,
+            state.update(camera=camera(eye, .05 * math.sin(t * .7), -.12, MAIN), instances=poses(t, effects.count('smoke'), effects.count('mark')), sky=sky,
                          animation_clock=int(t * 6000) % 65536,
                          assets={'epoch': 'authored-scene', 'condition_variants': variants, **paths('cars', 'sky.png')},
                          hud={'schema': 'screamer-hud/v2', 'complete': True, 'layer_revision': 1, 'layers': layers,
@@ -386,8 +400,9 @@ if __name__ == '__main__':
     parser.add_argument('--session', type=Path, required=True)
     parser.add_argument('--seconds', type=float, default=30)
     parser.add_argument('--track', type=int, default=2, choices=range(7))
+    parser.add_argument('--large', action='store_true', help='As much geometry and as many images as a real course')
     parser.add_argument('--script', choices=SCRIPTS, default='whole', help='race and split skip the menu and the pause')
     options = parser.parse_args()
     if not (options.assets / 'world/scene.json').exists():
-        write_assets(options.assets, options.track)
+        write_assets(options.assets, options.track, options.large)
     publish(options.assets, options.session, options.seconds, script=SCRIPTS[options.script])

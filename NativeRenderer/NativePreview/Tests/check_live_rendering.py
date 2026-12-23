@@ -29,6 +29,7 @@ CASES = {
     'hd-split': (5, 'split', 15, ['--hd-tracks']),
     'night': (1, 'race', 15, ['--conditions', 'night']),
     'hd-4k': (3, 'race', 15, ['--hd-tracks', '--render-4k']),
+    'hd-large': (4, 'race', 25, ['--hd-tracks']),
     'original-aspect': (4, 'race', 15, ['--hd-tracks', '--original-aspect', '--standard-distance']),
 }
 
@@ -52,8 +53,9 @@ def run(binary, name, output, validate):
     track, script, seconds, options = CASES[name]
     folder = output / name
     folder.mkdir(parents=True)
-    fixture = [sys.executable, TESTS / 'live_fixture.py', '--assets', output / f'assets-{track}', '--session', folder,
-               '--seconds', seconds + 30, '--track', track, '--script', script]
+    large = ['--large'] if name.endswith('-large') else []
+    fixture = [sys.executable, TESTS / 'live_fixture.py', '--assets', output / f'assets-{track}{"-large" if large else ""}',
+               '--session', folder, '--seconds', seconds + 30, '--track', track, '--script', script, *large]
     environment = {**os.environ, 'STRICT_SHOTS': str(folder)}
     if validate:
         environment.update(MTL_DEBUG_LAYER='1', MTL_DEBUG_LAYER_WARNING_MODE='nslog')
