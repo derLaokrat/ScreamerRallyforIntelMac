@@ -2134,7 +2134,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         resolve.depthAttachment.loadAction=MTLLoadActionDontCare;
         resolve.depthAttachment.storeAction=MTLStoreActionDontCare;
         e=[cb renderCommandEncoderWithDescriptor:resolve];
-        [e setRenderPipelineState:s.hdResolve];
+        [e setRenderPipelineState:s.hdResolve];[e setDepthStencilState:s.flatDepthState];
         [e setFragmentTexture:worldTarget atIndex:0];
         float night=(s.nightActive || s.originalNight) && !s.fogActive && !s.originalFog ? 1.f:0.f;
         float2 resolveOptions={night,(float)divider};
