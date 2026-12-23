@@ -20,6 +20,8 @@ Only one HTTP worker per emulator can have a capture pending. It waits up to 65 
 
 On a two-core x86-64 test machine the start of a China race went from about 11 to 32 game updates per second, which is Rally's own limit of 33 Hz apart from timer jitter.
 
+`check_rally_card.py --engine /path/to/dosbox` compares the special pixel code of a finished engine with the generic one, pixel by pixel, and checks when the scenery is left out. It plays random triangles on the emulated card with an authored DOS program and needs no game files.
+
 Build dependencies on Apple Silicon: Xcode command line tools, CMake, Ninja, pkgconf, SDL2/SDL3, SDL2_image, asio, opusfile, iir1, speexdsp, mt32emu, fluid-synth, libslirp and framework Python 3.14 for application packaging. The tested Homebrew SDL2 is SDL2-compat, which dynamically loads SDL3. Required dependencies are build inputs; the packaged app loads private ARM64 copies.
 
 ```sh

@@ -62,6 +62,7 @@ def main():
     if platform.machine() == 'x86_64':
         # Try the finished app on this Mac; Apple Silicon would need Rosetta.
         run(sys.executable, TOOLS / 'Engine/check_frame_sync.py', '--engine', app / 'Contents/MacOS/dosbox')
+        run(sys.executable, TOOLS / 'Engine/check_rally_card.py', '--engine', app / 'Contents/MacOS/dosbox')
         run(app / 'Contents/MacOS/GameLauncher', '--dry-run', '--support-directory', output / 'dry-run')
         python = app / 'Contents/Resources/Python'
         run(python / 'bin/python3.14', '-c', 'import ctypes, ssl, zlib', PYTHONHOME=str(python),

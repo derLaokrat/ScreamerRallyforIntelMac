@@ -391,6 +391,10 @@ static void configureBlend(MTLRenderPipelineColorAttachmentDescriptor *attachmen
 static MTLStorageMode uploadStorage(id<MTLDevice> device) {
     return [device supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
 }
+// A managed copy also spares a discrete GPU from fetching meshes over PCIe.
+static MTLResourceOptions meshStorage(id<MTLDevice> device) {
+    return [device supportsFamily:MTLGPUFamilyApple1]?MTLResourceStorageModeShared:MTLResourceStorageModeManaged;
+}
 static id<MTLTexture> loadSceneTexture(id metadata,NSString *base,id<MTLDevice> device,MTKTextureLoader *loader) {
     // PNG loaders may premultiply RGB. Original light masks require their
     // straight source color for alpha and destination-color blend equations.
@@ -961,6 +965,7 @@ struct State {
     id<MTLRenderPipelineState> overlayPipeline,skyPipeline,dashboardPipeline;
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
+    id<MTLDepthStencilState> flatDepthState;
     id<MTLSamplerState> sampler;
     id<MTLSamplerState> skySampler,grandstandSampler;
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
@@ -1128,9 +1133,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     const Vertex *vv=(const Vertex *)v.bytes;
     for (NSUInteger n=0;n<s.vertices;n++) if (!std::isfinite(vv[n].x)||!std::isfinite(vv[n].y)||!std::isfinite(vv[n].z)) throw std::runtime_error("Non-finite mesh vertex");
     std::vector<float> normals=sceneNormals(j,base,s.vertices);
-    s.normalBuffer=[s.device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float) options:MTLResourceStorageModeShared];
-    s.vertexBuffer=[s.device newBufferWithBytes:v.bytes length:v.length options:MTLResourceStorageModeShared];
-    s.indexBuffer=[s.device newBufferWithBytes:i.bytes length:i.length options:MTLResourceStorageModeShared];
+    s.normalBuffer=[s.device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float) options:meshStorage(s.device)];
+    s.vertexBuffer=[s.device newBufferWithBytes:v.bytes length:v.length options:meshStorage(s.device)];
+    s.indexBuffer=[s.device newBufferWithBytes:i.bytes length:i.length options:meshStorage(s.device)];
     float3 lo=vector3(j[@"bounds"][@"min"]),hi=vector3(j[@"bounds"][@"max"]);
     s.center=(lo+hi)*0.5f;s.radius=std::max(simd_length(hi-lo)*0.5f,1.f);s.distance=s.radius*1.65f;
     size_t placementBudget=65536;
@@ -1223,8 +1228,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         for(NSUInteger n=0;n<ci.length/4;n++){if(carIndices[n]>=cv.length/sizeof(Vertex))throw std::runtime_error("Car index out of bounds");adjusted.push_back((uint32_t)vertexBase+carIndices[n]);}
         NSMutableData *combinedVertices=[v mutableCopy],*combinedIndices=[i mutableCopy];
         [combinedVertices appendData:cv];[combinedIndices appendBytes:adjusted.data() length:adjusted.size()*4];
-        s.vertexBuffer=[s.device newBufferWithBytes:combinedVertices.bytes length:combinedVertices.length options:MTLResourceStorageModeShared];
-        s.indexBuffer=[s.device newBufferWithBytes:combinedIndices.bytes length:combinedIndices.length options:MTLResourceStorageModeShared];
+        s.vertexBuffer=[s.device newBufferWithBytes:combinedVertices.bytes length:combinedVertices.length options:meshStorage(s.device)];
+        s.indexBuffer=[s.device newBufferWithBytes:combinedIndices.bytes length:combinedIndices.length options:meshStorage(s.device)];
         auto carNormals=sceneNormals(cj,carBase,cv.length/sizeof(Vertex));normals.insert(normals.end(),carNormals.begin(),carNormals.end());
         s.vertices+=cv.length/sizeof(Vertex);s.carTriangles=ci.length/12;s.triangles+=s.carTriangles;
         NSInteger textureBase=(NSInteger)s.textures.count;
@@ -1290,7 +1295,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         }
         s.hdPanes=prepareRallyGlass(s.batches,firstCar,(const Vertex *)combinedVertices.bytes,
                                     (const uint32_t *)combinedIndices.bytes,normals,installed);
-        s.normalBuffer=[s.device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float) options:MTLResourceStorageModeShared];
+        s.normalBuffer=[s.device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float) options:meshStorage(s.device)];
     }
     separateWindowTint(s.batches);
     for(const auto &batch:s.batches)if(batch.s1Reflection)s.reflectionTriangles+=batch.count/3;
@@ -1390,6 +1395,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     s.presentationPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.presentationPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     MTLDepthStencilDescriptor *dd=[MTLDepthStencilDescriptor new];dd.depthCompareFunction=MTLCompareFunctionLessEqual;dd.depthWriteEnabled=YES;s.depthState=[s.device newDepthStencilStateWithDescriptor:dd];
     dd.depthWriteEnabled=NO;s.blendDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
+    // For backgrounds and overlays. AMD's driver crashes when it is given nil instead.
+    dd.depthCompareFunction=MTLCompareFunctionAlways;s.flatDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
     MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];sd.minFilter=MTLSamplerMinMagFilterLinear;sd.magFilter=MTLSamplerMinMagFilterLinear;sd.mipFilter=MTLSamplerMipFilterLinear;sd.sAddressMode=MTLSamplerAddressModeClampToEdge;sd.tAddressMode=MTLSamplerAddressModeClampToEdge;s.sampler=[s.device newSamplerStateWithDescriptor:sd];
     if(hdTracksRequested){
         MTLSamplerDescriptor *road=[sd copy];
@@ -1937,7 +1944,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         float reflectionBank=0.f;
         if(!rear){s.skyActive=false;s.hdSkyActive=false;}
         if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
-            [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
+            [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:s.flatDepthState];[e setCullMode:MTLCullModeNone];
             [e setFragmentSamplerState:s.skySampler atIndex:0];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             auto background=[&](float y,float height,float4 uv,float4 color,id<MTLTexture> texture){
@@ -2138,7 +2145,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     if(s.livePath&&s.framebufferTexture){
         if(s.hdAAActive || s.hdInterfaceActive)[e setFragmentSamplerState:s.sampler atIndex:0];
         [e setRenderPipelineState:(s.hdInterfaceActive && !s.liveNative)?s.hdMenu:s.framebufferPipeline];
-        [e setDepthStencilState:nil];[e setCullMode:MTLCullModeNone];
+        [e setDepthStencilState:s.flatDepthState];[e setCullMode:MTLCullModeNone];
         [e setFragmentTexture:s.framebufferTexture atIndex:0];
         float sourceW=s.framebufferTexture.width,sourceH=s.framebufferTexture.height,w=target.width,h=target.height;
         auto quad=[&](float x,float y,float width,float height,float4 uv){

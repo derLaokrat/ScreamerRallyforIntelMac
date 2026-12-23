@@ -8,6 +8,7 @@ so a read taken at any other moment is recognizably torn.
 """
 import argparse
 import base64
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -43,11 +44,13 @@ def read_pair(api, wait):
     return value, consistent and (not wait or info['linear_esp'] == WAIT_STACK)
 
 
-def check(engine, reads):
+@contextmanager
+def running_engine(engine, program, started):
+    """The API of an engine that runs an authored program in place of the game."""
     with tempfile.TemporaryDirectory() as temporary, socket.socket() as probe:
         run = Path(temporary)
         (run / 'Game/SR').mkdir(parents=True)
-        (run / 'Game/SR/NATIVE3D.EXE').write_bytes(PROGRAM)
+        (run / 'Game/SR/NATIVE3D.EXE').write_bytes(program)
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
         probe.close()
@@ -64,7 +67,7 @@ def check(engine, reads):
             deadline = time.monotonic() + 60
             while True:
                 try:
-                    if read_pair(api, False)[0] > 20:
+                    if started(api):
                         break
                 except OSError:
                     pass
@@ -72,14 +75,7 @@ def check(engine, reads):
                     raise RuntimeError('The test program did not start:\n' +
                                        (run / 'engine.log').read_text(errors='replace')[-3000:])
                 time.sleep(.2)
-            result = {'consistent': 0, 'torn': 0, 'not_ready': 0}
-            for _ in range(reads):
-                try:
-                    result['consistent' if read_pair(api, True)[1] else 'torn'] += 1
-                except NotReady:
-                    result['not_ready'] += 1
-            result['frame_sync'] = api.frame_sync
-            return result
+            yield api
         finally:
             process.terminate()
             try:
@@ -87,6 +83,18 @@ def check(engine, reads):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def check(engine, reads):
+    result = {'consistent': 0, 'torn': 0, 'not_ready': 0}
+    with running_engine(engine, PROGRAM, lambda api: read_pair(api, False)[0] > 20) as api:
+        for _ in range(reads):
+            try:
+                result['consistent' if read_pair(api, True)[1] else 'torn'] += 1
+            except NotReady:
+                result['not_ready'] += 1
+        result['frame_sync'] = api.frame_sync
+    return result
 
 
 def main():
