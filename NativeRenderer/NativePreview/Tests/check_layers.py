@@ -3,10 +3,11 @@
 """Check on a GPU what Rally's models expect of the drawing order.
 
 The original painted without a depth buffer: a car over the road its tires
-stand in, and the paint of a window over its reflection. An authored car with
-the same quirks is rendered from several sides, with and without the layer in
-question, and the pictures are compared. A second part checks that the painted
-panoramas meet the ground of the original backdrop. No game data is involved.
+stand in, the body over the wheels, and the paint of a window over its
+reflection. An authored car with the same quirks is rendered from several sides,
+with and without the layer in question, and the pictures are compared. A second
+part checks that the painted panoramas meet the ground of the original backdrop.
+No game data is involved.
 Needs a Mac with a Metal device, but no window.
 """
 import argparse
@@ -53,7 +54,7 @@ def world(folder, title='Screamer Rally: captured original track', track=1, road
     mesh.write(folder, title, cull_back_faces=True, sky={'source': 'original-owned-Rally-DAT-BCK-low16', 'track_id': track})
 
 
-def car(folder, reflection=True, tint=True):
+def car(folder, reflection=True, tint=True, wheels=True):
     mesh, name = Mesh(), 'scene:157'
     shine = mesh.texture(folder, 'car-0/environment/textures/sky.png', (64, 64), lambda x, y: (0, 200, 200, 255))
     pane = mesh.texture(folder, 'car-0/textures/pane.png', (16, 16), lambda x, y: (*TINT, OPACITY), straight=True)
@@ -63,7 +64,7 @@ def car(folder, reflection=True, tint=True):
         mesh.batch(first, instance_id=name, part_slot=slot, **fields)
     part(0, lambda: mesh.box((0, 150, 0), (520, 180, 1000), (.8, 0, 0, 1)), source_material_type=128)
     part(0, lambda: mesh.box((0, 325, 50), (400, 150, 420), (.8, 0, 0, 1)), source_material_type=128)
-    for slot in range(2, 6):
+    for slot in range(2, 6 if wheels else 2):
         part(slot, lambda: mesh.box((0, 0, 0), (90, 220, 220), (0, .7, 0, 1)), source_material_type=128)
     for kind, wanted in (('reflection', reflection), ('tint', tint)):
         for side, (slot, corners) in PANES.items():
@@ -147,7 +148,12 @@ def check_cars(shots):
         free, road = shots['floating', view], shots['full', view]
         tires = inside({at for at in range(WIDTH * HEIGHT) if free.g[at] > 120 and free.r[at] < 60 and free.b[at] < 60}, 2)
         lost = sum(differ(free[at], road[at], 40) for at in tires)
-        results[view] = {'window_pixels': len(panes), 'window_wrong': wrong, 'tire_pixels': len(tires), 'tire_lost': lost}
+        # Wheels only show where the body leaves them room.
+        body = shots['wheelless', view]
+        painted = inside({at for at in range(WIDTH * HEIGHT) if differ(body[at], (115, 115, 115), 12)}, 2)
+        hidden = sum(differ(body[at], road[at], 10) for at in painted)
+        results[view] = {'window_pixels': len(panes), 'window_wrong': wrong, 'tire_pixels': len(tires), 'tire_lost': lost,
+                         'body_pixels': len(painted), 'body_hidden': hidden}
     alone, both = shots['obstacles', 'behind'], shots['hidden', 'behind']
     solid = inside({at for at in range(WIDTH * HEIGHT) if alone.b[at] > 150 or alone.r[at] > 150})
     results['hidden'] = {'obstacle_pixels': len(solid), 'obstacle_wrong': sum(differ(alone[at], both[at], 4) for at in solid),
@@ -161,6 +167,8 @@ def check_cars(shots):
             problems.append(f'{view}: window paint {found}')
         elif found['tire_pixels'] < 50 or found['tire_lost'] > max(2, found['tire_pixels'] * .02):
             problems.append(f'{view}: tires {found}')
+        elif found['body_pixels'] < 1000 or found['body_hidden'] > found['body_pixels'] * .005:
+            problems.append(f'{view}: body {found}')
     return results, problems
 
 
@@ -194,6 +202,7 @@ def main():
     car(assets / 'full')
     car(assets / 'untinted', tint=False)
     car(assets / 'bare', reflection=False, tint=False)
+    car(assets / 'wheelless', wheels=False)
     sky = assets / 'sky.png'
     png(sky, 256, 256, lambda x, y: (*(SKY if y < 235 else GROUND), 255))
     shader = TESTS.parent / 'Sources/World.metal'
@@ -203,7 +212,7 @@ def main():
         for view, eye in VIEWS.items():
             seen = look(eye, (0, 150, 0))
             for name, (track, body) in {'full': ('road', 'full'), 'untinted': ('road', 'untinted'), 'bare': ('road', 'bare'),
-                                        'floating': ('void', 'full')}.items():
+                                        'floating': ('void', 'full'), 'wheelless': ('road', 'wheelless')}.items():
                 cases[name, view] = (track, body, seen, None, True)
         seen = look(VIEWS['behind'], (0, 150, 0))
         cases['hidden', 'behind'] = ('obstacles', 'full', seen, None, True)

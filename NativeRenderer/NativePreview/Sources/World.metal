@@ -146,6 +146,9 @@ vertex FramebufferOut framebufferVertex(uint id [[vertex_id]],constant Framebuff
     FramebufferOut result;result.position=float4(u.destination.xy+positions[id]*u.destination.zw,0,1);
     result.uv=u.source.xy+float2((positions[id].x+1)*.5,(1-positions[id].y)*.5)*u.source.zw;return result;
 }
+// Covers the view at the greatest depth, for the stencil to cut out of.
+vertex float4 farthestVertex(uint id [[vertex_id]]) {return float4(id==1?3.f:-1.f,id==2?3.f:-1.f,1.f,1.f);}
+fragment float4 farthestFragment() {return float4(0.f);}
 fragment float4 framebufferFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],sampler sampling [[sampler(0)]]) {
     return float4(tex.sample(sampling,v.uv).rgb,1);
 }

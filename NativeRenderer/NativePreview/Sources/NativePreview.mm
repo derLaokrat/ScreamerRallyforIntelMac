@@ -62,6 +62,7 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     bool combinedGlass=false;
     bool overReflection=false; // paint of a window that has its own reflection layer
     bool ground=false;
+    bool gear=false; // wheels and what carries them, which Rally paints before the body
     bool groundDetail=false;
     ChinaRole rallyEffect=ChinaRole::None;
     bool grandstand=false;
@@ -140,18 +141,24 @@ static void separateWindowTint(std::vector<Batch> &batches) {
         }
 }
 
-// Rally never had a depth buffer. It painted each car over the road, and the
-// paint of a window over its reflection, and its models rely on that order:
-// the tires stand up to 50 units deep in the road. The stencil keeps which
-// surface is in front of a pixel, so that depth decides everything else.
+// Rally never had a depth buffer. It painted each car over the road, first its
+// wheels, then the body over them, and the paint of a window over its
+// reflection. The models rely on that order: tires stand up to 50 units deep in
+// the road and stick out of the wheel arches. The stencil keeps which surface is
+// in front of a pixel, so that depth decides everything else.
 enum : uint32_t {
     GroundSurface=0,
     SceneSurface=0x20,       // walls, trees, effects: always hide a car behind them
-    CarSurface=0x40,         // absent where a car was painted over the ground
+    CarSurface=0x40,         // the lower bits name the car, but only for its body
+    SunkSurface=0x80,        // ground that a car standing in it has to cover
     ReflectiveSurface=0x10,
-    SurfaceKind=0xe0, SurfaceOwner=0x1f
+    SurfaceKind=0x60, SurfaceOwner=0x1f
 };
 static bool paintedCar(const Batch &b) {return b.instance>=0 && b.instance<8 && b.partSlot>=0;}
+static bool runningGear(id name) {
+    static NSSet *names=[NSSet setWithObjects:@"fai",@"fli",@"fri",@"rli",@"rri",@"flx",@"frx",@"blx",@"brx",nil];
+    return [names containsObject:name];
+}
 static uint32_t surfaceOwner(const Batch &b) {return (b.s1Reflection||b.overReflection?ReflectiveSurface:0u)|uint32_t(b.instance+1);}
 static uint32_t surfaceMark(const Batch &b) {
     if(paintedCar(b))return CarSurface|surfaceOwner(b);
@@ -1060,7 +1067,8 @@ struct State {
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
     id<MTLDepthStencilState> flatDepthState;
-    id<MTLDepthStencilState> overGroundState,overReflectionState,besideReflectionState;
+    id<MTLDepthStencilState> gearState,sunkState,clearSunkState,decalState,overReflectionState,besideReflectionState;
+    id<MTLRenderPipelineState> markPipeline,clearDepthPipeline;
     id<MTLSamplerState> sampler;
     id<MTLSamplerState> skySampler,grandstandSampler;
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
@@ -1368,6 +1376,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             if(batch[@"part_slot"]){
                 b.partSlot=integerField(batch[@"part_slot"],0,64);
                 if(!s.cars.at(b.instance).captured.parts.count(b.partSlot))throw std::runtime_error("Missing original car part");
+                NSArray *names=(NSUInteger)b.instance<instances.count?instances[b.instance][@"part_names"]:nil;
+                b.gear=[names isKindOfClass:NSArray.class] && (NSUInteger)b.partSlot<names.count && runningGear(names[b.partSlot]);
             }
             b.animationTextures=textureFrames(batch[@"animation_textures"],[cj[@"textures"] count],textureBase);
             if(s.batches.back().s1Reflection)s.batches.back().reflectionTextures=reflectionTextures(batch,[cj[@"textures"] count],textureBase);
@@ -1425,6 +1435,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     vd.layouts[0].stride=sizeof(Vertex);pd.vertexDescriptor=vd;
     s.pipeline=[s.device newRenderPipelineStateWithDescriptor:pd error:&error];
     if (!s.pipeline) throw std::runtime_error(error.localizedDescription.UTF8String);
+    // The same picture without its colors, to mark surfaces in the stencil.
+    pd.colorAttachments[0].writeMask=MTLColorWriteMaskNone;
+    s.markPipeline=[s.device newRenderPipelineStateWithDescriptor:pd error:&error];
+    pd.colorAttachments[0].writeMask=MTLColorWriteMaskAll;
+    if(!s.markPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     if(s.hdTerrainBatches){
         MTLRenderPipelineDescriptor *terrain=[pd copy];
         terrain.fragmentFunction=[library newFunctionWithName:@"rallyTerrainFragment"];
@@ -1460,6 +1475,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     fp.vertexFunction=[library newFunctionWithName:@"framebufferVertex"];fp.fragmentFunction=[library newFunctionWithName:@"framebufferFragment"];
     fp.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;fp.depthAttachmentPixelFormat=fp.stencilAttachmentPixelFormat=depthFormat;
     s.framebufferPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.framebufferPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    MTLRenderPipelineDescriptor *clear=[fp copy];
+    clear.vertexFunction=[library newFunctionWithName:@"farthestVertex"];clear.fragmentFunction=[library newFunctionWithName:@"farthestFragment"];
+    clear.colorAttachments[0].writeMask=MTLColorWriteMaskNone;
+    s.clearDepthPipeline=[s.device newRenderPipelineStateWithDescriptor:clear error:&error];
+    if(!s.clearDepthPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     if(hdTracksRequested){
         // These pipelines belong to the renderer, including the bootstrap
         // scene. Availability must not depend on a track having loaded yet.
@@ -1493,19 +1513,27 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     fp.depthAttachmentPixelFormat=fp.stencilAttachmentPixelFormat=MTLPixelFormatInvalid;
     s.presentationPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.presentationPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     MTLDepthStencilDescriptor *dd=[MTLDepthStencilDescriptor new];dd.depthCompareFunction=MTLCompareFunctionLessEqual;dd.depthWriteEnabled=YES;
-    auto stencil=[&](MTLCompareFunction compare,uint32_t mask,bool write)->id<MTLDepthStencilState>{
+    auto surfaces=[&](MTLCompareFunction compare,uint32_t read,uint32_t write)->id<MTLDepthStencilState>{
         MTLStencilDescriptor *test=[MTLStencilDescriptor new];
-        test.stencilCompareFunction=compare;test.readMask=mask;
+        test.stencilCompareFunction=compare;test.readMask=read;test.writeMask=write;
         test.depthStencilPassOperation=write?MTLStencilOperationReplace:MTLStencilOperationKeep;
-        dd.frontFaceStencil=dd.backFaceStencil=test;
+        dd.frontFaceStencil=test;dd.backFaceStencil=test;
         return [s.device newDepthStencilStateWithDescriptor:dd];
     };
-    s.depthState=stencil(MTLCompareFunctionAlways,0xff,true);
-    s.overGroundState=stencil(MTLCompareFunctionEqual,SurfaceKind,true);
+    s.depthState=surfaces(MTLCompareFunctionAlways,0xff,0xff);
+    // Anywhere but on the body of the same car. The name of a body in the
+    // lower bits stays, since a test and the value it writes are one number.
+    s.gearState=surfaces(MTLCompareFunctionNotEqual,CarSurface|0x0f,CarSurface|ReflectiveSurface);
     dd.depthWriteEnabled=NO;
-    s.overReflectionState=stencil(MTLCompareFunctionEqual,SurfaceOwner,false);
-    s.besideReflectionState=stencil(MTLCompareFunctionNotEqual,SurfaceOwner,false);
-    dd.frontFaceStencil=dd.backFaceStencil=nil;
+    s.sunkState=surfaces(MTLCompareFunctionEqual,SurfaceKind,SunkSurface);
+    // Marks and shadows belong on the ground, also where a tire stands in it.
+    s.decalState=surfaces(MTLCompareFunctionEqual,CarSurface,0);
+    s.overReflectionState=surfaces(MTLCompareFunctionEqual,SurfaceOwner,0);
+    s.besideReflectionState=surfaces(MTLCompareFunctionNotEqual,SurfaceOwner,0);
+    dd.depthWriteEnabled=YES;dd.depthCompareFunction=MTLCompareFunctionAlways;
+    s.clearSunkState=surfaces(MTLCompareFunctionEqual,SunkSurface,0);
+    dd.depthWriteEnabled=NO;dd.depthCompareFunction=MTLCompareFunctionLessEqual;
+    dd.frontFaceStencil=nil;dd.backFaceStencil=nil;
     s.blendDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
     // For backgrounds and overlays. AMD's driver crashes when it is given nil instead.
     dd.depthCompareFunction=MTLCompareFunctionAlways;s.flatDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
@@ -2117,16 +2145,17 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             if(b.instance<0)return placementAt(b.placements,worldClock.value_or(0));
             return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
         };
-        // How far behind the ground a car still counts as standing on it: 60 units
-        // of height, seen along the line of sight. One value for a whole car
-        // keeps its parts in order, also where a hilltop hides it.
+        // How far behind the ground a car still counts as standing in it: 60 units
+        // of height, seen along the line of sight. Hilltops still hide it.
         std::vector<float> reach(s.cars.size(),0.f);
+        std::vector<bool> closeBy(s.cars.size(),false);
         if(isRally)for(size_t i=0;i<s.cars.size();i++){
             float3 offset=carMatrices[i].columns[3].xyz-eye;
             float depth=(uniforms.matrix*(float4){offset.x,offset.y,offset.z,1}).w;
             reach[i]=std::clamp(60.f*depth/std::max(-offset.y,60.f),60.f,500.f);
+            closeBy[i]=depth>-1000.f && depth<20000.f;
         }
-        enum class Layer {Usual,OverGround,OverReflection};
+        enum class Layer {Usual,Again,Gear,Sunk,OverReflection};
         auto drawBatch=[&](const Batch &b,Layer layer=Layer::Usual){
             if(b.combinedGlass)return;
             if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
@@ -2139,7 +2168,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
             float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias+b.layerBias,0};
             // The gap between the layers of a window grows with a flat line of sight.
-            if(layer!=Layer::Usual)uniforms.reflectionScroll.z+=reach[(size_t)b.instance]+(layer==Layer::OverReflection?128.f:0.f);
+            if(layer==Layer::Sunk || layer==Layer::OverReflection)
+                uniforms.reflectionScroll.z+=reach[(size_t)b.instance]+(layer==Layer::OverReflection?128.f:0.f);
             if(!rear&&b.s1Reflection&&layer==Layer::Usual)s.reflectionDraws++;
             uniforms.model=batchModel(b);
             if(b.treadFace>=0){
@@ -2173,13 +2203,25 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 [e setRenderPipelineState:s.palettePipeline];
                 [e setFragmentBuffer:palette->second offset:0 atIndex:2];
             }else{
-                [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];
+                [e setRenderPipelineState:layer==Layer::Sunk?s.markPipeline:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];
             }
             const bool pane=isRally && b.overReflection;
-            [e setDepthStencilState:layer==Layer::OverGround?s.overGroundState:
-                layer==Layer::OverReflection?s.overReflectionState:pane?s.besideReflectionState:
-                (b.blend||b.decalBias)?s.blendDepthState:s.depthState];
-            [e setStencilReferenceValue:layer==Layer::OverGround||pane?surfaceOwner(b):surfaceMark(b)];
+            if(layer==Layer::Sunk){
+                [e setDepthStencilState:s.sunkState];
+                [e setStencilReferenceValue:SunkSurface];
+            }else if(layer==Layer::Gear){
+                [e setDepthStencilState:s.gearState];
+                [e setStencilReferenceValue:CarSurface|uint32_t(b.instance+1)];
+            }else if(pane){
+                [e setDepthStencilState:layer==Layer::OverReflection?s.overReflectionState:s.besideReflectionState];
+                [e setStencilReferenceValue:surfaceOwner(b)];
+            }else if(b.blend || b.decalBias){
+                [e setDepthStencilState:isRally && b.decalBias?s.decalState:s.blendDepthState];
+                [e setStencilReferenceValue:GroundSurface];
+            }else{
+                [e setDepthStencilState:s.depthState];
+                [e setStencilReferenceValue:surfaceMark(b)];
+            }
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             id<MTLSamplerState> sampler=b.s1Reflection?s.skySampler:s.sampler;
@@ -2189,10 +2231,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
             [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:s.indexBuffer indexBufferOffset:(NSUInteger)b.first*4];
         };
+        auto opaque=[&](const Batch &b){return !b.blend && !b.decalBias && !(isRally && b.gear && paintedCar(b));};
         if(capture){
             // Split the existing opaque pass at the world/actor boundary.
             // No duplicate geometry and no read/write alias with the target.
-            for(const auto &b:s.batches)if(b.instance<0 && !b.blend && !b.decalBias)drawBatch(b);
+            for(const auto &b:s.batches)if(b.instance<0 && opaque(b))drawBatch(b);
             [e endEncoding];
             auto compute=[cb computeCommandEncoder];
             if(compute){
@@ -2221,10 +2264,23 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];
             [e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];
             if(s.hdTerrainBatches)[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
-            for(const auto &b:s.batches)if(b.instance>=0 && !b.blend && !b.decalBias)drawBatch(b);
-        }else if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend&&!b.decalBias)drawBatch(b);
-        if(isRally&&(!s.livePath||s.liveNative))for(const auto &b:s.batches)
-            if(paintedCar(b)&&!b.blend&&!b.decalBias)drawBatch(b,Layer::OverGround);
+            for(const auto &b:s.batches)if(b.instance>=0 && opaque(b))drawBatch(b);
+        }else if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(opaque(b))drawBatch(b);
+        if(isRally&&(!s.livePath||s.liveNative)){
+            auto eachPart=[&](auto wanted,Layer layer){
+                for(const auto &b:s.batches)if(paintedCar(b)&&!b.blend&&!b.decalBias&&wanted(b))drawBatch(b,layer);
+            };
+            eachPart([](const Batch &b){return b.gear;},Layer::Gear);
+            // Take the ground away where a car stands in it, and draw the car
+            // once more. Dust and shadows then find its true depth.
+            auto near=[&](const Batch &b){return bool(closeBy[(size_t)b.instance]);};
+            eachPart(near,Layer::Sunk);
+            [e setRenderPipelineState:s.clearDepthPipeline];[e setDepthStencilState:s.clearSunkState];
+            [e setStencilReferenceValue:SunkSurface];[e setCullMode:MTLCullModeNone];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            eachPart([&](const Batch &b){return !b.gear && near(b);},Layer::Again);
+            eachPart([&](const Batch &b){return b.gear && near(b);},Layer::Gear);
+        }
         // Road overlays test against the opaque track, without occluding smoke.
         if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.decalBias)drawBatch(b);
         std::vector<const Batch *> transparent;

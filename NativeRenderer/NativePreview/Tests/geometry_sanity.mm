@@ -530,6 +530,10 @@ int main() {
     assert(surfaceOwner(panes[0])==surfaceOwner(glass) && surfaceOwner(hatch)!=surfaceOwner(glass));
     assert(surfaceOwner(otherCar)!=surfaceOwner(hatch) && !(surfaceMark(glass)&SceneSurface));
     assert((surfaceMark(glass)&SurfaceOwner)==surfaceOwner(glass) && (surfaceMark(glass)&SurfaceKind)==CarSurface);
+    // Wheels go anywhere but on the body of their own car, whose mark they share.
+    assert(runningGear(@"flx") && runningGear(@"fai") && !runningGear(@"fauto") && !runningGear(nil) && !runningGear(NSNull.null));
+    const uint32_t ownBody=CarSurface|uint32_t(glass.instance+1),bodyBits=CarSurface|0x0fu;
+    assert((surfaceMark(hatch)&bodyBits)==ownBody && (surfaceMark(glass)&bodyBits)==ownBody && (surfaceMark(otherCar)&bodyBits)!=ownBody);
     glass.combinedGlass=true;
     panes={tint,glass};separateWindowTint(panes);
     assert(!panes[0].overReflection);
