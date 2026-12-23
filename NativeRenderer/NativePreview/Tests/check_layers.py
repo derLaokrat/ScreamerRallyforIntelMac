@@ -7,7 +7,8 @@ stand in, the body over the wheels, and the paint of a window over its
 reflection. An authored car with the same quirks is rendered from several sides,
 with and without the layer in question, and the pictures are compared. A second
 part checks that the painted panoramas meet the ground of the original backdrop,
-and a third one that the app's own instruments show the values of a race.
+a third one that the app's own instruments show the values of a race, and a
+last one that a car with flat wheels gets round ones, with wells around them.
 No game data is involved.
 Needs a Mac with a Metal device, but no window.
 """
@@ -96,8 +97,52 @@ def car(folder, reflection=True, tint=True, wheels=True):
     mesh.write(folder, 'Screamer Rally: original Day cars', dynamic_instances=[instance], statistics={'car_instances': 1})
 
 
-def placements():
-    return [{'slot': slot, 'position': list(at), 'rotation': IDENTITY, 'wheel': False} for slot, (_, at) in enumerate(PARTS)]
+def placements(parts=PARTS):
+    return [{'slot': slot, 'position': list(at), 'rotation': IDENTITY, 'wheel': False} for slot, (_, at) in enumerate(parts)]
+
+
+# Like the cars of the game: flanks with openings cut out by their picture, and
+# for each wheel a plain block and a flat disc.
+AXLES = {'fli': (214, 103, -340), 'fri': (-214, 103, -340), 'rli': (214, 103, 360), 'rri': (-214, 103, 360)}
+WHEELED = [(name, (0, 0, 0)) for name in ('MV_mauto', 'fauto', 'rauto', 'fai')] + [
+    (part, at) for name, at in AXLES.items() for part in (name, {'fli': 'flx', 'fri': 'frx', 'rli': 'blx', 'rri': 'brx'}[name])]
+
+
+def wheeled_car(folder):
+    mesh, name, opening = Mesh(), 'scene:157', 120
+    def paint(x, y):
+        z, height = (x + .5) / 256 * 1060 - 520, 300 - (y + .5) / 64 * 260
+        return 30, 60, 200, 0 if any(math.hypot(z - at[2], height - at[1]) < opening for at in AXLES.values()) else 255
+    def disc(x, y):
+        r = math.hypot((x + .5) / 32 - 1, (y + .5) / 32 - 1)
+        return *([51] * 3 if r > .78 else [204] * 3), 255 if r < 1 else 0
+    side, wheel = mesh.texture(folder, 'car-0/textures/side.png', (256, 64), paint), mesh.texture(folder, 'car-0/textures/wheel.png', (64, 64), disc)
+    def piece(slot, corners, color=(.8, 0, 0, 1), uv=((0, 1), (1, 1), (1, 0), (0, 0)), **fields):
+        first = len(mesh.indices)
+        for four in corners:
+            mesh.quad(four, uv=uv, color=color)
+        mesh.batch(first, instance_id=name, part_slot=slot, **{'double_sided': False, **fields})
+    for sign in (1, -1):
+        for slot, z0, z1 in ((1, -520, -160), (0, -160, 200), (2, 200, 540)):
+            u0, u1 = (z0 + 520) / 1060, (z1 + 520) / 1060
+            corners, uv = [(sign * 260, 40, z0), (sign * 260, 300, z0), (sign * 260, 300, z1), (sign * 260, 40, z1)], [(u0, 1), (u0, 0), (u1, 0), (u1, 1)]
+            piece(slot, [corners[::sign]], (1, 1, 1, 1), uv[::sign], texture=side, alpha_test=True, source_material_type=64)
+    for slot, z0, z1 in ((1, -520, -160), (0, -160, 200), (2, 200, 540)):
+        piece(slot, [[(-260, 300, z0), (-260, 300, z1), (260, 300, z1), (260, 300, z0)]])
+    # Nobody may look through an opening and see the other walls from inside.
+    piece(1, [[(-260, 40, -520), (-260, 300, -520), (260, 300, -520), (260, 40, -520)]])
+    piece(2, [[(260, 40, 540), (260, 300, 540), (-260, 300, 540), (-260, 40, 540)]])
+    piece(3, [[(-120, 60, -200), (-120, 60, 200), (120, 60, 200), (120, 60, -200)]], double_sided=True, source_material_type=128)
+    for slot, (part, at) in enumerate(WHEELED):
+        x = 70 if at[0] > 0 else -70
+        square = [(x, -103, -103), (x, 103, -103), (x, 103, 103), (x, -103, 103)][::1 if x > 0 else -1]
+        if part in AXLES:
+            piece(slot, [[(x, -103, z), (x, 103, z), (0, 103, z), (0, -103, z)] for z in (-103, 103)], (.2, .2, .2, 1), double_sided=True, source_material_type=128)
+        elif slot > 3:
+            piece(slot, [square], (1, 1, 1, 1), texture=wheel, alpha_test=True, source_material_type=64)
+    instance = {'id': name, 'name': 'auto1', 'model': 1590, 'position': [0, 0, 0], 'rotation': IDENTITY,
+                'part_names': [part for part, _ in WHEELED], 'parts': placements(WHEELED)}
+    mesh.write(folder, 'Screamer Rally: six captured original car meshes', dynamic_instances=[instance], statistics={'car_instances': 1})
 
 
 def look(eye, target):
@@ -105,7 +150,16 @@ def look(eye, target):
     return camera(eye, math.atan2(x, -z), math.atan2(y, math.hypot(x, z)), MAIN)
 
 
-def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True, race=None):
+def project(view, point):
+    """Where the renderer puts a point of the world, in pixels."""
+    d = [a - b for a, b in zip(point, view['position'])]
+    right, down, forward = (sum(m * v for m, v in zip(view['rotation'][3 * n:3 * n + 3], d)) for n in range(3))
+    lens = view['projection']
+    k = HEIGHT / lens['height']
+    return (WIDTH / 2 + ((lens['cx'] - 320) + lens['fx'] * right / forward) * k, (lens['cy'] + lens['fy'] * down / forward) * k)
+
+
+def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True, race=None, parts=PARTS):
     """The state the live bridge would publish for this one picture."""
     folder.mkdir(parents=True)
     (folder / 'original.bgra').write_bytes(bytes(640 * 480 * 4))
@@ -117,7 +171,7 @@ def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True, ra
              'hidden_instance_ids': [] if shown else ['scene:157'], 'camera': view,
              'sky': {'enabled': bool(sky), 'kind': 'rally', 'ground_rgb': GROUND, 'flat_rgb': [0, 0, 0]},
              'instances': [{'id': 'scene:157', 'name': 'auto1', 'model': 1590, 'position': [0, -SUNK, 0], 'rotation': IDENTITY,
-                            'animation': 0, 'parts': placements(), 'reflection_scroll': [0, 0], 'reflection_phase': 0}],
+                            'animation': 0, 'parts': placements(parts), 'reflection_scroll': [0, 0], 'reflection_phase': 0}],
              'assets': {'epoch': 'layers', 'world_scene': str(assets / world_name / 'scene.json'),
                         'cars_scene': str(assets / car_name / 'scene.json'), **({'sky_texture': str(sky)} if sky else {})},
              'framebuffer': {'width': 640, 'height': 480, 'stride': 2560, 'format': 'bgra8', 'sequence': 1, 'path': str(folder / 'original.bgra')},
@@ -234,6 +288,24 @@ def check_instruments(name, race, picture, without):
     return found, [f'{name}: {problem}' for problem in problems]
 
 
+def check_wheels(view, picture):
+    """Rubber all around, a dark well above it, and paint again behind the arch."""
+    def share(radius, angles, test):
+        hits = []
+        for part, (x, y, z) in AXLES.items():
+            if x < 0:
+                continue
+            for angle in angles:
+                a = math.radians(angle)
+                px, py = project(view, (x + 62, y - SUNK + radius * math.sin(a), z + radius * math.cos(a)))
+                hits.append(test(picture[round(py) * WIDTH + round(px)]))
+        return round(sum(hits) / len(hits), 3)
+    found = {'rubber': share(96, range(20, 161, 5), lambda c: max(c) < 80 and max(c) - min(c) < 12 and min(c) > 30),
+             'well': share(111, range(45, 136, 5), lambda c: max(c) < 40),
+             'paint': share(134, range(20, 161, 5), lambda c: c[2] > 120 and c[0] < 60)}
+    return found, [f'wheels: {what} {value}' for what, value in found.items() if value < .9]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='Fresh folder for the pictures')
@@ -291,6 +363,13 @@ def main():
         report['instruments'][name], found = check_instruments(name, race, Picture(paths[name]), without)
         problems += found
     print('instruments', json.dumps(report['instruments'], indent=1), flush=True)
+    wheeled_car(assets / 'wheeled')
+    views = {'side': look((1500, 160, 10), (0, 160, 10)), 'behind': look((700, 420, 1300), (0, 150, 0))}
+    paths = {name: fixture(out / 'wheels' / name, assets, 'void', 'wheeled', view, parts=WHEELED) for name, view in views.items()}
+    subprocess.run([str(binary), str(shader), '--hd-tracks', *map(str, paths.values())], check=True)
+    report['wheels'], found = check_wheels(views['side'], Picture(paths['side']))
+    problems += found
+    print('wheels', json.dumps(report['wheels']), flush=True)
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     shutil.rmtree(out / 'Fonts')
     shutil.rmtree(out / 'RallyTracksHD')

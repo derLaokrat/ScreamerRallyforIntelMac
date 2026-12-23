@@ -37,6 +37,10 @@ jobs:
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/FrameMetrics.cpp -o "$RUNNER_TEMP/frame-metrics"
           "$RUNNER_TEMP/frame-metrics"
+      - name: Check the new shape of an authored car
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/CarShape.cpp -o "$RUNNER_TEMP/car-shape"
+          "$RUNNER_TEMP/car-shape"
 
   native-math:
     name: macOS projection, car motion and native geometry

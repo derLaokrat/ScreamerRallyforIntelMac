@@ -7,10 +7,10 @@ on:
         type: boolean
         default: false
       machine:
-        description: The kind of Mac for that, whichever is free
+        description: The kind of Mac, whichever is free. Disk images need one of the first two
         type: choice
-        options: [macos-15, macos-26, macos-14]
-        default: macos-15
+        options: [macos-26-intel, macos-15-intel, macos-15, macos-26, macos-14]
+        default: macos-26-intel
   push:
     branches: [intel-rally]
 permissions:
@@ -47,7 +47,7 @@ jobs:
       - name: Add small pictures to the log, for readers who cannot open the archive
         run: |
           cd "$RUNNER_TEMP/renderer"
-          { ls layers/*/full-*/wide.png layers/*/hidden-*/wide.png layers/backdrop/*/wide.png layers/instruments/*/wide.png
+          { ls layers/*/full-*/wide.png layers/*/hidden-*/wide.png layers/backdrop/*/wide.png layers/instruments/*/wide.png layers/wheels/*/wide.png
             for shots in strict/*/; do ls "$shots"*native.png | tail -1; done; } 2>/dev/null | while read -r picture; do
             sips -Z 800 -s format jpeg -s formatOptions 75 "$picture" --out "$RUNNER_TEMP/small.jpg" > /dev/null
             base64 -i "$RUNNER_TEMP/small.jpg" | fold -w 4000 | sed "s|^|PICTURE $picture |"
@@ -67,7 +67,8 @@ jobs:
   disk-image:
     if: ${{ !inputs.renderer_only }}
     # DOSBox Staging builds its own Intel release with this system's tools.
-    runs-on: macos-15-intel
+    # The newer kind serves when none of the usual one is free.
+    runs-on: ${{ inputs.machine == 'macos-26-intel' && 'macos-26-intel' || 'macos-15-intel' }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

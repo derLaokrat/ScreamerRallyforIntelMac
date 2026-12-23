@@ -81,6 +81,10 @@ The measured interval reports `held_ticks` for callbacks that kept the previous 
 
 The geometry suite also checks the [CPU stall limits](../../bridge/README.md#cpu-stalls) with publication and camera ages from the 5K Palm Town and China runs. It covers interrupted delivery, a late dashboard, a silent publisher and a return to regular updates. The private original conditions test drives the Metal encoder through a simulated stall on each game's captured scene. It verifies that holds submit no work, clear readiness and resume on the first complete update.
 
+### Cars, instruments and landscapes
+
+`check_layers.py --output FRESH_FOLDER` draws authored pictures on a GPU without a window: the painting order of a car from six sides, the ground below each panorama, the app's own race instruments with known values, and a car whose flat wheels have to become round ones with wells around them. Compile `CarShape.cpp` as C++17 and run it without a display for the shape alone.
+
 ### Frame timing
 
 Compile `FrameMetrics.cpp` as C++17 and run it without a display. The test covers

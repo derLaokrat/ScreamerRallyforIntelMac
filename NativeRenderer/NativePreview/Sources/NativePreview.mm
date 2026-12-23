@@ -27,6 +27,7 @@ using simd::float2; using simd::float3; using simd::float4; using simd::float4x4
 #include "S1Palette.hpp"
 #include "SpareGraphics.inc"
 #include "RaceHud.hpp"
+#include "RallyShape.hpp"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
@@ -549,6 +550,7 @@ static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool squ
 
 #include "RallyScenery.inc"
 #include "RaceHud.inc"
+#include "RallyCars.inc"
 
 // The optional private pack stores straight RGBA by original texture digest.
 // Texture order varies with the track, weather, player and animation state.
@@ -1080,7 +1082,7 @@ struct State {
     id<MTLSamplerState> skySampler,grandstandSampler;
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
     NSMutableArray<id<MTLTexture>> *textures;
-    NSUInteger hdCarTextures=0,hdPanes=0,hdTreads=0;
+    NSUInteger hdCarTextures=0,hdPanes=0,hdTreads=0,reshapedCars=0;
     id<MTLRenderPipelineState> glassPipeline,terrainPipeline;
     id<MTLTexture> gravel,verge;
     id<MTLSamplerState> terrainSampler;
@@ -1389,6 +1391,17 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             b.animationTextures=textureFrames(batch[@"animation_textures"],[cj[@"textures"] count],textureBase);
             if(s.batches.back().s1Reflection)s.batches.back().reflectionTextures=reflectionTextures(batch,[cj[@"textures"] count],textureBase);
         }
+        s.hdPanes=prepareRallyGlass(s.batches,firstCar,(const Vertex *)combinedVertices.bytes,
+                                    (const uint32_t *)combinedIndices.bytes,normals,installed);
+        // The windows are matched on the original corners, so the shape follows.
+        if(hdTracksRequested && [cj[@"title"] isKindOfClass:NSString.class] && [cj[@"title"] hasPrefix:@"Screamer Rally:"])
+            s.reshapedCars=reshapeRallyCars(s.batches,firstCar,cj,carBase,instances,textureBase,combinedVertices,combinedIndices,normals);
+        if(s.reshapedCars){
+            const NSUInteger total=combinedVertices.length/sizeof(Vertex),faces=combinedIndices.length/12;
+            s.vertices=total;s.carTriangles+=faces-s.triangles;s.triangles=faces;
+            s.vertexBuffer=[s.device newBufferWithBytes:combinedVertices.bytes length:combinedVertices.length options:meshStorage(s.device)];
+            s.indexBuffer=[s.device newBufferWithBytes:combinedIndices.bytes length:combinedIndices.length options:meshStorage(s.device)];
+        }
         if(!installed.empty()){
             std::set<std::pair<NSInteger,int>> faces;
             for(size_t i=firstCar;i<s.batches.size();++i){
@@ -1409,8 +1422,6 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 b.treadFace=slot;b.treadWidth=width;s.hdTreads++;
             }
         }
-        s.hdPanes=prepareRallyGlass(s.batches,firstCar,(const Vertex *)combinedVertices.bytes,
-                                    (const uint32_t *)combinedIndices.bytes,normals,installed);
         s.normalBuffer=[s.device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float) options:meshStorage(s.device)];
     }
     separateWindowTint(s.batches);
@@ -1765,7 +1776,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.hdTerrainBatches=source.hdTerrainBatches;
         s.terrainPipeline=source.terrainPipeline;s.terrainSampler=source.terrainSampler;
         s.gravel=source.gravel;s.verge=source.verge;
-        s.hdTreads=source.hdTreads;s.hdCarTextures=source.hdCarTextures;s.hdPanes=source.hdPanes;s.glassPipeline=source.glassPipeline;
+        s.hdTreads=source.hdTreads;s.reshapedCars=source.reshapedCars;s.hdCarTextures=source.hdCarTextures;s.hdPanes=source.hdPanes;s.glassPipeline=source.glassPipeline;
         s.worldClock=source.worldClock;s.carClock=source.carClock;
         s.independentParts=source.independentParts;s.articulatedCars=source.articulatedCars;s.vertices=source.vertices;s.triangles=source.triangles;s.carTriangles=source.carTriangles;s.center=source.center;s.radius=source.radius;
         s.loadedWorldScene=world;s.loadedCarsScene=cars;s.loadedAssetsEpoch=assetsEpoch;s.scenePath=world;s.carsPath=cars;
@@ -2562,6 +2573,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"hd_scene_load_ms"]=@(s.sceneLoadMs);
     result[@"hd_sky_active"]=@(s.hdSkyActive);
     result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);
+    result[@"reshaped_cars"]=@(s.reshapedCars);
     result[@"hd_car_textures"]=@(s.hdCarTextures);
     result[@"hd_tread_batches"]=@(s.hdTreads);
     result[@"hd_contact_wheels"]=@(s.contactWheels);
