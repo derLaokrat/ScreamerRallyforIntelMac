@@ -29,7 +29,7 @@ python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output /pri
 
 `check_layers.py --output /private/tmp/screamer-layers-new-check` needs no window. Rally was drawn without a depth buffer, and its models rely on that: the tires stand in the road, and the paint of a window lies partly behind its own reflection. The test renders an authored car with these quirks from six sides, with and without the layer in question, and compares whole pictures. It also checks that walls and hilltops still hide the car, and that each painted panorama meets the ground of the original backdrop below the horizon.
 
-To test a change on a hosted Mac before the whole app is built, start the Intel release workflow by hand with `renderer_only`. It keeps the log and the pictures of the renderer's checks.
+To test a change on a hosted Mac before the whole app is built, start the Intel release workflow by hand with `renderer_only`. It runs on Apple Silicon, where machines are free sooner, and keeps the log and the pictures of the renderer's checks.
 
 `check_spare_graphics.py` covers Macs with two graphics cards. A crash inside a driver leaves the card's name in `graphics-driver.txt` in the app's support folder, and the next start uses the integrated card until another version is installed. The test uses made-up cards and a driver that crashes.
 
