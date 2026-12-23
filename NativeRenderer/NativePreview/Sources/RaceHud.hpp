@@ -35,6 +35,10 @@ constexpr Color white(float a=1){return {1,1,1,a};}
 constexpr Color ink(float a=1){return {14/255.f,17/255.f,22/255.f,a};}
 constexpr Color hot(float a=1){return {1,74/255.f,36/255.f,a};}
 constexpr Color good(float a=1){return {120/255.f,220/255.f,140/255.f,a};}
+// The original's arrows: blue for a bend, red for a hard one, yellow for a fork.
+constexpr Color bend(){return {92/255.f,150/255.f,1,1};}
+constexpr Color hardBend(){return {1,80/255.f,49/255.f,1};}
+constexpr Color fork(){return {1,200/255.f,72/255.f,1};}
 
 // Matches the structure of the same name in World.metal.
 struct Quad {
@@ -196,16 +200,16 @@ constexpr float pi=3.14159265f, boxTone=.30f, dialTone=.36f;
 
 // A turn arrow in the middle of a card of 104 units.
 inline void arrow(Painter &p,float x,float y,int turn){
-    const float k=p.scale(),thick=9;const Color c=turn==HardLeft||turn==HardRight?hot():white();
+    const float k=p.scale(),thick=11;const Color c=turn==BothWays?fork():turn==HardLeft||turn==HardRight?hardBend():bend();
     auto line=[&](float side,float x0,float y0,float x1,float y1){p.line(x+side*x0*k,y+y0*k,x+side*x1*k,y+y1*k,thick,c);};
     // Drawn for a turn to the left. The other side is its reflection.
-    auto bend=[&](float side,float stem){
+    auto curve=[&](float side,float stem){
         line(side,stem,32,stem,0);
         p.arc(x+side*(stem-20)*k,y,20,thick,side>0?-.5f*pi:pi,.5f*pi,c);
         line(side,stem-20,-20,-28,-20);line(side,-30,-20,-14,-36);line(side,-30,-20,-14,-4);
     };
-    if(turn==Left||turn==Right)bend(turn==Left?1:-1,18);
-    else if(turn==BothWays){bend(1,0);bend(-1,0);}
+    if(turn==Left||turn==Right)curve(turn==Left?1:-1,18);
+    else if(turn==BothWays){curve(1,0);curve(-1,0);}
     else {
         const float side=turn==HardLeft?1:-1;
         line(side,24,32,24,-10);p.arc(x+side*3*k,y-10*k,21,thick,pi,pi,c);
@@ -291,7 +295,7 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
         const double g=std::fabs(v.gap);char seconds[16];snprintf(seconds,sizeof seconds,"%.2f",g);
         pill(v.gap<0?"−":"+",g<59.995?seconds:clock(g),Gap,v.gap<0?good():hot(),white(),ink(.55f));
     }
-    if(v.turn!=NoTurn){p.box(p.middle(-52),p.top(y),104*k,104*k,28,ink(.42f));arrow(p,p.middle(0),p.top(y+52),v.turn);y+=118;}
+    if(v.turn!=NoTurn){p.box(p.middle(-56),p.top(y),112*k,112*k,28,ink(.70f));arrow(p,p.middle(0),p.top(y+56),v.turn);y+=126;}
     if(v.countdown>=0 && v.countdown<=3)
         p.text(p.middle(0),p.top(v.mirror?520:430),v.countdown?std::to_string(v.countdown):"GO",Start,v.countdown?white():hot(),.5f);
     if(v.leaderSeen){
