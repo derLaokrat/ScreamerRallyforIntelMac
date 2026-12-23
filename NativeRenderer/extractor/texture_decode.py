@@ -34,24 +34,25 @@ def dimensions(lod, aspect):
 
 
 def rgba_pixels(raw, kind, palette=None):
-    output = bytearray()
     if kind == 5:
         if palette is None or len(palette) != 256:
             raise ValueError('Indexed8 texture requires 256 palette entries')
-        for index in raw:
+        def color(index):
             rgb = palette[index]
-            output.extend(((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255))
-    elif kind == 10:
-        for value, in struct.iter_unpack('<H', raw):
+            return (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255
+        texels = raw
+    elif kind in (10, 12):
+        def color(value):
+            if kind == 12:
+                return ((value >> 8) & 15) * 17, ((value >> 4) & 15) * 17, (value & 15) * 17, (value >> 12) * 17
             r, g, b = value >> 11, (value >> 5) & 63, value & 31
-            output.extend(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255))
-    elif kind == 12:
-        for value, in struct.iter_unpack('<H', raw):
-            output.extend((((value >> 8) & 15) * 17, ((value >> 4) & 15) * 17,
-                           (value & 15) * 17, (value >> 12) * 17))
+            return (r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255
+        texels = struct.unpack(f'<{len(raw) // 2}H', raw)
     else:
         raise ValueError(f'Unsupported original Glide texture format {kind:#x}')
-    return bytes(output)
+    # Convert each used color once instead of every pixel.
+    colors = {value: bytes(color(value)) for value in set(texels)}
+    return b''.join(map(colors.__getitem__, texels))
 
 
 def export_textures(memory, output):
@@ -81,8 +82,7 @@ def export_textures(memory, output):
             # Opaque material RGB must survive image loaders that premultiply.
             # Keyed use gets a separate variant, created only when referenced.
             opaque = bytearray(rgba)
-            for at in range(3, len(opaque), 4):
-                opaque[at] = 255
+            opaque[3::4] = b'\xff' * (len(opaque) // 4)
             rgba = bytes(opaque)
             png = png_rgba(width, height, rgba)
             name = f'textures/{record:04d}.png'
@@ -109,9 +109,8 @@ def export_keyed_variant(memory, output, original):
     palette_address = memory.pointer(address + 0xc)
     palette = [memory.rd32(palette_address + 4 * i) for i in range(256)] if kind == 5 else None
     keyed = bytearray(rgba_pixels(raw, kind, palette))
-    for at in range(0, len(keyed), 4):
-        rgb = keyed[at] << 16 | keyed[at + 1] << 8 | keyed[at + 2]
-        keyed[at + 3] = 0 if rgb == original['chroma_key'] else 255
+    keyed[3::4] = bytes(0 if rgb == original['chroma_key'] else 255 for rgb in
+                        (r << 16 | g << 8 | b for r, g, b in zip(keyed[0::4], keyed[1::4], keyed[2::4])))
     png = png_rgba(width, height, bytes(keyed))
     name = f'textures/{record:04d}-keyed.png'
     (output / name).write_bytes(png)

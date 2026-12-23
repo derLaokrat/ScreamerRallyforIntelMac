@@ -24,25 +24,38 @@ def sha(raw):return hashlib.sha256(raw).hexdigest()
 
 def lzw(packed,expected):
     require(0<expected<=MAX_ASSET_BYTES,'DAT asset extent exceeds bound')
-    output=bytearray();previous=None;bits=0;width=9
-    table=[bytes([n])for n in range(256)]+[None,None]
-    while len(output)<expected:
-        require(bits+width<=len(packed)*8,'Truncated DAT LZW')
-        offset=bits//8;code=(int.from_bytes(packed[offset:offset+3],'little')>>(bits%8))&((1<<width)-1);bits+=width
-        if code==256:
-            table=[bytes([n])for n in range(256)]+[None,None];width=9;previous=None;continue
-        if code==257:break
-        if code<len(table):
-            word=table[code];require(word is not None,'Reserved DAT LZW code')
+    # The table grows by one word per code. Local names and one running length
+    # keep this loop, which reads every archive of a race, reasonably quick.
+    letters = [bytes([i]) for i in range(256)] + [None, None]
+    words, produced, previous, bits, width = [], 0, None, 0, 9
+    table, limit, integer = letters[:], len(packed) * 8, int.from_bytes
+    while produced < expected:
+        after = bits + width
+        require(after <= limit, 'Truncated DAT LZW')
+        offset = bits >> 3
+        code = integer(packed[offset:offset+3], 'little') >> (bits & 7) & ((1 << width)-1)
+        bits = after
+        size = len(table)
+        if code < size:
+            if code == 256:
+                table, previous, width = letters[:], None, 9
+                continue
+            if code == 257:
+                break
+            word = table[code]
         else:
-            require(code==len(table)and previous is not None,'Undefined DAT LZW code');word=previous+previous[:1]
-        output.extend(word);require(len(output)<=expected,'DAT LZW overflow')
-        if previous is not None and len(table)<4096:
-            table.append(previous+word[:1])
-            if len(table)==1<<width and width<12:width+=1
-        previous=word
-    require(len(output)==expected,'DAT LZW output size differs')
-    return bytes(output)
+            require(code == size and previous is not None, 'Undefined DAT LZW code')
+            word = previous + previous[:1]
+        words.append(word)
+        produced += len(word)
+        if previous is not None and size < 4096:
+            table.append(previous + word[:1])
+            if size + 1 == 1 << width and width < 12:
+                width += 1
+        previous = word
+    require(produced<=expected,'DAT LZW overflow')
+    require(produced==expected,'DAT LZW output size differs')
+    return b''.join(words)
 
 def archive_entry(path,name):
     raw=Path(path).read_bytes();require(4<=len(raw)<=128*1024*1024,'Unsupported DAT size')
@@ -67,11 +80,12 @@ def bck_rgb565(raw):
 
 def rgba565(raw):
     require(len(raw)%2==0,'Truncated RGB565')
-    result=bytearray()
-    for c, in struct.iter_unpack('<H',raw):
+    def rgba(c):
         r=(c>>11)&31;g=(c>>5)&63;b=c&31
-        result.extend(((r<<3)|(r>>2),(g<<2)|(g>>4),(b<<3)|(b>>2),255))
-    return bytes(result)
+        return bytes(((r<<3)|(r>>2),(g<<2)|(g>>4),(b<<3)|(b>>2),255))
+    words=struct.unpack(f'<{len(raw)//2}H',raw)
+    colors={value:rgba(value) for value in set(words)}
+    return b''.join(map(colors.__getitem__,words))
 
 def png_rgba(width,height,raw):
     require(len(raw)==width*height*4,'RGBA extent differs')

@@ -1,6 +1,6 @@
 import math,struct,tempfile,unittest
 from pathlib import Path
-from sky_assets import bck_rgb565,rgba565,archive_entry
+from sky_assets import bck_rgb565,rgba565,archive_entry,lzw
 from sky_state import mapping,from_proper_rotation,rgb565
 
 class SkyTests(unittest.TestCase):
@@ -14,6 +14,12 @@ class SkyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory()as d:
             p=Path(d)/'bad.dat';p.write_bytes(bytes(40))
             with self.assertRaises(ValueError):archive_entry(p,'MAP30.BCK')
+    def test_lzw_repeats_words_and_checks_the_length(self):
+        # clear, 'A', the word being defined (258 = 'AA'), 'B', end
+        codes=(256,65,258,66,257);packed=sum(code<<9*i for i,code in enumerate(codes)).to_bytes(6,'little')
+        self.assertEqual(lzw(packed,4),b'AAAB')
+        for size in (2,5):
+            with self.assertRaises(ValueError):lzw(packed,size)
     def test_reference_horizon_and_wide_uv(self):
         plain=mapping(0,0,aspect=4/3);wide=mapping(0,0,aspect=16/9)
         self.assertAlmostEqual(plain['horizon_y'],361.2)

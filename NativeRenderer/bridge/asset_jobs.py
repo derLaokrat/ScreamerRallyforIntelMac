@@ -179,25 +179,32 @@ def run_job(directory, extractor, game_root=None):
     except OSError:
         pass
     common = ["--ram",str(directory/"ram.bin"),"--metadata",str(directory/"metadata.json")]
-    subprocess.run([sys.executable,str(extractor/"extract_track.py"),*common,"--textures",
-                    "--output",str(directory/"world")],check=True)
+    # World and cars only share the captured RAM, so one core prepares the
+    # world while this process takes care of the cars and their variants.
+    world = subprocess.Popen([sys.executable,str(extractor/"extract_track.py"),*common,"--textures",
+                              "--output",str(directory/"world")])
+    try:
+        subprocess.run([sys.executable,str(extractor/"extract_cars.py"),*common,
+                        "--output",str(directory/"cars")],check=True)
+        capture = None
+        if game_root:
+            sys.path.insert(0,str(extractor))
+            from guest_memory import Snapshot
+            from rally import prepare_live_cars
+            capture = Snapshot.load(directory / "ram.bin", directory / "metadata.json")
+            prepare_live_cars(directory, game_root, capture, game="rally")
+        variants = export_conditions(directory, game_root)
+        if world.wait():
+            raise subprocess.CalledProcessError(world.returncode, world.args)
+    finally:
+        if world.poll() is None:
+            world.terminate()
+            world.wait()
     if game_root:
-        sys.path.insert(0,str(extractor))
         from sky_assets import export_capture_sky
-        from guest_memory import Snapshot
         scene_path=directory/"world/scene.json";scene=json.loads(scene_path.read_text())
-        scene["sky"]=export_capture_sky(Snapshot((directory/"ram.bin").read_bytes(),json.loads((directory/"metadata.json").read_text())),game_root,scene_path.parent)
+        scene["sky"]=export_capture_sky(capture,game_root,scene_path.parent)
         scene_path.write_text(json.dumps(scene,indent=2)+"\n")
-    subprocess.run([sys.executable,str(extractor/"extract_cars.py"),*common,
-                    "--output",str(directory/"cars")],check=True)
-    if game_root:
-        from guest_memory import Snapshot
-        from rally import prepare_live_cars
-        capture = Snapshot.load(directory / "ram.bin", directory / "metadata.json")
-        prepare_live_cars(directory, game_root, capture, game="rally")
-    variants = export_conditions(directory, game_root)
-    if game_root:
-        sys.path.insert(0, str(extractor))
         from effect_meshes import append_effects
         append_effects(directory, variants, "rally")
 

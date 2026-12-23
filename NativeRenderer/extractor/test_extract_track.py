@@ -10,7 +10,7 @@ import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from extract_track import EXPECTED_EXE_SHA256, LINKS, TrackExtractor
+from extract_track import EXPECTED_EXE_SHA256, LINKS, TrackExtractor, shorts
 from guest_memory import Snapshot
 from texture_decode import dimensions, png_rgba, rgba_pixels
 
@@ -88,6 +88,41 @@ class ExtractionFixture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, 'Invalid vertex reference'):
                 TrackExtractor(memory).extract(Path(directory) / 'fixture', {})
+
+    def test_tables_are_read_in_blocks_up_to_their_end(self):
+        class Memory:
+            base, data = 0x1000, struct.pack('<500h', *range(1, 400), *[0] * 101)
+            size = len(data)
+            def bytes(self, address, length):
+                if not self.base <= address <= address + length <= self.base + self.size:
+                    raise ValueError('outside')
+                return self.data[address - self.base:address - self.base + length]
+        def positive(found, start):
+            return next((i for i in range(start, len(found)) if found[i] <= 0), None)
+        # Across several blocks, at the very end of memory and beyond it.
+        self.assertEqual(shorts(Memory(), 0x1000, 65536, positive), tuple(range(1, 400)))
+        self.assertEqual(shorts(Memory(), 0x1000 + 2 * 499, 65536, positive), ())
+        self.assertIsNone(shorts(Memory(), 0x1000, 399, positive))
+        with self.assertRaises(ValueError):
+            shorts(Memory(), 0x1000 + 2 * 499, 65536, lambda found, start: None)
+
+    def test_long_vertex_tables_keep_every_vertex(self):
+        _, ram, metadata = self.fixture()
+        part = 0x405000 + 0x100
+        # 100 vertices span more than one block; an x of 0x7fff ends them,
+        # while the same number in y or z is an ordinary coordinate.
+        points = [(index, 0x7fff, index - 50) for index in range(100)]
+        struct.pack_into('<301h', ram, 0x409000, *(v for point in points for v in point), 0x7fff)
+        struct.pack_into('<I', ram, part + 0x1c, 0x4000)
+        struct.pack_into('<I', ram, part + 0x24, 0)
+        struct.pack_into('<4H', ram, part + 0xb0 + 8, 0, 6 * 31, 6 * 32, 6 * 99)
+        metadata['ram_sha256'] = hashlib.sha256(ram).hexdigest()
+        extractor = TrackExtractor(Snapshot(bytes(ram), metadata))
+        extractor.read_models()
+        result = extractor.part(extractor.model(0), 0x100)
+        self.assertEqual(result['vertices'], [list(point) for point in points])
+        self.assertEqual(result['polygons'][0]['vertices'], [0, 31, 32, 99])
+        self.assertEqual(result['used'], [0, 31, 32, 99])
 
     def test_original_texture_format_channels_and_palette(self):
         self.assertEqual(rgba_pixels(bytes([1]), 5, [0, 0xff0000] + [0] * 254), b'\xff\0\0\xff')

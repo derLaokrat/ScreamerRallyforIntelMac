@@ -1,5 +1,6 @@
 """Synthetic source-format and original conversion vectors; no game assets."""
 from pathlib import Path
+import random
 import struct
 import tempfile
 import unittest
@@ -7,6 +8,33 @@ from unittest.mock import patch
 
 from original_3dfx import RawAssets, archive_entry, lzw, palette4444
 from rally import car_choices, export_night
+
+
+def packed_lzw(data):
+    """The DAT format written from its description, to read back what lzw() reads."""
+    value, at, width, table, codes = 0, 0, 9, {bytes([i]): i for i in range(256)}, 258
+    def put(code):
+        nonlocal value, at
+        value |= code << at
+        at += width
+    put(256)
+    word = b''
+    for index in range(len(data)):
+        letter = data[index:index + 1]
+        if word + letter in table:
+            word += letter
+            continue
+        put(table[word])
+        if codes < 4096:
+            table[word + letter] = codes
+            codes += 1
+            # The reader learns each word one code later than the writer.
+            if codes - 1 == 1 << width and width < 12:
+                width += 1
+        word = letter
+    if word:
+        put(table[word])
+    return value.to_bytes(at // 8 + 1, 'little')
 
 
 def texture_assets(folder, kind, pixels, palette=None):
@@ -73,6 +101,16 @@ class OriginalTextureTests(unittest.TestCase):
             lzw(bad, 1)
         with self.assertRaises(ValueError):
             lzw(b'', 16 * 1024**2 + 1)
+
+    def test_lzw_reads_every_code_width_and_a_full_table(self):
+        letters = random.Random(3)
+        for size, alphabet in ((0, 1), (1, 1), (5000, 1), (700, 256), (60000, 7), (60000, 256)):
+            with self.subTest(size=size, alphabet=alphabet):
+                data = bytes(letters.randrange(alphabet) for _ in range(size))
+                self.assertEqual(lzw(packed_lzw(data), size), data)
+        # A new clear code starts over with nine bits in the middle of a stream.
+        codes = [256, 65, 66, 256, 67, 257]
+        self.assertEqual(lzw(sum(code << 9 * i for i, code in enumerate(codes)).to_bytes(7, 'little'), 3), b'ABC')
 
     def test_dat_entry_cannot_overlap_its_directory(self):
         with tempfile.TemporaryDirectory() as folder:

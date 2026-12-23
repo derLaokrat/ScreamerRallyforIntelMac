@@ -9,11 +9,12 @@ from array import array
 from collections import Counter
 import json
 import math
+import struct
 import tempfile
 from pathlib import Path
 
 from live_parts import ROOT_SIZE, PART_SIZE, pose_fields
-from original_3dfx import RawAssets, archive_entry, png, require, rgb565, sha, unpack, write_array
+from original_3dfx import RawAssets, archive_entry, png, require, rgb565, sha, write_array
 
 EXE_SHA256 = '9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'
 SCHEMA = 'screamer-original-conditions/v1'
@@ -237,7 +238,9 @@ def export_night_cars(game_root, base_cars_path, output, *, game='rally', track_
 def export_backdrop(root, track_id, night_bit, path):
     source, provenance = archive_entry(root / f'GFX/MAP{track_id + 1}2.DAT', f'MAP{track_id + 1}{night_bit}.BCK')
     require(len(source) == 256 * 256 * 4, 'Original Rally backdrop extent differs')
-    rgba = bytes(value for at in range(0, len(source), 4) for value in (*rgb565(unpack(source, '<H', at)[0]), 255))
+    words = struct.unpack(f'<{len(source) // 2}H', source)[::2]
+    colors = {value: bytes((*rgb565(value), 255)) for value in set(words)}
+    rgba = b''.join(map(colors.__getitem__, words))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(png(256, 256, rgba))
     path.with_suffix('.json').write_text(json.dumps(provenance, indent=2) + '\n')

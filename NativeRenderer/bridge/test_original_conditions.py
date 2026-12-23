@@ -2,10 +2,12 @@
 import copy
 import json
 from pathlib import Path
+import subprocess
 import tempfile
+import time
 import unittest
 
-from asset_jobs import export_conditions, validate_conditions
+from asset_jobs import export_conditions, run_job, validate_conditions
 
 
 class OriginalVariantPublication(unittest.TestCase):
@@ -71,6 +73,45 @@ class OriginalVariantPublication(unittest.TestCase):
             self.assertFalse(result['night']['available'])
             self.assertEqual(world.read_bytes(), before)
             self.assertEqual(json.loads((folder / 'condition-variants.json').read_text()), result)
+
+
+class ParallelJob(unittest.TestCase):
+    """World and cars are prepared side by side, and one failure ends both."""
+    WAITS = """import pathlib, sys, time
+folder = pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).parent
+(folder / (pathlib.Path(__file__).stem + '.started')).touch()
+other = folder / {other!r}
+limit = time.monotonic() + 20
+while not other.exists():
+    if time.monotonic() > limit: sys.exit(9)
+    time.sleep(.01)
+{then}
+"""
+
+    def run_with(self, world, cars):
+        with tempfile.TemporaryDirectory() as name:
+            job, tools = Path(name) / 'job', Path(name) / 'tools'
+            job.mkdir()
+            tools.mkdir()
+            for file in ('ram.bin', 'metadata.json'):
+                (job / file).write_bytes(b'{}')
+            (tools / 'extract_track.py').write_text(self.WAITS.format(other='extract_cars.started', then=world))
+            (tools / 'extract_cars.py').write_text(self.WAITS.format(other='extract_track.started', then=cars))
+            started = time.monotonic()
+            run_job(job, tools)
+            self.assertTrue((job / 'condition-variants.json').is_file())
+            return time.monotonic() - started
+
+    def test_both_halves_run_at_the_same_time(self):
+        self.run_with('', '')
+
+    def test_a_failed_half_fails_the_race(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_with('sys.exit(3)', '')
+        started = time.monotonic()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_with('time.sleep(60)', 'sys.exit(3)')
+        self.assertLess(time.monotonic() - started, 30, 'the world has to stop with the cars')
 
 
 if __name__ == '__main__':

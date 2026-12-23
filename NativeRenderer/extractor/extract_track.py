@@ -58,6 +58,24 @@ def triple(reader, address, method='i32'):
     return [read(address + width * i) for i in range(3)]
 
 
+def shorts(reader, address, limit, ends):
+    """Signed 16-bit values from address up to the first that ends the table.
+
+    ends tells from the values read so far where the table stops, or returns
+    None to read on. Reading in blocks keeps the long model tables quick.
+    """
+    values = ()
+    while len(values) < limit:
+        at = address + 2 * len(values)
+        count = min(96, limit - len(values), max(1, (reader.base + reader.size - at) // 2))
+        start = len(values)
+        values += struct.unpack(f'<{count}h', reader.bytes(at, 2 * count))
+        stop = ends(values, start)
+        if stop is not None:
+            return values[:stop]
+    return None
+
+
 def rotation(angles):
     # Row-major local->parent matrix. World is left-handed, with Y increasing up.
     a, b, c = [(angle & 2047) * math.tau / 2048 for angle in angles]
@@ -68,8 +86,8 @@ def rotation(angles):
 
 
 def apply_transform(matrix, translation, point):
-    return [sum(matrix[row][column] * point[column] for column in range(3)) + translation[row]
-            for row in range(3)]
+    x, y, z = point
+    return [row[0] * x + row[1] * y + row[2] * z + offset for row, offset in zip(matrix, translation)]
 
 
 def color565(value):
@@ -187,48 +205,45 @@ class TrackExtractor:
         if not r.readable(address, 0x78):
             raise ValueError(f'Part header at {address:#x} is not readable')
         vertex_address = model['address'] + r.rd32(address + 0x1c)
-        vertices = []
-        for index in range(MAX_VERTICES_PER_PART):
-            at = vertex_address + 6 * index
-            x = r.i16(at)
-            if x == 0x7fff:
-                break
-            vertices.append([x, r.i16(at + 2), r.i16(at + 4)])
-        else:
+        # Three values a vertex, up to an x of 0x7fff.
+        values = shorts(r, vertex_address, 3 * MAX_VERTICES_PER_PART, lambda found, start: next(
+            (i for i in range(start - start % 3 + (3 if start % 3 else 0), len(found), 3) if found[i] == 0x7fff), None))
+        if values is None:
             raise ValueError(f'Unterminated vertex table at {vertex_address:#x}')
+        vertices = [list(values[i:i + 3]) for i in range(0, len(values), 3)]
         orders = [r.rd32(address + 0x28 + 4 * i) for i in range(16)]
         polygon_addresses = set()
         for offset in orders:
             if not offset:
                 continue
-            for index in range(MAX_POLYGON_ORDER):
-                value = r.i16(address + offset + 2 * index)
-                if value <= 0:
-                    break
-                polygon_addresses.add(address + value)
-            else:
+            order = shorts(r, address + offset, MAX_POLYGON_ORDER, lambda found, start: next(
+                (i for i in range(start, len(found)) if found[i] <= 0), None))
+            if order is None:
                 raise ValueError(f'Unterminated polygon order at {address + offset:#x}')
+            polygon_addresses.update(address + value for value in order)
         polygons = []
         for record in sorted(polygon_addresses):
-            n = r.rd16(record + 6)
+            color, material, n = struct.unpack('<HhH', r.bytes(record + 2, 6))
             if not 3 <= n <= 64:
                 raise ValueError(f'Invalid polygon vertex count {n} at {record:#x}')
-            offsets = [r.rd16(record + 8 + 2 * i) for i in range(n)]
+            offsets = struct.unpack(f'<{n}H', r.bytes(record + 8, 2 * n))
             if any(value % 6 or value // 6 >= len(vertices) for value in offsets):
                 raise ValueError(f'Invalid vertex reference in polygon {record:#x}')
             indices = [value // 6 for value in offsets]
-            polygons.append({'address': record, 'material': r.i16(record + 4),
+            polygons.append({'address': record, 'material': material,
                              'vertices': indices,
                              'double_sided': bool(world_motion and world_motion.polygon_double_sided(
                                  vertices, indices, triple(r, record + 0x14))),
-                             'color565': r.rd16(record + 2)})
+                             'color565': color})
         uv_offset = r.rd32(address + 0x24)
         uv_address = model['address'] + uv_offset
         has_uv = bool(uv_offset) and r.readable(uv_address, len(vertices) * 6)
-        uv = [[r.i16(uv_address + 6 * i) / 256, r.i16(uv_address + 6 * i + 2) / 256]
-              if has_uv else [0.0, 0.0] for i in range(len(vertices))]
+        texels = struct.unpack(f'<{3 * len(vertices)}h', r.bytes(uv_address, 6 * len(vertices))) if has_uv else ()
+        uv = ([[u / 256, v / 256] for u, v in zip(texels[0::3], texels[1::3])] if has_uv
+              else [[0.0, 0.0] for _ in vertices])
         name = r.bytes(address + 0x68, 16).split(b'\0')[0].decode('ascii', errors='replace')
-        result = dict(address=address, vertices=vertices, uv=uv, polygons=polygons, name=name)
+        result = dict(address=address, vertices=vertices, uv=uv, polygons=polygons, name=name,
+                      used=sorted({index for polygon in polygons for index in polygon['vertices']}))
         self.parts[key] = result
         self.counts['unique_parts'] += 1
         self.counts['unique_part_vertices'] += len(vertices)
@@ -361,6 +376,13 @@ class TrackExtractor:
             world_vertices = [apply_transform(object_rotation, obj['position'],
                                              apply_transform(part_rotation, translation, vertex))
                               for vertex in part['vertices']]
+            used = [world_vertices[index] for index in part['used']]
+            if not all(math.isfinite(value) and abs(value) < 10000000 for position in used for value in position):
+                raise ValueError(f'Implausible transformed vertex in object {obj["id"]}')
+            for axis, values in enumerate(zip(*used)):
+                self.bounds_min[axis] = min(self.bounds_min[axis], min(values))
+                self.bounds_max[axis] = max(self.bounds_max[axis], max(values))
+            corners = [point + uv for point, uv in zip(part['vertices'] if placements else world_vertices, part['uv'])]
             for polygon in part['polygons']:
                 material = self.material(model, polygon['material'])
                 mode = material['mode']
@@ -386,14 +408,7 @@ class TrackExtractor:
                 if start + len(polygon['vertices']) > MAX_OUTPUT_VERTICES:
                     raise ValueError('Output exceeds the bounded three-million-vertex budget')
                 for index in polygon['vertices']:
-                    position = world_vertices[index]
-                    if not all(math.isfinite(value) and abs(value) < 10000000 for value in position):
-                        raise ValueError(f'Implausible transformed vertex in object {obj["id"]}')
-                    point = part['vertices'][index] if placements else position
-                    self.vertices.extend(point + part['uv'][index] + rgba)
-                    for axis in range(3):
-                        self.bounds_min[axis] = min(self.bounds_min[axis], position[axis])
-                        self.bounds_max[axis] = max(self.bounds_max[axis], position[axis])
+                    self.vertices.extend(corners[index] + rgba)
                 double_sided = is_world and polygon['double_sided']
                 batch_key = (material['address'], texture, self.current_instance_id, double_sided,
                              (obj['id'], slot) if placements else None, obj['animation'] if animated else None)

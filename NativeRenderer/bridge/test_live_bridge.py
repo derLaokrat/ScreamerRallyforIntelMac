@@ -1,11 +1,13 @@
 """Synthetic bridge safety tests: no emulator, network, keys or user files."""
 import base64
+import io
 import json
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -394,6 +396,40 @@ class StateRegressionTests(unittest.TestCase):
         self.assertEqual(value["mode"],"race")
         self.assertEqual(value["assets"]["world_scene"],self.session.assets["scene"])
         self.assertEqual(value["assets"]["cars_scene"],self.session.assets["cars"])
+    def test_notice_explains_why_a_race_shows_the_original_picture(self):
+        s=self.session
+        def notice(pose=None,stamp=1_010_000_000):
+            with patch("live_bridge.now_ns",return_value=stamp):return s.state(pose)["renderer_notice"]
+        self.assertIsNone(notice(self.pose))
+        self.assertIsNone(notice(self.pose,stamp=1_200_000_000))  # paused, HD is ready
+        s.assets=None
+        self.assertIn("Preparing",notice(self.pose))
+        self.assertIn("Preparing",notice(self.pose,stamp=1_200_000_000))
+        self.assertIsNone(notice(dict(self.pose,flags=0x81)))  # demonstration
+        self.assertIsNone(notice(dict(self.pose,status="menu")))
+        s.assets={"epoch":"an earlier race"}
+        self.assertIn("Preparing",notice(self.pose))
+        s.jobs.error="Asset extraction exited 1"
+        self.assertIn("could not be prepared",notice(self.pose))
+        s.race_epoch=None
+        self.assertIsNone(notice(self.pose))
+    def test_lasting_read_errors_are_shown_and_logged_once(self):
+        s=self.session;s.assets=None;now=time.monotonic()
+        log=io.StringIO()
+        with patch("sys.stdout",log):
+            s.last_error="Frame capture timestamp is outside the request"
+            s.note_error(now-1)
+            self.assertIn("Preparing",s.state(self.pose)["renderer_notice"])
+            s.error_since=now-4;s.note_error(now);s.note_error(now+1)
+            self.assertIn("outside the request",s.state(self.pose)["renderer_notice"])
+            self.assertIn("outside the request",s.state({"status":"loading"})["renderer_notice"])
+            frame,s.frame=s.frame,None  # still starting, nothing to explain yet
+            self.assertIsNone(s.state({"status":"loading"})["renderer_notice"])
+            s.frame=frame
+            # A single good reading ends it.
+            s.last_error=None;s.note_error(now+2)
+            self.assertIsNone(s.state({"status":"menu"})["renderer_notice"])
+        self.assertEqual(log.getvalue().count("outside the request"),1)
     def test_scenery_is_hidden_only_while_the_app_draws_the_race(self):
         s=self.session
         s.input.native_requested,s.input.native_seen=True,50

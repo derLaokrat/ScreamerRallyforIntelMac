@@ -36,34 +36,38 @@ def sha(data):
 
 def lzw(data, expected):
     require(0 <= expected <= 16 * 1024**2, 'Original asset exceeds decode bound')
-    output, previous, bits, width = bytearray(), None, 0, 9
-    table = [bytes([i]) for i in range(256)] + [None, None]
-    while len(output) < expected:
-        require(bits + width <= len(data) * 8, 'Truncated original LZW')
-        offset = bits // 8
-        code = (int.from_bytes(data[offset:offset+3], 'little') >> (bits % 8)) & ((1 << width)-1)
-        bits += width
-        if code == 256:
-            table = [bytes([i]) for i in range(256)] + [None, None]
-            previous, width = None, 9
-            continue
-        if code == 257:
-            break
-        if code < len(table):
+    # The table grows by one word per code. Local names and one running length
+    # keep this loop, which reads every archive of a race, reasonably quick.
+    letters = [bytes([i]) for i in range(256)] + [None, None]
+    words, produced, previous, bits, width = [], 0, None, 0, 9
+    table, limit, integer = letters[:], len(data) * 8, int.from_bytes
+    while produced < expected:
+        after = bits + width
+        require(after <= limit, 'Truncated original LZW')
+        offset = bits >> 3
+        code = integer(data[offset:offset+3], 'little') >> (bits & 7) & ((1 << width)-1)
+        bits = after
+        size = len(table)
+        if code < size:
+            if code == 256:
+                table, previous, width = letters[:], None, 9
+                continue
+            if code == 257:
+                break
             word = table[code]
-            require(word is not None, 'Reserved original LZW code')
         else:
-            require(code == len(table) and previous is not None, 'Undefined original LZW code')
+            require(code == size and previous is not None, 'Undefined original LZW code')
             word = previous + previous[:1]
-        output.extend(word)
-        require(len(output) <= expected, 'Original LZW overflow')
-        if previous is not None and len(table) < 4096:
+        words.append(word)
+        produced += len(word)
+        if previous is not None and size < 4096:
             table.append(previous + word[:1])
-            if len(table) == 1 << width and width < 12:
+            if size + 1 == 1 << width and width < 12:
                 width += 1
         previous = word
-    require(len(output) == expected, 'Original asset decode length differs')
-    return bytes(output)
+    require(produced <= expected, 'Original LZW overflow')
+    require(produced == expected, 'Original asset decode length differs')
+    return b''.join(words)
 
 
 def archive_entry(path, name):
@@ -264,18 +268,19 @@ class RawAssets:
         pointer=frames[index];w,h=material['width'],material['height']
         key=(material['offset'],pointer,w,h)
         if key in self.texture_ids:return self.texture_ids[key]
-        pixels=bytes(v for y in range(h) for v in self.mlb[pointer+y*256:pointer+y*256+w])
+        pixels=b''.join(self.mlb[pointer+y*256:pointer+y*256+w] for y in range(h))
         palette_at=8+material['palette_offset']
         palette=unpack(self.hic,'<256H',palette_at)
         kind,mode=material['type'],material['mode'];grey=mode==7 and any(0x30<=v<0x40 for v in pixels)
         if grey:material['blend_mode']='modulate2x'
-        rgba=bytearray()
         indexed=mode in (0,1,4) and w*h>1024
-        for value in pixels:
+        # Convert each used palette entry once instead of every pixel.
+        colors=[None]*256
+        for value in set(pixels):
             if grey:
-                n=min(31,(value&15)+17);rgba.extend((*rgb565((n<<11)|(n<<6)|n),255))
+                n=min(31,(value&15)+17);texel=(*rgb565((n<<11)|(n<<6)|n),255)
             elif mode==6:
-                rgba.extend(rgba4444(0 if value==0 else palette4444(palette[value],6 if value>=0xf0 else 15)))
+                texel=rgba4444(0 if value==0 else palette4444(palette[value],6 if value>=0xf0 else 15))
             elif mode==7:
                 if value==0:color=0
                 elif value<0x30:
@@ -283,11 +288,13 @@ class RawAssets:
                     color=((value&15)<<12)|(rgb&0xfff)
                 elif value<0x60:color=((value&15)<<12)|0xfff
                 else:color=palette4444(palette[value])
-                rgba.extend(rgba4444(color))
+                texel=rgba4444(color)
             else:
                 rgb=rgb565(palette[value],indexed)
-                rgba.extend((*rgb,0 if mode in (1,3) and palette[value]==palette[0] else 255))
-        encoded=png(w,h,bytes(rgba));ident=len(self.textures);relative=f'textures/{ident:04d}.png'
+                texel=(*rgb,0 if mode in (1,3) and palette[value]==palette[0] else 255)
+            colors[value]=bytes(texel)
+        rgba=b''.join(map(colors.__getitem__,pixels))
+        encoded=png(w,h,rgba);ident=len(self.textures);relative=f'textures/{ident:04d}.png'
         (self.output/relative).write_bytes(encoded)
         self.texture_ids[key]=ident
         self.textures.append({'path':relative,'width':w,'height':h,'sha256':sha(encoded),

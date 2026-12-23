@@ -50,6 +50,7 @@ CAR_SIZE=0xCC8
 MAX_CLOCK_INTERVAL_NS=150_000_000
 # Observed at 0x1436DC in an original two-player China race (two stacked views).
 SPLIT_SCREEN=0x40
+NOTICE_AFTER=3.
 SPLIT_ROWS=200
 
 
@@ -406,6 +407,8 @@ class PoseFeed:
 
 
 class Session:
+    error_since=logged_error=None
+
     def __init__(self,args):
         self.args=args;self.epoch=uuid.uuid4().hex;self.seq=0;self.stop=False
         self.diagnostic_native_attract=bool(getattr(args,"diagnostic_native_attract",False))
@@ -501,6 +504,26 @@ class Session:
                            or now-self.frame["capture_ns"]>=DISPLAY_MAX_AGE_NS//2):
             self.poll_frame(time.monotonic())
 
+    def note_error(self,now):
+        """Remember how long a problem has kept the scene away, and log it once."""
+        if not self.last_error:
+            self.error_since=None
+            return
+        if self.error_since is None:self.error_since=now
+        if now-self.error_since>=NOTICE_AFTER and self.last_error!=self.logged_error:
+            self.logged_error=self.last_error
+            print(f"No scene for {NOTICE_AFTER:g} seconds: {self.last_error}",flush=True)
+
+    def notice(self,ready,pose):
+        """Tell the player why a race still shows the original picture."""
+        if ready or self.stop:return None
+        if self.frame and self.error_since is not None and time.monotonic()-self.error_since>=NOTICE_AFTER:
+            return f"No HD view: {self.last_error}"[:200]
+        if pose.get("status")!="race" or pose.get("flags",0)&0x80 or self.race_epoch is None:return None
+        if self.jobs.error:return "No HD view: this race could not be prepared"
+        if not self.assets or self.assets["epoch"]!=self.race_epoch:return "Preparing the HD view\u2026"
+        return None
+
     def state(self,pose=None):
         now=now_ns();pose=pose or self.last_pose or {}
         phase=pose.get("status","loading" if self.layout else "offline")
@@ -544,6 +567,7 @@ class Session:
                           "observed_race_seconds":self.feed.active_race_ns/1e9 if self.feed else 0,
                           "observed_clock_transitions":self.feed.clock_transitions if self.feed else 0,
                           "observed_clock_transitions_hz":self.feed.clock_transitions/(self.feed.active_race_ns/1e9) if self.feed and self.feed.active_race_ns else 0},
+               "renderer_notice":self.notice(ready,pose),
                "asset_error":self.jobs.error,"error":self.last_error}
         # These flags only allow the renderer to leave its last presentation
         # untouched. Never renew the timestamp, assets or HUD of a stale pose.
@@ -663,6 +687,7 @@ class Session:
                         self.assets=None
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     self.last_error=str(error)
+                self.note_error(now)
                 if (self.last_pose or {}).get("status")=="race":self.refresh_after_wait()
                 self.seq+=1;atomic_json(self.args.state,self.state())
                 due+=1/self.args.poll_hz
