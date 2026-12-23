@@ -110,10 +110,10 @@ The sky and the reflected sky use the same bank. Fog suppresses both.
 | Local course | Scenery | Surface artwork |
 | --- | --- | --- |
 | 0 | Rolling hills | Heather and dry stone |
-| 1 | Alpine skyline | Snow and granite |
+| 1 | Swedish forest hills | Snow and granite |
 | 2 | Karst peaks | Courtyard, forest, trees and spectators |
-| 3 | Canadian Rockies | Spruce and golden cliffs |
-| 4 | Lowland farms | Hedges and stucco |
+| 3 | Canadian Rockies | Spruce and grey cliffs |
+| 4 | Tuscan hills | Hedges and stucco |
 | 5 | Desert mesas | Sand and layered sandstone |
 | 6 | Stadium | Asphalt and galvanized steel |
 
