@@ -26,8 +26,8 @@ SUNK = 45  # how deep the tires stand in the road
 TINT, OPACITY = (20, 40, 60), 150
 PARTS = [('body', (0, 0, 0)), ('hatch', (0, 0, 0)), ('fli', (300, 110, -340)), ('fri', (-300, 110, -340)),
          ('rli', (300, 110, 360)), ('rri', (-300, 110, 360))]
-# Clockwise as seen from outside, like every front face. One corner of each
-# pane is bent, so that the two layers split it into different triangles.
+# Seen from outside, starting at the upper left. One corner of each pane is
+# bent, so that the two layers split it into different triangles.
 PANES = {'windshield': (0, [(200, 400, -180), (-200, 400, -215), (-220, 250, -380), (220, 250, -380)]),
          'right': (0, [(215, 400, 250), (215, 400, -150), (255, 250, -250), (235, 250, 300)]),
          'left': (0, [(-215, 400, -150), (-215, 400, 250), (-235, 250, 300), (-255, 250, -250)]),
@@ -69,6 +69,9 @@ def car(folder, reflection=True, tint=True):
         for side, (slot, corners) in PANES.items():
             if not wanted:
                 continue
+            # The game's world is left-handed, so its pictures mirror these
+            # corners. Front faces have to be clockwise on the screen.
+            corners = corners[::-1]
             if kind == 'reflection':
                 # All reflections belong to the body, also that of the hatch.
                 part(0, lambda: mesh.quad(corners, (0, 0, 1)), texture=shine, source_material_type=160, double_sided=False,
