@@ -30,6 +30,7 @@ from live_effects import LiveEffects, EffectsSceneChanged
 from live_mirror import LiveMirror, FOLLOWED, HEIGHT, MODE, MIRROR_SIZE
 from live_display import DISPLAY_MAX_AGE_NS, fresh_display
 import original_draw_distance
+import race_hud
 import sky_state
 from hud_layers import HudPublisher, MIRROR
 from overlay_api import paired_display
@@ -136,6 +137,7 @@ class PoseFeed:
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
         self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
+        self.lap_lengths=[]
         self.visibility=ViewVisibility(RAM_SIZE)
         self.mirror=None
         self.epoch_key=None
@@ -174,7 +176,11 @@ class PoseFeed:
                 result.extend(self.mirror.ranges())
         result += sky_state.ranges(self.layout)
         result += original_draw_distance.ranges(self.layout,'screamerrally')
-        return result
+        result += race_hud.ranges(self.layout)
+        # Two readers may start at the same address. The longer range serves both.
+        longest={}
+        for address,size in result:longest[address]=max(size,longest.get(address,0))
+        return list(longest.items())
 
     def paired_camera(self,value,data):
         """Use one frame-wait batch for both cameras, followed cars and poses."""
@@ -281,7 +287,7 @@ class PoseFeed:
         value["animation_clock"] = struct.unpack("<I", data[self.layout.link(ANIMATION_CLOCK, 4)])[0] & 0xffff
         value["sky"]=sky_state.state(self.layout,data)
         value["original_draw_distance"]=original_draw_distance.distance(self.layout,data,'screamerrally')
-        value["player_telemetry"]=None
+        value["player_telemetry"]=value["race_hud"]=None
         split=bool(flags_value&SPLIT_SCREEN)
         second=None
         if split and self.allow_split and self.api.native_batch and phase=="race" and not flags_value&0x80:
@@ -318,6 +324,7 @@ class PoseFeed:
             self.invalidate();value["cache_generation"]=self.cache_generation
             return value
         value["camera_mode"]=struct.unpack("<I",data[self.owner+0xAE4])[0]
+        value["race_hud"]=race_hud.read(self.layout,data,data[a["cars"]],car_count,flags_value,value["camera_mode"],self.lap_lengths)
         camera_data=data[self.camera_address]
         angles=struct.unpack_from("<3i",camera_data);position=struct.unpack_from("<3i",camera_data,12)
         if any(abs(angle)>2048*1024 for angle in angles):raise NotReady("Camera state is changing")
@@ -401,6 +408,7 @@ class PoseFeed:
         self.effects = LiveEffects(memory, "rally")
         self.visibility.prime(memory, owner, self.effects.shadows)
         self.mirror = LiveMirror(memory, "rally", owner, cars, self.effects)
+        self.lap_lengths=race_hud.lap_lengths(memory)
         self.second_owner=second
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
@@ -539,6 +547,9 @@ class Session:
         ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
                    and fresh_display(self.frame,self.overlay_metadata,now))
         self.presenting=ready and not split
+        # The app replaces the original overlay only while it asks for that, and
+        # only with values: without them everything stays in the picture.
+        own_instruments=bool(self.input.own_instruments and not split and pose.get("race_hud"))
         assets=dict(self.assets) if ready else None
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))
@@ -551,6 +562,7 @@ class Session:
                "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"is_split_screen":split,"race_flags":pose.get("flags"),
                "diagnostic_native_attract":self.diagnostic_native_attract,
                "race_state":pose.get("race_state"),"player_telemetry":pose.get("player_telemetry"),
+               "race_hud":pose.get("race_hud") if ready and own_instruments else None,
                "camera_mode":pose.get("camera_mode"),"mirror_camera":pose.get("mirror_camera"),
                "second_camera":pose.get("second_camera") if split and ready else None,
                "animation_clock":pose.get("animation_clock", 0),
@@ -591,7 +603,8 @@ class Session:
         if ready and self.overlay_raw is not None and self.overlay_metadata is not None:
             value["hud"]=self.hud_publisher.publish(self.overlay_raw,self.overlay_metadata,
                 mirror_enabled=not split and pose.get("mirror_enabled",False),
-                camera_mode=pose.get("camera_mode"),edge_anchors=not split)
+                camera_mode=pose.get("camera_mode"),edge_anchors=not split,instruments=not own_instruments,
+                replay=bool(own_instruments and pose["race_hud"]["replay"]))
         return value
 
     def input_loop(self):

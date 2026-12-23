@@ -12,7 +12,7 @@ def main():
     app=root/'FullscreenRegression.app';binary=app/'Contents/MacOS/FullscreenRegression';binary.parent.mkdir(parents=True)
     (app/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'local.screamer.fullscreen-regression','CFBundleName':'FullscreenRegression','CFBundleExecutable':'FullscreenRegression','NSHighResolutionCapable':True,'LSMinimumSystemVersion':'14.0','NSPrincipalClass':'NSApplication'}))
     harness=Path(__file__).with_name('ProductionFullscreenRegression.mm')
-    command=['xcrun','clang++','-std=c++17','-O1','-fobjc-arc','-mmacosx-version-min=14.0','-DPREVIEW_SOURCE_FILE="'+str(source)+'"','-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',str(harness),'-o',str(binary)]
+    command=['xcrun','clang++','-std=c++17','-O1','-fobjc-arc','-mmacosx-version-min=14.0','-DPREVIEW_SOURCE_FILE="'+str(source)+'"','-framework','AppKit','-framework','CoreText','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',str(harness),'-o',str(binary)]
     (root/'compile-command.json').write_text(json.dumps(command,indent=2)+'\n');subprocess.run(command,check=True)
     if a.compile_only:print(binary);return
     args=[str(binary),'--scene',str(scene),'--shader',str(shader),'--log',str(root/'geometry.jsonl'),'--report',str(root/'performance.json')]

@@ -10,7 +10,7 @@ def main():
         binary=Path(folder)/'geometry-check'
         subprocess.run(['xcrun','clang++','-std=c++17','-fobjc-arc','-mmacosx-version-min=12.0',
             '-DPREVIEW_SOURCE_FILE="'+str(source)+'"',str(root/'geometry_sanity.mm'),'-o',str(binary),
-            '-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore'],check=True)
+            '-framework','AppKit','-framework','CoreText','-framework','Metal','-framework','MetalKit','-framework','QuartzCore'],check=True)
         subprocess.run([str(binary)],check=True)
         tools=root.parents[1]/'Tools/RallyTextures'
         panel_test=Path(folder)/'panel-check'

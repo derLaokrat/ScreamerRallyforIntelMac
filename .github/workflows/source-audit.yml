@@ -52,14 +52,14 @@ jobs:
         run: |
           xcrun clang++ -std=c++17 -arch arm64 -fobjc-arc -mmacosx-version-min=12.0 \
             -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Sources/NativePreview.mm \
-            -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+            -framework AppKit -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore \
             -o "$RUNNER_TEMP/preview-arm64"
           test "$(lipo -archs "$RUNNER_TEMP/preview-arm64")" = arm64
       - name: Compile private frame comparison harness without game assets
         run: |
           xcrun clang++ -std=c++17 -fobjc-arc -Wall -Wextra -Werror \
             NativeRenderer/NativePreview/Tests/CaptureRegression.mm \
-            -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+            -framework AppKit -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore \
             -o "$RUNNER_TEMP/capture-regression"
       - name: Check camera projection, chassis and wheel transforms
         run: python3 NativeRenderer/bridge/verify_metal_contract.py --report "$RUNNER_TEMP/contract.json"
@@ -72,6 +72,6 @@ jobs:
           xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=12.0 \
             "-DPREVIEW_SOURCE_FILE=\"$PWD/NativeRenderer/NativePreview/Sources/NativePreview.mm\"" \
             NativeRenderer/NativePreview/Tests/SupportDirectoryRegression.mm \
-            -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+            -framework AppKit -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore \
             -o "$RUNNER_TEMP/support-directories"
           "$RUNNER_TEMP/support-directories"

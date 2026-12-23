@@ -41,6 +41,7 @@ class InputLease:
         self.sequence = -1
         self.error = None
         self.native_requested, self.native_seen = False, float("-inf")
+        self.own_instruments = False
 
     def draws_scenery(self, now):
         """True while the app shows its own scenery instead of the original one.
@@ -84,6 +85,7 @@ class InputLease:
                 self.counts, self.focused = parsed_counts, value["focused"]
                 self.held = keys if self.focused else set()
                 self.native_requested = value.get("native_render_requested") is True
+                self.own_instruments = value.get("own_instruments") is True
                 if value.get("native_renderer_ready") is True:
                     self.native_seen = now
                 if not self.focused:

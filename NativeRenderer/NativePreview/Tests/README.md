@@ -64,7 +64,7 @@ out="$PWD/NativeRenderer/build-car-check"
 mkdir -p "$out"
 xcrun clang++ -std=c++17 -fobjc-arc -O2 -Wall -Wextra -Werror \
   "-DPREVIEW_SOURCE_FILE=\"$src/Sources/NativePreview.mm\"" \
-  -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore \
+  -framework AppKit -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore \
   "$src/Tests/CarMotionRegression.mm" -o "$out/check"
 "$out/check" "$FIXTURE" "$src/Sources/World.metal"
 ```

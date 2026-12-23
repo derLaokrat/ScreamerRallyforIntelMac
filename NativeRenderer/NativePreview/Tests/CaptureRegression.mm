@@ -53,6 +53,7 @@ static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame f
     double deadline = nowSeconds() + 10;
     do {
         frame.sampleAt = frame.publishedAt = frame.pose.t = nowSeconds();
+        s.race.last = 0;  // no needle on its way from the picture before
         frame.seq++;
         {
             std::lock_guard<std::mutex> guard(s.liveLock);

@@ -22,8 +22,10 @@ def main():
  if app.exists():raise SystemExit('Use a fresh output folder; refusing to replace an existing app')
  content=app/'Contents';(content/'MacOS').mkdir(parents=True);(content/'Resources').mkdir()
  symbols='-ffile-prefix-map='+str(root)+'=.' if a.release else '-g'
- run('xcrun','clang++','-std=c++17','-arch',os.environ.get('SCREAMER_ARCH','arm64'),'-mmacosx-version-min=12.0','-fobjc-arc','-O2',symbols,'-Wall','-Wextra','-Werror','-framework','AppKit','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',root/'Sources/NativePreview.mm','-o',content/'MacOS/RallyMetalPreview')
+ run('xcrun','clang++','-std=c++17','-arch',os.environ.get('SCREAMER_ARCH','arm64'),'-mmacosx-version-min=12.0','-fobjc-arc','-O2',symbols,'-Wall','-Wextra','-Werror','-framework','AppKit','-framework','CoreText','-framework','Metal','-framework','MetalKit','-framework','QuartzCore',root/'Sources/NativePreview.mm','-o',content/'MacOS/RallyMetalPreview')
  shutil.copyfile(root/'Sources/World.metal',content/'Resources/World.metal')
+ # Manrope for the race instruments, with its licence.
+ shutil.copytree(root/'Fonts',content/'Resources/Fonts')
  if a.scene_dir:
   if not (a.scene_dir/'scene.json').is_file():raise SystemExit('Scene directory has no scene.json')
   shutil.copytree(a.scene_dir,content/'Resources/Scene')

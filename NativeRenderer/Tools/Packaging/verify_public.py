@@ -22,6 +22,8 @@ from rally_art import PUBLIC_ART
 GAME_EXTENSIONS = {'.exe', '.gog', '.img', '.iso', '.cue', '.ovl', '.pcx', '.bkk', '.lbm', '.mlb', '.unr'}
 GAME_DIRS = {'game', 'cars', 's1scenes', 'replay', 'textures', 'captures'}
 GAME_NAMES = {'gameicon.icns', 'selectionbackground.png', 'scream.dat', 'game.dat'}
+# Manrope 4.505, under the SIL Open Font License.
+PUBLIC_FONTS = {'Manrope.ttf': '3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6'}
 PRIVATE_SUFFIXES = {'.p8', '.p12', '.pfx', '.pem', '.key', '.keychain', '.keychain-db',
                     '.mobileprovision', '.provisionprofile'}
 PRIVATE_KEY = re.compile(rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\s+[A-Za-z0-9+/]{32,}')
@@ -62,6 +64,12 @@ def verify_public(app):
         for name, digest in PUBLIC_ART.items():
             if hashlib.sha256((terrain / name).read_bytes()).hexdigest() != digest:
                 raise ValueError('Unreviewed public terrain art')
+    fonts = resources / 'Fonts'
+    if fonts.exists() or fonts.is_symlink():
+        if (fonts.is_symlink() or {f.name for f in fonts.iterdir()} != {*PUBLIC_FONTS, 'Manrope-LICENSE.txt'}
+                or any(hashlib.sha256((fonts / name).read_bytes()).hexdigest() != digest
+                       for name, digest in PUBLIC_FONTS.items())):
+            raise ValueError('Unexpected font in public app')
     files = []
     for path in sorted(app.rglob('*')):
         relative = path.relative_to(app)

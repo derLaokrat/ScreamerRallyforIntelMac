@@ -42,7 +42,7 @@ def build(output):
     binary = output / 'RallyMetalPreview'
     subprocess.run(['xcrun', 'clang++', '-std=c++17', '-arch', platform.machine(), '-mmacosx-version-min=12.0',
                     '-fobjc-arc', '-O2', '-g', f'-DPREVIEW_SOURCE_FILE="{source}"', TESTS / 'StrictMetal.mm', '-o', binary,
-                    '-framework', 'AppKit', '-framework', 'Metal', '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
+                    '-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'Metal', '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
     shutil.copyfile(TESTS.parent / 'Sources/World.metal', output / 'World.metal')
     shutil.copytree(NATIVE / 'RallyArtwork/Art', output / 'RallyTracksHD')
     bootstrap_scene(output / 'Scene')

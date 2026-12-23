@@ -67,6 +67,12 @@ class LeaseTests(unittest.TestCase):
         self.write(native_render_requested=True,native_renderer_ready=True);self.lease.desired(101)
         self.write(native_render_requested=False,native_renderer_ready=False);self.lease.desired(101.1)
         self.assertFalse(self.lease.draws_scenery(101.1))
+    def test_own_instruments_are_an_explicit_wish(self):
+        self.write();self.lease.desired(100)
+        self.assertFalse(self.lease.own_instruments)
+        for wish,answer in ((True,True),(1,False),("yes",False),(False,False)):
+            self.write(own_instruments=wish);self.lease.desired(100)
+            self.assertIs(self.lease.own_instruments,answer)
     def test_aliases_and_function_keys_are_canonical(self):
         self.assertEqual(canonical("return"),"enter")
         self.assertEqual(canonical("ctrl"),"lctrl")
@@ -356,6 +362,27 @@ class StateRegressionTests(unittest.TestCase):
             s.overlay_metadata=dict(s.frame)
             self.assertTrue(s.state(pose)['hud']['complete'])
             publish.assert_called_once()
+
+    def test_the_app_gets_the_instruments_only_when_it_draws_them(self):
+        s=self.session
+        s.overlay_raw=b'paired'
+        s.overlay_metadata=dict(s.frame,complete=True)
+        values=dict(place=2,replay=False)
+        pose=dict(self.pose,race_hud=values)
+        with patch("live_bridge.now_ns",return_value=1_020_000_000),patch.object(s.hud_publisher,'publish') as publish:
+            publish.return_value={"complete":True}
+            def drawn(change=()):
+                state=s.state(dict(pose,**dict(change)));options=publish.call_args.kwargs
+                self.assertEqual(state["race_hud"] is None,options["instruments"])
+                return state["race_hud"],options["replay"]
+            self.assertEqual(drawn(),(None,False))
+            s.input.own_instruments=True
+            self.assertEqual(drawn(),(values,False))
+            self.assertEqual(drawn(dict(race_hud=dict(values,replay=True)))[1],True)
+            # Without values, as after the finish, the original picture has them.
+            self.assertEqual(drawn(dict(race_hud=None)),(None,False))
+            self.assertEqual(drawn(dict(flags=0x41,second_camera={"position":[2,3,4]})),(None,False))
+            self.assertIsNone(s.state(dict(pose,status="paused"))["race_hud"])
 
     def test_two_cameras_need_a_complete_matching_overlay(self):
         s=self.session

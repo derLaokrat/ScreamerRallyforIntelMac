@@ -6,7 +6,8 @@ The original painted without a depth buffer: a car over the road its tires
 stand in, the body over the wheels, and the paint of a window over its
 reflection. An authored car with the same quirks is rendered from several sides,
 with and without the layer in question, and the pictures are compared. A second
-part checks that the painted panoramas meet the ground of the original backdrop.
+part checks that the painted panoramas meet the ground of the original backdrop,
+and a third one that the app's own instruments show the values of a race.
 No game data is involved.
 Needs a Mac with a Metal device, but no window.
 """
@@ -36,6 +37,14 @@ PANES = {'windshield': (0, [(200, 400, -180), (-200, 400, -215), (-220, 250, -38
 VIEWS = {'behind': (150, 420, 1500), 'far': (500, 500, 4200), 'front': (-350, 380, -1400), 'side': (1500, 350, 500),
          'flat': (700, 300, 2600), 'above': (-900, 600, -900)}
 SKY, GROUND = (80, 120, 230), (40, 150, 40)
+HOT = (255, 74, 36)
+RACE = {'lap': 2, 'laps': 3, 'cars': 6, 'place': 4, 'lap_time': 41.264, 'total_time': 113.58, 'best_lap': 72.316, 'best_total': None,
+        'speed_kmh': 154.2, 'engine': .74, 'gear': 3, 'sectors': None, 'leader': 'scene:157', 'replay': False,
+        'course': [{'share': share, 'own': own == 2} for own, share in enumerate((.1, .3, .25, .6, .5, .42))],
+        'messages': {'countdown': None, 'turn': None, 'gap': None, 'new_best_lap': False, 'wrong_way': False}}
+RACES = {'race': {}, 'messages': {'engine': .93, 'place': 1, 'messages': {'countdown': None, 'turn': 3, 'gap': -2.48, 'new_best_lap': True, 'wrong_way': True}},
+         'clock': {'place': None, 'cars': 1, 'course': [], 'leader': None, 'sectors': [{'time': 12.31, 'best': 12.5}, {'time': None, 'best': 14.98}]*2,
+                   'messages': {'countdown': 2, 'turn': 4, 'gap': 1.36, 'new_best_lap': False, 'wrong_way': False}}}
 
 
 def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False):
@@ -96,7 +105,7 @@ def look(eye, target):
     return camera(eye, math.atan2(x, -z), math.atan2(y, math.hypot(x, z)), MAIN)
 
 
-def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True):
+def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True, race=None):
     """The state the live bridge would publish for this one picture."""
     folder.mkdir(parents=True)
     (folder / 'original.bgra').write_bytes(bytes(640 * 480 * 4))
@@ -115,6 +124,9 @@ def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True):
              'hud': {'schema': 'screamer-hud/v2', 'complete': True, 'layer_revision': 1, 'rects': [], 'layers': [
                  {'x': 0, 'y': 479, 'width': 640, 'height': 1, 'stride': 2560, 'format': 'bgra8', 'anchor': 'stretch',
                   'premultiplied': True, 'path': str(folder / 'hud.bgra')}]}}
+    if race is not None:
+        state['race_hud'] = race
+        state['hud'].update(instruments=False, layers=[], rects=[{'x': 161, 'y': 34, 'width': 320, 'height': 84, 'anchor': 'center'}] if race.get('replay') else [])
     (folder / 'fixture.json').write_text(json.dumps(state))
     return folder / 'fixture.json'
 
@@ -184,6 +196,44 @@ def check_backdrop(picture):
     return {'edge': edge, 'ground_share': round(green, 3)}
 
 
+def check_instruments(name, race, picture, without):
+    """The values have to be where they belong, and nothing else may change."""
+    at = lambda x, y: round(y * HEIGHT / 1080) * WIDTH + round(x * WIDTH / 1920)
+    def area(x, y, width, height):
+        return [row * WIDTH + column for row in range(round(y * HEIGHT / 1080), round((y + height) * HEIGHT / 1080))
+                for column in range(round(x * WIDTH / 1920), round((x + width) * WIDTH / 1920))]
+    share = lambda places, test: sum(test(picture[place]) for place in places) / max(1, len(places))
+    white, hot = (lambda c: min(c) > 215), (lambda c: not differ(c, HOT, 24))
+    found, problems = {}, []
+    def expect(what, value, low, high=1.):
+        found[what] = round(value, 4)
+        if not low <= value <= high:
+            problems.append(f'{what} {value:.4f}')
+    dial, turn = (1726, 886), lambda part: math.radians(135 + 270 * part)
+    ring = lambda part: at(dial[0] + 117 * math.cos(turn(part)), dial[1] + 117 * math.sin(turn(part)))
+    expect('engine', share([ring(part / 50) for part in range(1, int(race['engine'] * 50) - 1)], hot if race['engine'] >= .8 else white), 1)
+    expect('rest of the engine', share([ring(part / 50) for part in range(int(race['engine'] * 50) + 3, 49)], white), 0, 0)
+    expect('speed', share(area(1656, 846, 140, 60), white), .15, .6)
+    expect('gear', share(area(1703, 958, 46, 46), white), .5, .95)
+    expect('lap time', share(area(1448, 96, 180, 44), white), .15, .6)
+    if race['place']:
+        expect('place', share(area(70, 92, 40, 48), hot if race['place'] == 1 else white), .15, .8)
+        own = next(car['share'] for car in race['course'] if car['own'])
+        marker = 710 + 500 * own
+        expect('own marker', share([at(marker + 9 * math.cos(a), 72 + 9 * math.sin(a)) for a in range(6)], hot), .6)
+        expect('others', share([at(710 + 500 * car['share'], 72) for car in race['course'] if not car['own']], white), 1)
+    messages = race['messages']
+    if messages['wrong_way']:
+        expect('wrong way', share(area(820, 124, 280, 40), hot), .4, .95)
+        expect('best lap', share(area(820, 194, 280, 40), white), .4, .97)
+    if messages['countdown'] is not None:
+        expect('countdown', share(area(890, 280, 140, 150), white), .15, .8)
+    quiet = [y * WIDTH + x for y in range(200, 440, 7) for x in (*range(4, 300, 7), *range(980, 1270, 7))]
+    quiet = [place for place in quiet if not (race['sectors'] and place // WIDTH < 260 and place % WIDTH > 640)]
+    expect('untouched', sum(not differ(picture[place], without[place], 2) for place in quiet) / len(quiet), 1)
+    return found, [f'{name}: {problem}' for problem in problems]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='Fresh folder for the pictures')
@@ -192,9 +242,10 @@ def main():
     out.mkdir(parents=True)
     binary = out / 'renderer'
     subprocess.run(['xcrun', 'clang++', '-std=c++17', '-arch', platform.machine(), '-mmacosx-version-min=12.0', '-O2', '-fobjc-arc',
-                    '-Wall', '-Wextra', '-Werror', str(TESTS / 'CaptureRegression.mm'), '-o', str(binary), '-framework', 'AppKit',
+                    '-Wall', '-Wextra', '-Werror', str(TESTS / 'CaptureRegression.mm'), '-o', str(binary), '-framework', 'AppKit', '-framework', 'CoreText',
                     '-framework', 'Metal', '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
     shutil.copytree(NATIVE / 'RallyArtwork/Art', out / 'RallyTracksHD')
+    shutil.copytree(TESTS.parent / 'Fonts', out / 'Fonts')
     assets = out / 'assets'
     world(assets / 'road')
     world(assets / 'void', road=-6000)
@@ -230,7 +281,18 @@ def main():
     report['backdrop'] = {track: check_backdrop(Picture(path)) for track, path in paths.items()}
     print('backdrop', json.dumps(report['backdrop'], indent=1), flush=True)
     problems += [f'backdrop {track}: {found}' for track, found in report['backdrop'].items() if found['ground_share'] < .97]
+    races = {name: RACE | change for name, change in RACES.items()}
+    seen = look(VIEWS['behind'], (0, 150, 0))
+    paths = {name: fixture(out / 'instruments' / name, assets, 'road', 'full', seen, race=race) for name, race in races.items()}
+    paths['without'] = fixture(out / 'instruments/without', assets, 'road', 'full', seen)
+    subprocess.run([str(binary), str(shader), '--hd-tracks', *map(str, paths.values())], check=True)
+    without, report['instruments'] = Picture(paths['without']), {}
+    for name, race in races.items():
+        report['instruments'][name], found = check_instruments(name, race, Picture(paths[name]), without)
+        problems += found
+    print('instruments', json.dumps(report['instruments'], indent=1), flush=True)
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    shutil.rmtree(out / 'Fonts')
     shutil.rmtree(out / 'RallyTracksHD')
     print('FAILED ' + '; '.join(problems) if problems else 'The drawing order matches the original')
     return bool(problems)

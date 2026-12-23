@@ -155,6 +155,62 @@ fragment float4 framebufferFragment(FramebufferOut v [[stage_in]],texture2d<floa
 fragment float4 overlayFragment(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],sampler sampling [[sampler(0)]]) {
     return tex.sample(sampling,v.uv);
 }
+// ---- The app's own instruments: letters from a sheet, and a few shapes that
+// are computed from their distance, so that every edge is one pixel soft.
+struct RaceHudQuad { float4 rect,source,color,kind; };
+struct RaceHudOut {
+    float4 position [[position]];
+    float2 at;
+    float4 source [[flat]];
+    float4 color [[flat]];
+    float4 kind [[flat]];
+};
+vertex RaceHudOut raceHudVertex(uint id [[vertex_id]],uint which [[instance_id]],
+                                const device RaceHudQuad *quads [[buffer(0)]],constant float2 &size [[buffer(1)]]) {
+    const float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
+    const RaceHudQuad q=quads[which];
+    const float2 pixel=q.rect.xy+corners[id]*q.rect.zw;
+    RaceHudOut v;
+    v.position=float4(pixel.x/size.x*2-1,1-pixel.y/size.y*2,0,1);
+    v.at=q.kind.x<1.5f?q.source.xy+corners[id]*q.source.zw:corners[id]*q.rect.zw;
+    v.source=q.source;v.color=q.color;v.kind=q.kind;
+    return v;
+}
+fragment float4 raceHudFragment(RaceHudOut v [[stage_in]],texture2d<float> glyphs [[texture(0)]]) {
+    constexpr sampler smooth(filter::linear,address::clamp_to_edge);
+    const float2 letter=glyphs.sample(smooth,v.at,level(0)).rg;
+    const float4 s=v.source;
+    float cover;
+    if(v.kind.x<1.5f)cover=v.kind.x<.5f?letter.x:letter.y;
+    else if(v.kind.x<2.5f){
+        // A box with round corners, or only its border.
+        const float r=min(s.z,min(s.x,s.y));
+        const float2 q=abs(v.at-s.xy-1.f)-s.xy+r;
+        float d=length(max(q,0.f))+min(max(q.x,q.y),0.f)-r;
+        if(s.w>0)d=abs(d+.5f*s.w)-.5f*s.w;
+        cover=saturate(.5f-d);
+    }else if(v.kind.x<3.5f){
+        // A piece of a ring with round ends.
+        const float2 p=v.at-(s.x+s.y+1.f);
+        float a=atan2(p.y,p.x)-s.z;
+        a-=6.2831853f*floor(a/6.2831853f);
+        const float d=a<=s.w?abs(length(p)-s.x):
+            min(distance(p,s.x*float2(cos(s.z),sin(s.z))),distance(p,s.x*float2(cos(s.z+s.w),sin(s.z+s.w))));
+        cover=saturate(.5f+s.y-d);
+    }else{
+        // A straight line with round or square ends.
+        const float2 p=v.at-s.xy,b=s.zw-s.xy;
+        const float l2=dot(b,b);
+        float d;
+        if(v.kind.z>.5f || l2<1e-6f)d=length(p-saturate(dot(p,b)/max(l2,1e-6f))*b)-v.kind.y;
+        else {
+            const float l=sqrt(l2),along=dot(p,b)/l;
+            d=max(abs(p.x*b.y-p.y*b.x)/l-v.kind.y,max(-along,along-l));
+        }
+        cover=saturate(.5f-d);
+    }
+    return float4(v.color.rgb,1)*(v.color.a*cover);
+}
 // Outside the 4:3 cockpit, continue a few columns of the original trim.
 // Alpha follows the live silhouette. Curve and darken it towards the doors
 // without copying a dial or stretching the center of the dashboard.

@@ -243,7 +243,7 @@ def main():
     binary = out / 'replay'
     subprocess.run(['xcrun', 'clang++', '-std=c++17', '-O2', '-fobjc-arc', '-Wall', '-Wextra',
                     '-Werror', str(TESTS / 'CaptureRegression.mm'), '-o', str(binary),
-                    '-framework', 'AppKit', '-framework', 'Metal', '-framework', 'MetalKit',
+                    '-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'Metal', '-framework', 'MetalKit',
                     '-framework', 'QuartzCore'], check=True)
     results = {}
     cases, baselines = complete_set(args.captures) if args.all else (CASES, {})

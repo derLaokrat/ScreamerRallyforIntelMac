@@ -15,3 +15,5 @@ The live application bundles a locally built ARM64 DOSBox Staging 0.83.1 runtime
 Screamer, Screamer 2 and Screamer Rally executables and original assets are owned by their respective rights holders. They are supplied by the user, kept outside version control, and are not included with the prototype source.
 
 Public apps built with `Tools/Packaging/build_public.py` exclude original game data. The bundled importer copies the user's owned files and generates artwork/scenes in private Application Support storage. The app bundle remains unchanged.
+
+The race instruments are set in Manrope 4.505, copyright 2019 The Manrope Project Authors (https://github.com/googlefonts/manrope), under the SIL Open Font License 1.1. The font and its licence are in `NativePreview/Fonts` and in the app's `Resources/Fonts`.

@@ -30,7 +30,7 @@ def main():
         subprocess.run([*compiler, '-dynamiclib', root / 'driver.cpp', '-o', driver], check=True)
         subprocess.run([*compiler, '-fobjc-arc', '-mmacosx-version-min=12.0', '-Wall', '-Wextra', '-Werror',
                         f'-DPREVIEW_SOURCE_FILE="{TESTS.parent / "Sources/NativePreview.mm"}"',
-                        TESTS / 'SpareGraphicsRegression.mm', '-o', binary, '-framework', 'AppKit', '-framework', 'Metal',
+                        TESTS / 'SpareGraphicsRegression.mm', '-o', binary, '-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'Metal',
                         '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
         subprocess.run([binary, 'choose', note], check=True)
         for mode, expected, left in (('crash', signal.SIGSEGV, True), ('abort', signal.SIGABRT, True), ('own', signal.SIGSEGV, False)):

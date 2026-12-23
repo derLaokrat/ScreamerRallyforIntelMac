@@ -4,6 +4,7 @@
 #import <QuartzCore/CAMetalDisplayLink.h>
 #include <simd/simd.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -25,6 +26,7 @@ using simd::float2; using simd::float3; using simd::float4; using simd::float4x4
 #include "FrameMetrics.hpp"
 #include "S1Palette.hpp"
 #include "SpareGraphics.inc"
+#include "RaceHud.hpp"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
@@ -267,6 +269,8 @@ struct LiveFrame {
     uint64_t frameSequence=0;
     bool hudComplete=false,hudPrimaryValidated=false;std::vector<HudRect> hud;
     std::vector<HudLayer> hudLayers;uint64_t hudSequence=0;
+    // Only while the bridge leaves the original overlay out for the app's own.
+    std::optional<RaceHud::Values> raceHud;std::string raceLeader;
     NSString *skyPath=nil;std::string skyKind="rally";float skyCenterY=260,skyViewLastY=400;bool skyEnabled=false;float3 skyGround={0,0,0},skyFlat={0,0,0};
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
     std::set<std::string> rearHidden;
@@ -544,6 +548,7 @@ static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool squ
 }
 
 #include "RallyScenery.inc"
+#include "RaceHud.inc"
 
 // The optional private pack stores straight RGBA by original texture digest.
 // Texture order varies with the track, weather, player and animation state.
@@ -912,7 +917,8 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         }
         NSNumber *revision=hud[@"layer_revision"]?:hud[@"sequence"];
         frame.hudSequence=revision?[revision unsignedLongLongValue]:frame.frameSequence;
-        bool anyOverlay=!frame.hud.empty()||!frame.hudLayers.empty();
+        if([hud[@"instruments"] isEqual:@NO])frame.raceHud=raceHudFromJSON(j[@"race_hud"],frame.raceLeader);
+        bool anyOverlay=!frame.hud.empty()||!frame.hudLayers.empty()||frame.raceHud;
         frame.hudComplete=[hud[@"complete"] boolValue]&&anyOverlay;
         frame.hudPrimaryValidated=[hud[@"primary_hud_validated"] boolValue]&&anyOverlay;
     }
@@ -1064,6 +1070,7 @@ struct State {
     id<MTLSamplerState> roadSampler;
     bool hdAAActive=false,hdInterfaceActive=false;
     id<MTLRenderPipelineState> overlayPipeline,skyPipeline,dashboardPipeline;
+    RaceInstruments race;
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
     id<MTLDepthStencilState> flatDepthState;
@@ -1504,6 +1511,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         pass.fragmentFunction=[library newFunctionWithName:@"rallyOverlayFragment"];
         if(pass.fragmentFunction)s.hdOverlay=[s.device newRenderPipelineStateWithDescriptor:pass error:nil];
     }
+    {
+        MTLRenderPipelineDescriptor *pass=[fp copy];
+        pass.vertexFunction=[library newFunctionWithName:@"raceHudVertex"];pass.fragmentFunction=[library newFunctionWithName:@"raceHudFragment"];
+        if(pass.vertexFunction && pass.fragmentFunction)s.race.pipeline=[s.device newRenderPipelineStateWithDescriptor:pass error:nil];
+    }
     fp.fragmentFunction=[library newFunctionWithName:@"dashboardSideFragment"];
     s.dashboardPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];
     if(!s.dashboardPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
@@ -1663,6 +1675,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     NSDictionary *j=@{@"schema":@"screamer-input/v1",@"epoch":s.liveEpoch,@"seq":@(++s.inputSeq),
         @"published_monotonic_ns":@((uint64_t)(nowSeconds()*1e9)),@"focused":@(s.inputFocused),
         @"native_renderer_ready":@(s.liveNative&&!s.originalView&&!s.sessionStopping),@"native_assets_ready":@(s.liveAssetsReady&&!s.sessionStopping),@"native_assets_epoch":s.loadedAssetsEpoch?:@"",@"native_render_requested":@(!s.originalView),
+        @"own_instruments":@(s.race.ready()&&!s.originalView&&!s.sessionStopping),
         @"pressed_keys":s.inputFocused?[[s.pressedKeys allObjects] sortedArrayUsingSelector:@selector(compare:)]:@[],@"press_counts":[s.pressCounts copy]};
     NSData *data=[NSJSONSerialization dataWithJSONObject:j options:0 error:nil];
     if(data)[data writeToFile:s.inputPath options:NSDataWritingAtomic error:nil];
@@ -1873,6 +1886,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         NSString *epoch=@(latest.epoch.c_str());
         if(![epoch isEqual:s.liveEpoch]){[self releaseInput];s.liveEpoch=epoch;[s.pressCounts removeAllObjects];[self publishInput];}
         [self updateFramebuffer:latest];[self updateOverlays:latest];
+        if(latest.rally && !s.originalView)s.race.prepare(s.device,target.width,target.height);
         s.liveAssetsReady=assetsMatch&&latest.hasCamera&&nativeMode(latest.mode)&&s.liveAge<.5&&s.livePoseAge<.15;
         s.liveNotice=!latest.rendererNotice.empty()?[NSString stringWithUTF8String:latest.rendererNotice.c_str()]:
             latest.rally&&s.liveAssetLoading?@"Preparing the HD view…":nil;
@@ -2045,6 +2059,18 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             if(!rear&&carVisible[index]){
                 if(car.effect)s.visibleEffects++;
                 else s.visibleCars++;
+            }
+        }
+        if(!rear){
+            // The label of the first car stands on its roof.
+            s.race.leaderSeen=false;
+            if(latest.raceHud && !latest.raceLeader.empty())for(size_t i=0;i<s.cars.size();i++){
+                if(s.cars[i].id!=latest.raceLeader || !carVisible[i])continue;
+                float4 at=carMatrices[i].columns[3]+(float4){-eye.x,300.f-eye.y,-eye.z,0};
+                float4 clip=uniforms.matrix*(float4){at.x,at.y,at.z,1};
+                if(clip.w<=128)continue;
+                s.race.leaderX=(clip.x/clip.w*.5f+.5f)*target.width;s.race.leaderY=(.5f-clip.y/clip.w*.5f)*target.height;
+                s.race.leaderSeen=fabsf(clip.x)<clip.w && fabsf(clip.y)<clip.w;
             }
         }
         // The existing suspension pose is the only source of tire placement.
@@ -2385,6 +2411,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 }
                 quad(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,(float4){0,0,1,1});
             }
+            s.race.parts=0;
+            if(latest.raceHud && s.race.pipeline && s.race.glyphs && !s.splitActive){
+                auto values=*latest.raceHud;
+                for(const auto &rect:latest.hud)values.mirror|=isRearView(rect);
+                s.race.draw(e,s.device,std::move(values),w,h);
+            }
         }
         else if(!s.liveNative){
             float scale=std::min(w/sourceW,h/sourceH),cw=sourceW*scale,ch=sourceH*scale;
@@ -2560,6 +2592,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         result[@"presented_scene_aspect_ratio"]=@(((double)s.renderWidth/s.renderHeight)*(s.windowContentWidth/s.windowContentHeight)/((double)s.drawableWidth/s.drawableHeight));
     result[@"s1_reflection_triangles"]=@(s.reflectionTriangles);result[@"s1_reflection_batches_drawn"]=@(s.reflectionDraws);
     result[@"weather_mirror_active"]=@(s.mirrorActive);
+    result[@"race_instruments"]=@{@"wanted":@(s.race.wanted),@"ready":@(s.race.ready()),@"parts_drawn":@(s.race.parts),
+        @"glyph_sheets":@(s.race.builds),@"scale":@(s.race.sheet.scale)};
     result[@"sky_active"]=@(s.skyActive);result[@"hud_alpha_layers"]=@(s.hudTextures.count);result[@"backface_culling"]=@(s.cullBackFaces);result[@"game_aspect_ratio"]=s.renderHeight?@((double)s.renderWidth/s.renderHeight):@0;
     result[@"original_game_view_selected"]=@(s.originalView);result[@"partial_hud_opt_in"]=@(s.allowPartialHud);result[@"hud_coverage"]=s.liveNative&&s.livePartialHud?@"primary-instruments-only":@"complete-or-not-active";result[@"gpu_errors"]=@(s.gpuErrors);if(s.lastGpuError)result[@"last_gpu_error"]=s.lastGpuError;result[@"render_width"]=@(s.renderWidth);result[@"render_height"]=@(s.renderHeight);result[@"render_4k_selected"]=@(s.render4K);result[@"widescreen_selected"]=@(s.widescreen);result[@"extended_distance_selected"]=@(s.extendedDistance);result[@"active_far_plane"]=@(s.activeFarPlane);if(s.drawableWidth){result[@"drawable_width"]=@(s.drawableWidth);result[@"drawable_height"]=@(s.drawableHeight);}
     if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
@@ -2674,12 +2708,15 @@ static NSString *gameKey(NSEvent *event) {
     s.distance=std::clamp(s.distance*expf((float)event.scrollingDeltaY*.025f),s.radius*.02f,s.radius*8.f);
 }
 @end
+// The new instruments are the default. This remembers the other choice.
+static NSString *const originalInstrumentsKey=@"OriginalInstruments";
 @interface PreviewApp:NSObject<NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation>
 @property(nonatomic,strong)NSWindow *window;
 @property(nonatomic,strong)PreviewRenderer *renderer;
 @property(nonatomic,strong)id displayDriver;
 - (void)installMenus;
 - (void)changeConditions:(NSMenuItem *)item;
+- (void)changeInstruments:(NSMenuItem *)item;
 - (BOOL)validateMenuItem:(NSMenuItem *)item;
 @end
 @implementation PreviewApp
@@ -2715,7 +2752,14 @@ static NSString *gameKey(NSEvent *event) {
     self.renderer->state->conditionsTransition.select(static_cast<Conditions::Preset>(item.tag),nowSeconds());
     for(NSMenuItem *sibling in item.menu.itemArray)sibling.state=sibling==item?NSControlStateValueOn:NSControlStateValueOff;
 }
+- (void)changeInstruments:(NSMenuItem *)item {
+    self.renderer->state->race.wanted=item.tag==0;
+    [NSUserDefaults.standardUserDefaults setBool:item.tag!=0 forKey:originalInstrumentsKey];
+    [self.renderer publishInput];
+}
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if(item.action==@selector(changeInstruments:))
+        item.state=(item.tag==0)==self.renderer->state->race.wanted?NSControlStateValueOn:NSControlStateValueOff;
     if(item.action==@selector(changeConditions:)){
         const State &s=*self.renderer->state;
         item.state=static_cast<NSInteger>(s.conditionsTransition.target)==item.tag?NSControlStateValueOn:NSControlStateValueOff;
@@ -2741,6 +2785,15 @@ static NSString *gameKey(NSEvent *event) {
         NSMenuItem *condition=[conditionsMenu addItemWithTitle:conditionTitles[index] action:@selector(changeConditions:) keyEquivalent:[NSString stringWithFormat:@"%ld",(long)index+1]];
         condition.target=self;condition.tag=index;condition.keyEquivalentModifierMask=NSEventModifierFlagCommand;
         condition.state=static_cast<NSInteger>(self.renderer->state->conditionsTransition.target)==index?NSControlStateValueOn:NSControlStateValueOff;
+    }
+    if(raceHudFont()){
+        self.renderer->state->race.wanted=![NSUserDefaults.standardUserDefaults boolForKey:originalInstrumentsKey];
+        NSMenu *instruments=[[NSMenu alloc] initWithTitle:@"Instruments"];
+        NSMenuItem *root=[NSMenuItem new];root.title=@"Instruments";root.submenu=instruments;[menu addItem:root];
+        for(NSInteger index=0;index<2;index++){
+            NSMenuItem *choice=[instruments addItemWithTitle:index?@"Original":@"Modern" action:@selector(changeInstruments:) keyEquivalent:index?@"5":@"4"];
+            choice.target=self;choice.tag=index;choice.keyEquivalentModifierMask=NSEventModifierFlagCommand;
+        }
     }
     if(!self.renderer->state->bundledGameUI){
         NSMenu *renderMenu=[[NSMenu alloc] initWithTitle:@"Rendering"];NSMenuItem *renderRoot=[NSMenuItem new];renderRoot.title=@"Rendering";renderRoot.submenu=renderMenu;[menu addItem:renderRoot];

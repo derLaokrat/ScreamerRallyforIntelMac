@@ -77,6 +77,20 @@ class ExactCoverage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=HudPublisher(d);raw=image([(600,430,(1,2,3,255))]);m=dict(width=640,height=480,stride=2560,sequence=4)
             self.assertFalse(p.publish(raw,m)['complete'])
+    def test_the_app_writes_the_whole_overlay_itself(self):
+        raw=image([(20,10,(2,3,4,255)),(600,430,(7,8,9,255)),(300,150,(4,5,6,255))]+[(x,440,(9,9,9,255)) for x in range(40,90)]+
+                  [(x,479,(0,0,0,255)) for x in range(640)])
+        self.assertEqual(split_overlay(raw,instruments=False)[0],[])
+        self.assertEqual(split_overlay(raw,mirror_enabled=True,camera_mode=0,instruments=False)[0],[])
+        # A replay keeps the name of its camera, below everything else.
+        layers,_=split_overlay(raw,instruments=False,replay=True)
+        self.assertEqual([(v['x'],v['y'],v['width'],v['height']) for v in layers],[(40,440,50,1)])
+        with tempfile.TemporaryDirectory() as d:
+            p=HudPublisher(d);meta=dict(width=640,height=480,stride=2560,sequence=5,complete=True)
+            own=p.publish(raw,meta,True,0,instruments=False);original=p.publish(raw,meta,True,0)
+            self.assertTrue(own['complete'] and own['verified_empty'] and own['instruments'] is False)
+            self.assertEqual(own['rects'],mirror_rectangle(True,0))
+            self.assertTrue(original['instruments'] and len(original['layers'])==4)
     def test_mirror_uses_only_exact_verified_viewport(self):
         self.assertEqual(mirror_rectangle(True,0),[dict(x=161,y=34,width=320,height=84,anchor='center')])
         self.assertEqual(mirror_rectangle(False,0),[]);self.assertEqual(mirror_rectangle(True,1),[])

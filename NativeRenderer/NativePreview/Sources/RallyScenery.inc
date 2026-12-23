@@ -49,10 +49,10 @@ struct CourseArt {
 static CourseArt courseArt(int track) {
     switch(track){
         case 0:return {@"downs.png",@"hinterland.png",0};
-        case 1:return {@"alpine.png",@"hinterland.png",1};
+        case 1:return {@"taiga.png",@"hinterland.png",1};
         case 2:return {@"karst.png",@"outdoors.png",0};
         case 3:return {@"rockies.png",@"woodlands.png",0};
-        case 4:return {@"lowlands.png",@"woodlands.png",1};
+        case 4:return {@"tuscany.png",@"woodlands.png",1};
         case 5:return {@"mesas.png",@"badlands.png",0};
         case 6:return {@"floodlights.png",@"badlands.png",1};
         default:return {nil,nil,0};

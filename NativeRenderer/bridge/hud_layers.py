@@ -21,6 +21,8 @@ REGIONS = (
 # 34A72 -> 78ECA supplies grid offsets 322 and 28. The original 3dfx
 # builder (CC642, CC661) adds them BEFORE the half-width and 1.2x lookups.
 MIRROR = (161, 34, 320, 84)
+# The name of the camera, which the original writes below a replay.
+REPLAY_LABEL = (0, 428, 468, 51)
 
 
 def mirror_rectangle(enabled, camera_mode):
@@ -60,8 +62,13 @@ def _ownership_rows(mirror):
     return tuple(rows)
 
 
+def _inside(area,y,x0,x1):
+    x,top,width,height=area
+    return top<=y<top+height and x<=x0 and x1<=x+width
+
+
 def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
-                  mirror_enabled=False,camera_mode=None):
+                  mirror_enabled=False,camera_mode=None,instruments=True,replay=False):
     """Return disjoint cropped BGRA layers and an honest anchoring policy.
 
     Everything outside the known instruments keeps its original place in the
@@ -69,6 +76,9 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
     which only fit the scene there. The instruments stay at the edges meanwhile.
     It never keys the world or discards UI pixels, and never cuts through a
     connected row that reaches out of an instrument's area.
+
+    Without instruments, the app writes everything over the race itself, from
+    the values behind it (race_hud). Then only the label of a replay stays.
     """
     stride=stride or width*4
     if (width,height)!=(WIDTH,HEIGHT) or stride<width*4 or stride>65536 or len(data)!=stride*height:
@@ -80,6 +90,7 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
         alpha=row[3::4]
         for x0,x1 in _row_runs(alpha):
             pixels+=x1-x0
+            if not instruments and not (replay and _inside(REPLAY_LABEL,y,x0,x1)):continue
             # Original full-width LFB bands follow Rick's stretch anchor=2.
             # They are geometry/coverage classifications, never a color key.
             if x0==0 and x1==width:
@@ -116,13 +127,13 @@ class HudPublisher:
     def __init__(self,directory):
         self.directory=Path(directory);self.sequence=None;self.last=None;self.revision=0
 
-    def publish(self,data,metadata,mirror_enabled=False,camera_mode=None,edge_anchors=True):
+    def publish(self,data,metadata,mirror_enabled=False,camera_mode=None,edge_anchors=True,instruments=True,replay=False):
         sequence=int(metadata['sequence'])
         complete=metadata.get('complete') is True
-        identity=(sequence,bool(mirror_enabled),camera_mode,bool(edge_anchors),complete)
+        identity=(sequence,bool(mirror_enabled),camera_mode,bool(edge_anchors),complete,bool(instruments),bool(replay))
         if identity==self.sequence:return self.last
         width,height,stride=(int(metadata[k]) for k in ('width','height','stride'))
-        layers,analysis=split_overlay(data,width,height,stride,edge_anchors,mirror_enabled,camera_mode)
+        layers,analysis=split_overlay(data,width,height,stride,edge_anchors,mirror_enabled,camera_mode,instruments,replay)
         self.directory.mkdir(parents=True,exist_ok=True)
         # A view change can arrive between two framebuffer samples. Never
         # overwrite the previous layout's files for that same sequence.
@@ -137,7 +148,7 @@ class HudPublisher:
         hud=dict(schema='screamer-hud/v2',complete=complete,source_width=width,source_height=height,
             format='bgra8-premultiplied',sequence=sequence,layer_revision=self.revision,layers=result,
             rects=mirror_rectangle(mirror_enabled,camera_mode),
-            verified_empty=not result,provenance='exact Voodoo LFB write coverage; final original framebuffer colors',
+            verified_empty=not result,instruments=bool(instruments),provenance='exact Voodoo LFB write coverage; final original framebuffer colors',
             analysis=analysis)
         self.sequence,self.last=identity,hud
         return hud
