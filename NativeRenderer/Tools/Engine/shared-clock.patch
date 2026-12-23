@@ -1,0 +1,54 @@
+--- a/src/webserver/rally.h
++++ b/src/webserver/rally.h
+@@ -3,8 +3,23 @@
+ #ifndef DOSBOX_RALLY_BRIDGE_H
+ #define DOSBOX_RALLY_BRIDGE_H
+ #include "libs/http/http.h"
++#include <chrono>
++#include <cstdint>
++#include <ctime>
+ struct Render;
+ namespace Webserver {
++// Nanoseconds on the clock that the app and its bridge read as well. On a Mac
++// that is mach_absolute_time, which stands still while the computer sleeps.
++// steady_clock keeps running there, so after the first sleep every picture and
++// every position would seem to come from the future.
++inline uint64_t SharedClockNs() {
++#ifdef __APPLE__
++    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++#else
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++#endif
++}
+ bool RallyEnabled();
+ bool RallyNeedlePrimitive();
+ // Whether the app shows its own scenery at the moment, and the part of the
+--- a/src/webserver/rally.cpp
++++ b/src/webserver/rally.cpp
+@@ -30,10 +30,7 @@
+ 
+ using json=nlohmann::json;
+ namespace Webserver {
+-static uint64_t monotonic_ns() {
+-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+-        std::chrono::steady_clock::now().time_since_epoch()).count();
+-}
++static uint64_t monotonic_ns() { return SharedClockNs(); }
+ bool RallyEnabled() {
+     static const bool enabled=[] { const auto value=std::getenv("SCREAMER_METAL_BRIDGE");return value&&std::strcmp(value,"1")==0; }();
+     return enabled;
+--- a/src/webserver/s1_native.cpp
++++ b/src/webserver/s1_native.cpp
+@@ -63,10 +63,7 @@
+     uint32_t captured_dac_bits=0, captured_dac_pel_mask=0;
+     std::string publish_reject_reason;
+ } state;
+-uint64_t now_ns() {
+-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+-        std::chrono::steady_clock::now().time_since_epoch()).count();
+-}
++uint64_t now_ns() { return SharedClockNs(); }
+ uint32_t code(uint32_t link) { return state.code_base + link-CodeLink; }
+ uint32_t data(uint32_t link) { return state.data_base + link-DataLink; }
+ bool in_ram(uint64_t address, uint64_t size) {

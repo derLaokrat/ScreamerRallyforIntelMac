@@ -31,6 +31,7 @@ PATCH_HASHES = {
     'frame-sync.patch': '71e00a7afa221b048e4e36e065357b8173f09b6c21bb6d3d7c3a350a854c5703',
     'frame-sync-intel.patch': '5309b183ca0c947656aeff69e7573de9b77941492647362c650556750806b7d9',
     'rally-speed.patch': 'ec5f6988b66e9d58f326a8078f61780b8a4a8592a1fa916eaeb180bb8de69dfc',
+    'shared-clock.patch': 'c36ccb10d2e028b5c4d6f02e5472a6c2f71a7bf9bc74a03f8b013f0b23891d40',
 }
 
 
