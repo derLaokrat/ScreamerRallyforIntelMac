@@ -2123,7 +2123,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         std::vector<float> reach(s.cars.size(),0.f);
         if(isRally)for(size_t i=0;i<s.cars.size();i++){
             float3 offset=carMatrices[i].columns[3].xyz-eye;
-            float depth=(uniforms.relativeWorldToClip*(float4){offset.x,offset.y,offset.z,1}).w;
+            float depth=(uniforms.matrix*(float4){offset.x,offset.y,offset.z,1}).w;
             reach[i]=std::clamp(60.f*depth/std::max(-offset.y,60.f),60.f,500.f);
         }
         enum class Layer {Usual,OverGround,OverReflection};
