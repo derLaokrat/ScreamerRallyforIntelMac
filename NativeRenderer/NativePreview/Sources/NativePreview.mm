@@ -60,6 +60,8 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     float layerBias=0;
     NSInteger glassEnvironment=-1;
     bool combinedGlass=false;
+    bool overReflection=false; // paint of a window that has its own reflection layer
+    bool ground=false;
     bool groundDetail=false;
     ChinaRole rallyEffect=ChinaRole::None;
     bool grandstand=false;
@@ -122,15 +124,38 @@ static bool isGrandstand(NSDictionary *batch) {
 // triangles. Different triangulations can put one side of a pane just
 // behind its reflection. Offset the tint in clip depth only, and keep it
 // in the sorted transparency pass so other solid surfaces still occlude it.
+// The two layers can lie 30 units apart along a flat line of sight, and a
+// hatch window is a part of its own. drawBatch therefore keeps the original
+// order wherever the reflection of the same car is the surface in front.
 static void separateWindowTint(std::vector<Batch> &batches) {
-    std::set<std::pair<NSInteger,int>> reflective;
+    std::set<NSInteger> reflective;
     for (const auto &b : batches)
-        if (b.instance >= 0 && b.partSlot >= 0 && b.s1Reflection)
-            reflective.emplace(b.instance,b.partSlot);
+        if (b.instance >= 0 && b.partSlot >= 0 && b.s1Reflection && !b.combinedGlass)
+            reflective.insert(b.instance);
     for (auto &b : batches)
         if (b.blendMode == BlendMode::Alpha && !b.decalBias && !b.layerBias &&
-            reflective.count({b.instance,b.partSlot}))
+            b.partSlot >= 0 && reflective.count(b.instance)) {
             b.layerBias = .5f;
+            b.overReflection = true;
+        }
+}
+
+// Rally never had a depth buffer. It painted each car over the road, and the
+// paint of a window over its reflection, and its models rely on that order:
+// the tires stand up to 50 units deep in the road. The stencil keeps which
+// surface is in front of a pixel, so that depth decides everything else.
+enum : uint32_t {
+    GroundSurface=0,
+    SceneSurface=0x20,       // walls, trees, effects: always hide a car behind them
+    CarSurface=0x40,         // absent where a car was painted over the ground
+    ReflectiveSurface=0x10,
+    SurfaceKind=0xe0, SurfaceOwner=0x1f
+};
+static bool paintedCar(const Batch &b) {return b.instance>=0 && b.instance<8 && b.partSlot>=0;}
+static uint32_t surfaceOwner(const Batch &b) {return (b.s1Reflection||b.overReflection?ReflectiveSurface:0u)|uint32_t(b.instance+1);}
+static uint32_t surfaceMark(const Batch &b) {
+    if(paintedCar(b))return CarSurface|surfaceOwner(b);
+    return b.ground?GroundSurface:SceneSurface;
 }
 
 #include "RallyGlass.inc"
@@ -413,6 +438,41 @@ static id<MTLTexture> loadSceneTexture(id metadata,NSString *base,id<MTLDevice> 
     if(!texture)throw std::runtime_error([[NSString stringWithFormat:@"Cannot load texture %@: %@",name,error.localizedDescription] UTF8String]);
     return texture;
 }
+// A race brings several hundred small images. Decode them on all cores.
+// Indexed Screamer masks keep their own loader and stay empty here.
+static bool indexedTexture(id metadata) {
+    return [metadata isKindOfClass:NSDictionary.class]&&(metadata[@"smg_rows"]||metadata[@"smg_table"]);
+}
+static std::vector<id<MTLTexture>> loadSceneTextures(NSArray *items,NSString *base,id<MTLDevice> device,MTKTextureLoader *loader) {
+    if(![items isKindOfClass:NSArray.class])return {};
+    std::vector<id<MTLTexture>> textures(items.count);
+    std::mutex guard;std::string problem;
+    __strong id<MTLTexture> *loaded=textures.data();
+    std::mutex *failing=&guard;std::string *reason=&problem;
+    dispatch_apply(items.count,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t n){@autoreleasepool{
+        if(indexedTexture(items[n]))return;
+        try{
+            loaded[n]=loadSceneTexture(items[n],base,device,loader);
+        }catch(const std::exception &error){
+            std::lock_guard<std::mutex> lock(*failing);
+            if(reason->empty())*reason=error.what();
+        }
+    }});
+    if(!problem.empty())throw std::runtime_error(problem);
+    return textures;
+}
+// Every race and every change of weather builds a new scene, but always with
+// the same shaders. Compile them once.
+static id<MTLLibrary> shaderLibrary(id<MTLDevice> device,NSString *source,MTLCompileOptions *options,NSError **error) {
+    struct Compiled{id<MTLDevice> device=nil;NSString *source=nil;id<MTLLibrary> library=nil;};
+    static std::mutex guard;
+    static auto &last=*new Compiled;
+    std::lock_guard<std::mutex> lock(guard);
+    if(last.library&&last.device==device&&[last.source isEqualToString:source])return last.library;
+    id<MTLLibrary> library=[device newLibraryWithSource:source options:options error:error];
+    if(library){last.device=device;last.source=[source copy];last.library=library;}
+    return library;
+}
 // Set once while parsing argv, before starting the renderer or asset workers.
 static bool hdCarsRequested=false;
 static bool hdTracksRequested=false;
@@ -432,7 +492,36 @@ static bool rallyTerrain(const Batch &b,const Vertex *v,const uint32_t *idx) {
     return horizontal>=8000000 && horizontal>=.5*total;
 }
 
+// Roads and meadows are materials of their own, and walls hardly face up.
+static bool facesUp(const Batch &b,const Vertex *v,const uint32_t *idx) {
+    if(b.instance>=0 || b.blend || !b.placements.empty())return false;
+    double horizontal=0,total=0;
+    for(size_t j=b.first;j+2<size_t(b.first)+b.count;j+=3){
+        float3 p[3];
+        for(int k=0;k<3;k++){auto &q=v[idx[j+k]];p[k]=(float3){q.x,q.y,q.z};}
+        auto normal=simd_cross(p[1]-p[0],p[2]-p[0]);
+        horizontal+=std::fabs(normal.y);
+        total+=simd_length(normal);
+    }
+    return horizontal>.5*total;
+}
+
 static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool square=true) {
+    // A restart or a change of weather needs the same paintings again, and
+    // each one takes a while to decode. Keep as many as one course can use.
+    static std::mutex guard;
+    static auto &recent=*new std::deque<std::pair<std::string,id<MTLTexture>>>;
+    const std::string key=std::to_string(loader.device.registryID)+(square?"/square/":"/")+name.UTF8String;
+    {
+        std::lock_guard<std::mutex> lock(guard);
+        auto known=std::find_if(recent.begin(),recent.end(),[&](const auto &tile){return tile.first==key;});
+        if(known!=recent.end()){
+            auto tile=*known;
+            recent.erase(known);
+            recent.push_back(tile);
+            return tile.second;
+        }
+    }
     NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyTracksHD"];
     NSString *path=[root stringByAppendingPathComponent:name];
     auto attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
@@ -441,6 +530,9 @@ static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool squ
         options:@{MTKTextureLoaderOptionSRGB:@NO,MTKTextureLoaderOptionGenerateMipmaps:@YES} error:nil];
     if(!tile || (square && tile.width!=tile.height) || tile.width<512 || tile.width>2048 ||
        tile.height<512 || tile.height>2048)return nil;
+    std::lock_guard<std::mutex> lock(guard);
+    recent.emplace_back(key,tile);
+    if(recent.size()>10)recent.pop_front();
     return tile;
 }
 
@@ -946,6 +1038,7 @@ static LiveFrame frameWithOriginalFog(const LiveFrame &source,bool useFog) {
     result.skyGround=source.fog.flat;result.skyFlat=source.fog.flat;
     return result;
 }
+static constexpr MTLPixelFormat depthFormat=MTLPixelFormatDepth32Float_Stencil8;
 struct State {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
@@ -967,6 +1060,7 @@ struct State {
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
     id<MTLDepthStencilState> flatDepthState;
+    id<MTLDepthStencilState> overGroundState,overReflectionState,besideReflectionState;
     id<MTLSamplerState> sampler;
     id<MTLSamplerState> skySampler,grandstandSampler;
     id<MTLBuffer> vertexBuffer,indexBuffer,normalBuffer;
@@ -1018,7 +1112,7 @@ struct State {
     NSString *framebufferEpoch=nil;
     NSString *loadedWorldScene,*loadedCarsScene,*loadedAssetsEpoch;
     NSArray<NSString *> *requestedAssets;
-    double retryAssetsAfter=0;
+    double retryAssetsAfter=0,sceneLoadMs=0;
     float3 center={0,0,0}; float radius=1,distance=1,yaw=0.5f,pitch=0.85f;
     bool animate=true,followReplay=true;
     double started=nowSeconds(),lastTitle=0;
@@ -1156,6 +1250,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         world.placements=placementFrames(b[@"transform_frames"],placementBudget);
         world.animationTextures=textureFrames(b[@"animation_textures"],[j[@"textures"] count],0);
         if(b[@"animation"])world.animation=integerField(b[@"animation"]);
+        world.ground=facesUp(world,vv,indices);
         if(s.batches.back().s1Reflection)s.batches.back().reflectionTextures=reflectionTextures(b,[j[@"textures"] count],0);
     }
     if (s.batches.empty()) s.batches.push_back({0,(uint32_t)(i.length/4),-1,0});
@@ -1163,10 +1258,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     // World, dynamic and night materials can point at different palettes.
     // Key by content so matching tables across scene folders share one buffer.
     NSMutableDictionary<NSData *,id<MTLBuffer>> *paletteCache=[NSMutableDictionary dictionary];
-    auto appendTexture=[&](id metadata,NSString *folder) {
-        if(![metadata isKindOfClass:NSDictionary.class] ||
-           (!metadata[@"smg_rows"] && !metadata[@"smg_table"])){
-            [s.textures addObject:loadSceneTexture(metadata,folder,s.device,loader)];
+    auto appendTexture=[&](id metadata,NSString *folder,id<MTLTexture> loaded) {
+        if(loaded){
+            [s.textures addObject:loaded];
             return;
         }
         NSUInteger w=[metadata[@"width"] unsignedIntegerValue],h=[metadata[@"height"] unsignedIntegerValue];
@@ -1191,7 +1285,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.paletteTables[(NSInteger)s.textures.count]=buffer;
         [s.textures addObject:texture];
     };
-    for(id texture in j[@"textures"])appendTexture(texture,base);
+    auto appendTextures=[&](NSArray *items,NSString *folder) {
+        auto loaded=loadSceneTextures(items,folder,s.device,loader);
+        for(size_t n=0;n<loaded.size();++n)appendTexture(items[n],folder,loaded[n]);
+    };
+    appendTextures(j[@"textures"],base);
     if(hdTracksRequested && [s.sceneName isEqual:@"Screamer Rally: captured original track"]){
         s.gravel=rallyTile(@"gravel.png",loader);
         s.verge=rallyTile(@"verge.png",loader);
@@ -1234,7 +1332,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         auto carNormals=sceneNormals(cj,carBase,cv.length/sizeof(Vertex));normals.insert(normals.end(),carNormals.begin(),carNormals.end());
         s.vertices+=cv.length/sizeof(Vertex);s.carTriangles=ci.length/12;s.triangles+=s.carTriangles;
         NSInteger textureBase=(NSInteger)s.textures.count;
-        for(id texture in cj[@"textures"])appendTexture(texture,carBase);
+        appendTextures(cj[@"textures"],carBase);
         const auto installed=installRallyCarTextures(cj,textureBase,s.textures,s.queue);
         s.hdCarTextures=installed.size();
         const size_t firstCar=s.batches.size();
@@ -1312,12 +1410,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     // shader, which Apple GPUs alone support. Leave it out elsewhere.
     MTLCompileOptions *shaderOptions=[MTLCompileOptions new];
     if(![s.device supportsFamily:MTLGPUFamilyApple1])shaderOptions.preprocessorMacros=@{@"SCREAMER_NO_FRAMEBUFFER_FETCH":@1};
-    id<MTLLibrary> library=source ? [s.device newLibraryWithSource:source options:shaderOptions error:&error] : nil;
+    id<MTLLibrary> library=source ? shaderLibrary(s.device,source,shaderOptions,&error) : nil;
     if (!library) throw std::runtime_error([[NSString stringWithFormat:@"Metal shader compilation failed: %@",error.localizedDescription] UTF8String]);
     s.scenery=prepareRallyScenery(j,s.batches,s.textures,s.queue,library,loader);
     MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];pd.label=@"Rally world";
     pd.vertexFunction=[library newFunctionWithName:@"worldVertex"];pd.fragmentFunction=[library newFunctionWithName:@"worldFragment"];
-    pd.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+    pd.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;pd.depthAttachmentPixelFormat=pd.stencilAttachmentPixelFormat=depthFormat;
     MTLVertexDescriptor *vd=[MTLVertexDescriptor vertexDescriptor];
     vd.attributes[0].format=MTLVertexFormatFloat3;vd.attributes[0].offset=0;vd.attributes[0].bufferIndex=0;
     vd.attributes[1].format=MTLVertexFormatFloat2;vd.attributes[1].offset=12;vd.attributes[1].bufferIndex=0;
@@ -1360,7 +1458,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     }
     MTLRenderPipelineDescriptor *fp=[MTLRenderPipelineDescriptor new];
     fp.vertexFunction=[library newFunctionWithName:@"framebufferVertex"];fp.fragmentFunction=[library newFunctionWithName:@"framebufferFragment"];
-    fp.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;fp.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+    fp.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;fp.depthAttachmentPixelFormat=fp.stencilAttachmentPixelFormat=depthFormat;
     s.framebufferPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.framebufferPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     if(hdTracksRequested){
         // These pipelines belong to the renderer, including the bootstrap
@@ -1392,10 +1490,23 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     fp.colorAttachments[0].blendingEnabled=NO;fp.fragmentFunction=[library newFunctionWithName:@"backgroundFragment"];
     s.skyPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.skyPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     fp.fragmentFunction=[library newFunctionWithName:@"framebufferFragment"];
-    fp.depthAttachmentPixelFormat=MTLPixelFormatInvalid;
+    fp.depthAttachmentPixelFormat=fp.stencilAttachmentPixelFormat=MTLPixelFormatInvalid;
     s.presentationPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];if(!s.presentationPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
-    MTLDepthStencilDescriptor *dd=[MTLDepthStencilDescriptor new];dd.depthCompareFunction=MTLCompareFunctionLessEqual;dd.depthWriteEnabled=YES;s.depthState=[s.device newDepthStencilStateWithDescriptor:dd];
-    dd.depthWriteEnabled=NO;s.blendDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
+    MTLDepthStencilDescriptor *dd=[MTLDepthStencilDescriptor new];dd.depthCompareFunction=MTLCompareFunctionLessEqual;dd.depthWriteEnabled=YES;
+    auto stencil=[&](MTLCompareFunction compare,uint32_t mask,bool write)->id<MTLDepthStencilState>{
+        MTLStencilDescriptor *test=[MTLStencilDescriptor new];
+        test.stencilCompareFunction=compare;test.readMask=mask;
+        test.depthStencilPassOperation=write?MTLStencilOperationReplace:MTLStencilOperationKeep;
+        dd.frontFaceStencil=dd.backFaceStencil=test;
+        return [s.device newDepthStencilStateWithDescriptor:dd];
+    };
+    s.depthState=stencil(MTLCompareFunctionAlways,0xff,true);
+    s.overGroundState=stencil(MTLCompareFunctionEqual,SurfaceKind,true);
+    dd.depthWriteEnabled=NO;
+    s.overReflectionState=stencil(MTLCompareFunctionEqual,SurfaceOwner,false);
+    s.besideReflectionState=stencil(MTLCompareFunctionNotEqual,SurfaceOwner,false);
+    dd.frontFaceStencil=dd.backFaceStencil=nil;
+    s.blendDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
     // For backgrounds and overlays. AMD's driver crashes when it is given nil instead.
     dd.depthCompareFunction=MTLCompareFunctionAlways;s.flatDepthState=[s.device newDepthStencilStateWithDescriptor:dd];
     MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];sd.minFilter=MTLSamplerMinMagFilterLinear;sd.magFilter=MTLSamplerMinMagFilterLinear;sd.mipFilter=MTLSamplerMipFilterLinear;sd.sAddressMode=MTLSamplerAddressModeClampToEdge;sd.tAddressMode=MTLSamplerAddressModeClampToEdge;s.sampler=[s.device newSamplerStateWithDescriptor:sd];
@@ -1626,17 +1737,20 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     NSString *shader=s.shaderPath;__weak PreviewRenderer *weakSelf=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
         try{
+            const double began=nowSeconds();
             PreviewRenderer *replacement=[[PreviewRenderer alloc] initWithScene:world shader:shader replay:nil cars:cars report:nil];
             if(sky){
                 replacement->state->skyTexture=loadSky(*replacement->state,sky);
                 if(!replacement->state->skyTexture)throw std::runtime_error("Cannot load weather sky");
             }
+            const double took=(nowSeconds()-began)*1000;
             dispatch_async(dispatch_get_main_queue(),^{
                 PreviewRenderer *r=weakSelf;if(!r)return;
                 State &target=*r->state;
                 target.liveAssetLoading=false;
                 if(![target.requestedAssets isEqual:key])return;
                 r->preparedAssets=replacement;
+                target.sceneLoadMs=took;
             });
         }catch(const std::exception &){
             dispatch_async(dispatch_get_main_queue(),^{
@@ -1681,7 +1795,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     const bool sameSize=s.renderWidth==target.width && s.renderHeight==target.height;
     s.renderWidth=target.width;s.renderHeight=target.height;
     if (!s.depthTexture || s.depthTexture.width!=target.width || s.depthTexture.height!=target.height) {
-        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:target.width height:target.height mipmapped:NO];
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:depthFormat width:target.width height:target.height mipmapped:NO];
         d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;
         if(hdTracksRequested)d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
         s.depthTexture=[s.device newTextureWithDescriptor:d];
@@ -1732,7 +1846,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if(![epoch isEqual:s.liveEpoch]){[self releaseInput];s.liveEpoch=epoch;[s.pressCounts removeAllObjects];[self publishInput];}
         [self updateFramebuffer:latest];[self updateOverlays:latest];
         s.liveAssetsReady=assetsMatch&&latest.hasCamera&&nativeMode(latest.mode)&&s.liveAge<.5&&s.livePoseAge<.15;
-        s.liveNotice=latest.rendererNotice.empty()?nil:[NSString stringWithUTF8String:latest.rendererNotice.c_str()];
+        s.liveNotice=!latest.rendererNotice.empty()?[NSString stringWithUTF8String:latest.rendererNotice.c_str()]:
+            latest.rally&&s.liveAssetLoading?@"Preparing the HD view…":nil;
         s.livePartialHud=!latest.hudComplete&&latest.hudPrimaryValidated&&s.allowPartialHud;
         s.cullBackFaces=latest.cullBackFaces;s.diagnosticCapture=latest.diagnosticCapture;
         s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&(latest.hudComplete||s.livePartialHud||s.liveSceneOnly)&&s.hudLayersReady&&s.hudTextures.count==latest.hudLayers.size()&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
@@ -1929,6 +2044,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture=worldTarget;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
         pass.depthAttachment.texture=s.depthTexture;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=capture?MTLStoreActionStore:MTLStoreActionDontCare;pass.depthAttachment.clearDepth=1;
+        pass.stencilAttachment.texture=s.depthTexture;pass.stencilAttachment.loadAction=MTLLoadActionClear;pass.stencilAttachment.storeAction=pass.depthAttachment.storeAction;pass.stencilAttachment.clearStencil=SceneSurface;
         if(rear){
             [e endEncoding];
             pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
@@ -1947,6 +2063,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
             [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:s.flatDepthState];[e setCullMode:MTLCullModeNone];
             [e setFragmentSamplerState:s.skySampler atIndex:0];
+            [e setFragmentTexture:s.skyTexture?:s.whiteTexture atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             auto background=[&](float y,float height,float4 uv,float4 color,id<MTLTexture> texture){
                 if(height<=0)return;
@@ -2000,7 +2117,17 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             if(b.instance<0)return placementAt(b.placements,worldClock.value_or(0));
             return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
         };
-        auto drawBatch=[&](const Batch &b){
+        // How far behind the ground a car still counts as standing on it: 60 units
+        // of height, seen along the line of sight. One value for a whole car
+        // keeps its parts in order, also where a hilltop hides it.
+        std::vector<float> reach(s.cars.size(),0.f);
+        if(isRally)for(size_t i=0;i<s.cars.size();i++){
+            float3 offset=carMatrices[i].columns[3].xyz-eye;
+            float depth=(uniforms.relativeWorldToClip*(float4){offset.x,offset.y,offset.z,1}).w;
+            reach[i]=std::clamp(60.f*depth/std::max(-offset.y,60.f),60.f,500.f);
+        }
+        enum class Layer {Usual,OverGround,OverReflection};
+        auto drawBatch=[&](const Batch &b,Layer layer=Layer::Usual){
             if(b.combinedGlass)return;
             if(b.instance>=0&&!carVisible[(size_t)b.instance])return;
             NSInteger texture=reflectionTexture(b,b.instance>=0?carPhases[(size_t)b.instance]:0);
@@ -2011,7 +2138,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             BOOL textured=texture>=0 && texture<(NSInteger)s.textures.count;
             uniforms.options.x=textured ? 1.f : 0.f;uniforms.options.y=b.alphaTest;uniforms.options.z=static_cast<float>(b.blendMode);uniforms.options.w=b.s1Reflection?1.f:0.f;
             float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias+b.layerBias,0};
-            if(!rear&&b.s1Reflection)s.reflectionDraws++;
+            // The gap between the layers of a window grows with a flat line of sight.
+            if(layer!=Layer::Usual)uniforms.reflectionScroll.z+=reach[(size_t)b.instance]+(layer==Layer::OverReflection?128.f:0.f);
+            if(!rear&&b.s1Reflection&&layer==Layer::Usual)s.reflectionDraws++;
             uniforms.model=batchModel(b);
             if(b.treadFace>=0){
                 auto phase=treadPhase(uniforms.model,partTransforms.at(b.instance).at(b.treadFace));
@@ -2046,7 +2175,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             }else{
                 [e setRenderPipelineState:b.blend?s.blendPipelines.at(b.blendMode):s.pipeline];
             }
-            [e setDepthStencilState:(b.blend||b.decalBias)?s.blendDepthState:s.depthState];
+            const bool pane=isRally && b.overReflection;
+            [e setDepthStencilState:layer==Layer::OverGround?s.overGroundState:
+                layer==Layer::OverReflection?s.overReflectionState:pane?s.besideReflectionState:
+                (b.blend||b.decalBias)?s.blendDepthState:s.depthState];
+            [e setStencilReferenceValue:layer==Layer::OverGround||pane?surfaceOwner(b):surfaceMark(b)];
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             id<MTLSamplerState> sampler=b.s1Reflection?s.skySampler:s.sampler;
@@ -2079,8 +2212,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 s.reflectedScene=true;
             }
             pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
-            pass.depthAttachment.loadAction=MTLLoadActionLoad;
-            pass.depthAttachment.storeAction=MTLStoreActionDontCare;
+            pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionLoad;
+            pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionDontCare;
             e=[cb renderCommandEncoderWithDescriptor:pass];
             [e setViewport:viewport];
             if(s.splitActive)[e setScissorRect:(MTLScissorRect){0,(NSUInteger)viewport.originY,target.width,(NSUInteger)viewport.height}];
@@ -2090,13 +2223,18 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             if(s.hdTerrainBatches)[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
             for(const auto &b:s.batches)if(b.instance>=0 && !b.blend && !b.decalBias)drawBatch(b);
         }else if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(!b.blend&&!b.decalBias)drawBatch(b);
+        if(isRally&&(!s.livePath||s.liveNative))for(const auto &b:s.batches)
+            if(paintedCar(b)&&!b.blend&&!b.decalBias)drawBatch(b,Layer::OverGround);
         // Road overlays test against the opaque track, without occluding smoke.
         if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.decalBias)drawBatch(b);
         std::vector<const Batch *> transparent;
         if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.blend&&!b.decalBias&&(b.instance<0||carVisible[(size_t)b.instance]))transparent.push_back(&b);
         auto depth=[&](const Batch *b){float4 local={b->center.x,b->center.y,b->center.z,1};float3 world=(batchModel(*b)*local).xyz;float3 delta=world-eye;return simd_length_squared(delta);};
         std::sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
-        for(const Batch *b:transparent)drawBatch(*b);
+        for(const Batch *b:transparent){
+            if(isRally&&b->overReflection)drawBatch(*b,Layer::OverReflection);
+            drawBatch(*b);
+        }
     };
     double divider=s.splitActive?(double)(target.height/2):0;
     if(s.splitActive){
@@ -2133,6 +2271,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         resolve.depthAttachment.texture=s.depthTexture;
         resolve.depthAttachment.loadAction=MTLLoadActionDontCare;
         resolve.depthAttachment.storeAction=MTLStoreActionDontCare;
+        resolve.stencilAttachment.texture=s.depthTexture;
+        resolve.stencilAttachment.loadAction=MTLLoadActionDontCare;
+        resolve.stencilAttachment.storeAction=MTLStoreActionDontCare;
         e=[cb renderCommandEncoderWithDescriptor:resolve];
         [e setRenderPipelineState:s.hdResolve];[e setDepthStencilState:s.flatDepthState];
         [e setFragmentTexture:worldTarget atIndex:0];
@@ -2330,6 +2471,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"hd_track_id"]=@(s.scenery.track);
     result[@"hd_effect_textures"]=@(s.scenery.effects);
     result[@"hd_scenery_textures"]=@(s.scenery.materials);
+    result[@"hd_scene_load_ms"]=@(s.sceneLoadMs);
     result[@"hd_sky_active"]=@(s.hdSkyActive);
     result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);
     result[@"hd_car_textures"]=@(s.hdCarTextures);

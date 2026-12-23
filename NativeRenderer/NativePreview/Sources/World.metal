@@ -168,8 +168,8 @@ fragment float4 dashboardSideFragment(FramebufferOut v [[stage_in]],
 }
 // Blend the two ends over the same longitude in both views. A small
 // vertical inset keeps the horizon and clouds inside the chosen bank.
-float3 courseSky(texture2d<float> tex,float2 uv,float bank) {
-    constexpr sampler sky(coord::normalized,filter::linear,address::clamp_to_edge);
+float3 courseSky(texture2d<float> tex,float2 uv,float bank,float lod=0.f) {
+    constexpr sampler sky(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
     float x=fract(uv.x+.5f)-.5f;
     float y=clamp(uv.y,.002f,.998f);
     if(bank==3.f || bank==4.f){
@@ -177,14 +177,23 @@ float3 courseSky(texture2d<float> tex,float2 uv,float bank) {
         // at level pitch. Each new strip is a 2:1 landscape.
         y=(bank==3.f?0.f:.5f)+.009f+.482f*powr(y,1.7f);
     }else if(bank==5.f)y=clamp((y-.30f)/.70f,.002f,.998f);
-    float3 left=tex.sample(sky,float2(.966f+.932f*x,y),level(0.f)).rgb;
-    float3 right=tex.sample(sky,float2(.034f+.932f*x,y),level(0.f)).rgb;
+    float3 left=tex.sample(sky,float2(.966f+.932f*x,y),level(lod)).rgb;
+    float3 right=tex.sample(sky,float2(.034f+.932f*x,y),level(lod)).rgb;
     return mix(left,right,smoothstep(-.036f,.036f,x));
 }
 
-fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4 &color [[buffer(0)]],constant Uniforms &u [[buffer(1)]],texture2d<float> tex [[texture(0)]],sampler sampling [[sampler(0)]]) {
+fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4 &color [[buffer(0)]],constant Uniforms &u [[buffer(1)]],texture2d<float> tex [[texture(0)]],texture2d<float> original [[texture(1)]],sampler sampling [[sampler(0)]]) {
     float4 result=color.a>=0 ? color : float4(tex.sample(sampling,v.uv).rgb,1);
-    if(color.a< -1.5f)result.rgb=courseSky(tex,v.uv,-color.a);
+    if(color.a< -1.5f){
+        // The distant terrain has gaps. The original backdrop shows matching
+        // ground there, from its horizon at row 235 down. Take that color and
+        // keep the finer brush strokes of the painting.
+        const float3 luma=float3(.299f,.587f,.114f);
+        float3 painting=courseSky(tex,v.uv,-color.a);
+        float ground=smoothstep(222.f/256.f,235.f/256.f,v.uv.y);
+        float stroke=(dot(painting,luma)+.05f)/(dot(courseSky(tex,v.uv,-color.a,5.f),luma)+.05f);
+        result.rgb=mix(painting,saturate(original.sample(sampling,v.uv).rgb*clamp(stroke,.72f,1.3f)),ground);
+    }
     return float4(conditionsSkyRGB(result.rgb,u.conditions),result.a);
 }
 

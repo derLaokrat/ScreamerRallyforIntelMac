@@ -1,12 +1,57 @@
 name: Screamer Rally for Intel Macs
 on:
   workflow_dispatch:
+    inputs:
+      renderer_only:
+        description: Only compile and test the renderer, and keep its pictures
+        type: boolean
+        default: false
   push:
     branches: [intel-rally]
 permissions:
   contents: read
 jobs:
+  renderer:
+    # A quick look at a change before the whole app is built.
+    if: inputs.renderer_only
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Compile and test the renderer
+        # What it reports is the result here, so a problem is no failed run.
+        continue-on-error: true
+        run: |
+          mkdir "$RUNNER_TEMP/renderer"
+          exec > >(tee "$RUNNER_TEMP/renderer/log.txt") 2>&1
+          cd NativeRenderer/NativePreview/Tests
+          failed=()
+          try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
+          try check_geometry.py
+          try check_layers.py --output "$RUNNER_TEMP/renderer/layers"
+          try check_animation_clocks.py
+          try check_conditions.py --output "$RUNNER_TEMP/renderer/conditions"
+          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/strict"
+          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/validated" --validate --case hd-day --case hd-split
+          echo "Failed: ${failed[*]:-none}"
+          [ ${#failed[@]} -eq 0 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: renderer
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/renderer/**/*.txt
+            ${{ runner.temp }}/renderer/**/*.png
+            ${{ runner.temp }}/renderer/**/*.log
+            ${{ runner.temp }}/renderer/**/report.json
+            !${{ runner.temp }}/renderer/**/RallyTracksHD
+            !${{ runner.temp }}/renderer/**/assets*
   disk-image:
+    if: ${{ !inputs.renderer_only }}
     # DOSBox Staging builds its own Intel release with this system's tools.
     runs-on: macos-15-intel
     timeout-minutes: 180
@@ -30,6 +75,7 @@ jobs:
           key: vcpkg-${{ hashFiles('NativeRenderer/Tools/Engine/build_engine.py') }}
       - name: Render an authored race, strictly and with the finished app
         run: |
+          python3 NativeRenderer/NativePreview/Tests/check_layers.py --output "$RUNNER_TEMP/layers"
           python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output "$RUNNER_TEMP/strict"
           python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output "$RUNNER_TEMP/finished" \
             --app "$RUNNER_TEMP/intel-rally/app/Screamer Rally.app"

@@ -27,6 +27,10 @@ python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output /pri
 
 `live_fixture.py` builds the scenes in the formats of the extractors and publishes a live session: menu, race, rear-view mirror, cockpit, pause and split screen, by day, at night and in fog. One case has as many triangles, materials and images as a real course. `StrictMetal.mm` is the production app with one addition: it aborts when a Metal encoder receives nil. Apple GPUs ignore a nil depth state, while AMD's driver for Intel Macs reads through it and crashes. The pictures it takes every two seconds are stored next to the logs. `--validate` turns on Metal's API validation, and `--app` tests the renderer of a finished app instead. The Intel release workflow runs both kinds before it publishes a disk image. The hosted Macs have a virtual GPU, so the reported frame rates say nothing about a real one.
 
+`check_layers.py --output /private/tmp/screamer-layers-new-check` needs no window. Rally was drawn without a depth buffer, and its models rely on that: the tires stand in the road, and the paint of a window lies partly behind its own reflection. The test renders an authored car with these quirks from six sides, with and without the layer in question, and compares whole pictures. It also checks that walls and hilltops still hide the car, and that each painted panorama meets the ground of the original backdrop below the horizon.
+
+To test a change on a hosted Mac before the whole app is built, start the Intel release workflow by hand with `renderer_only`. It keeps the log and the pictures of the renderer's checks.
+
 `check_spare_graphics.py` covers Macs with two graphics cards. A crash inside a driver leaves the card's name in `graphics-driver.txt` in the app's support folder, and the next start uses the integrated card until another version is installed. The test uses made-up cards and a driver that crashes.
 
 ## Standalone and replay animation

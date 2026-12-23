@@ -94,6 +94,10 @@ int main(int argc, const char **argv) {
             if (argc < 3) throw std::runtime_error("Expected World.metal and prepared fixtures");
             PreviewRenderer *renderer = nil;
             for (int i = 2; i < argc; i++) @autoreleasepool {
+                if (std::string(argv[i]) == "--hd-tracks") {
+                    hdTracksRequested = true;
+                    continue;
+                }
                 NSString *path = @(argv[i]);
                 NSDictionary *input = jsonFile(path);
                 auto frame = liveFrameFromJSON(input, path.stringByDeletingLastPathComponent);

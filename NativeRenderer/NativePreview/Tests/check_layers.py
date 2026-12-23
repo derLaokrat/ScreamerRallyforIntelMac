@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Check on a GPU what Rally's models expect of the drawing order.
+
+The original painted without a depth buffer: a car over the road its tires
+stand in, and the paint of a window over its reflection. An authored car with
+the same quirks is rendered from several sides, with and without the layer in
+question, and the pictures are compared. A second part checks that the painted
+panoramas meet the ground of the original backdrop. No game data is involved.
+Needs a Mac with a Metal device, but no window.
+"""
+import argparse
+import json
+from pathlib import Path
+import math
+import platform
+import shutil
+import subprocess
+
+from live_fixture import IDENTITY, MAIN, Mesh, camera, png
+
+TESTS = Path(__file__).resolve().parent
+NATIVE = TESTS.parents[1]
+WIDTH, HEIGHT = 1280, 720
+SUNK = 45  # how deep the tires stand in the road
+TINT, OPACITY = (20, 40, 60), 150
+PARTS = [('body', (0, 0, 0)), ('hatch', (0, 0, 0)), ('fli', (300, 110, -340)), ('fri', (-300, 110, -340)),
+         ('rli', (300, 110, 360)), ('rri', (-300, 110, 360))]
+# Clockwise as seen from outside, like every front face. One corner of each
+# pane is bent, so that the two layers split it into different triangles.
+PANES = {'windshield': (0, [(200, 400, -180), (-200, 400, -215), (-220, 250, -380), (220, 250, -380)]),
+         'right': (0, [(215, 400, 250), (215, 400, -150), (255, 250, -250), (235, 250, 300)]),
+         'left': (0, [(-215, 400, -150), (-215, 400, 250), (-235, 250, 300), (-255, 250, -250)]),
+         'rear': (1, [(-200, 400, 280), (200, 400, 315), (220, 250, 430), (-220, 250, 430)])}
+VIEWS = {'behind': (150, 420, 1500), 'far': (500, 500, 4200), 'front': (-350, 380, -1400), 'side': (1500, 350, 500),
+         'flat': (700, 300, 2600), 'above': (-900, 600, -900)}
+SKY, GROUND = (80, 120, 230), (40, 150, 40)
+
+
+def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False):
+    """A road, lowered on demand, and things that have to stay in front of the car."""
+    mesh = Mesh()
+    mesh.quad([(-half, road, 9000), (half, road, 9000), (half, road, -9000), (-half, road, -9000)], color=(.45, .45, .45, 1))
+    mesh.batch(0)
+    if obstacles:
+        first = len(mesh.indices)
+        mesh.box((-320, 400, 900), (600, 800, 100), (0, 0, .8, 1))
+        mesh.batch(first)
+        first = len(mesh.indices)
+        for near, far in (((0, 1200), (260, 1000)), ((260, 1000), (0, 800))):
+            mesh.quad([(0, near[0], near[1]), (700, near[0], near[1]), (700, far[0], far[1]), (0, far[0], far[1])], color=(.7, .5, .15, 1))
+        mesh.batch(first)
+    mesh.write(folder, title, cull_back_faces=True, sky={'source': 'original-owned-Rally-DAT-BCK-low16', 'track_id': track})
+
+
+def car(folder, reflection=True, tint=True):
+    mesh, name = Mesh(), 'scene:157'
+    shine = mesh.texture(folder, 'car-0/environment/textures/sky.png', (64, 64), lambda x, y: (0, 200, 200, 255))
+    pane = mesh.texture(folder, 'car-0/textures/pane.png', (16, 16), lambda x, y: (*TINT, OPACITY), straight=True)
+    def part(slot, build, **fields):
+        first = len(mesh.indices)
+        build()
+        mesh.batch(first, instance_id=name, part_slot=slot, **fields)
+    part(0, lambda: mesh.box((0, 150, 0), (520, 180, 1000), (.8, 0, 0, 1)), source_material_type=128)
+    part(0, lambda: mesh.box((0, 325, 50), (400, 150, 420), (.8, 0, 0, 1)), source_material_type=128)
+    for slot in range(2, 6):
+        part(slot, lambda: mesh.box((0, 0, 0), (90, 220, 220), (0, .7, 0, 1)), source_material_type=128)
+    for kind, wanted in (('reflection', reflection), ('tint', tint)):
+        for side, (slot, corners) in PANES.items():
+            if not wanted:
+                continue
+            if kind == 'reflection':
+                # All reflections belong to the body, also that of the hatch.
+                part(0, lambda: mesh.quad(corners, (0, 0, 1)), texture=shine, source_material_type=160, double_sided=False,
+                     texgen='original-reflection', reflection_textures=[shine])
+            else:
+                if side == 'right':  # an original pane can lie entirely behind its reflection
+                    corners = [(x - 12, y, z) for x, y, z in corners]
+                part(slot, lambda: mesh.quad(corners[1:] + corners[:1], (0, 0, 1)), texture=pane, blend=True, blend_mode='alpha',
+                     source_material_type=256, double_sided=False)
+    instance = {'id': name, 'name': 'auto1', 'model': 1590, 'position': [0, 0, 0], 'rotation': IDENTITY,
+                'part_names': [part[0] for part in PARTS], 'parts': placements()}
+    mesh.write(folder, 'Screamer Rally: original Day cars', dynamic_instances=[instance], statistics={'car_instances': 1})
+
+
+def placements():
+    return [{'slot': slot, 'position': list(at), 'rotation': IDENTITY, 'wheel': False} for slot, (_, at) in enumerate(PARTS)]
+
+
+def look(eye, target):
+    x, y, z = (b - a for a, b in zip(eye, target))
+    return camera(eye, math.atan2(x, -z), math.atan2(y, math.hypot(x, z)), MAIN)
+
+
+def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True):
+    """The state the live bridge would publish for this one picture."""
+    folder.mkdir(parents=True)
+    (folder / 'original.bgra').write_bytes(bytes(640 * 480 * 4))
+    (folder / 'hud.bgra').write_bytes(bytes(640 * 4))
+    state = {'schema': 'screamer-live/v1', 'profile': 'screamerrally-3dfx-v1', 'epoch': 'layers', 'seq': 1,
+             'sample_monotonic_ns': 10**9, 'published_monotonic_ns': 10**9, 'physics_period_ms': 30, 'status': 'race', 'mode': 'race',
+             'running': True, 'is_attract': False, 'is_split_screen': False, 'race_flags': 1, 'camera_mode': 2,
+             'scene_epoch': 'layers', 'cull_back_faces': True, 'animation_clock': 0, 'test_wide': True,
+             'hidden_instance_ids': [] if shown else ['scene:157'], 'camera': view,
+             'sky': {'enabled': bool(sky), 'kind': 'rally', 'ground_rgb': GROUND, 'flat_rgb': [0, 0, 0]},
+             'instances': [{'id': 'scene:157', 'name': 'auto1', 'model': 1590, 'position': [0, -SUNK, 0], 'rotation': IDENTITY,
+                            'animation': 0, 'parts': placements(), 'reflection_scroll': [0, 0], 'reflection_phase': 0}],
+             'assets': {'epoch': 'layers', 'world_scene': str(assets / world_name / 'scene.json'),
+                        'cars_scene': str(assets / car_name / 'scene.json'), **({'sky_texture': str(sky)} if sky else {})},
+             'framebuffer': {'width': 640, 'height': 480, 'stride': 2560, 'format': 'bgra8', 'sequence': 1, 'path': str(folder / 'original.bgra')},
+             'hud': {'schema': 'screamer-hud/v2', 'complete': True, 'layer_revision': 1, 'rects': [], 'layers': [
+                 {'x': 0, 'y': 479, 'width': 640, 'height': 1, 'stride': 2560, 'format': 'bgra8', 'anchor': 'stretch',
+                  'premultiplied': True, 'path': str(folder / 'hud.bgra')}]}}
+    (folder / 'fixture.json').write_text(json.dumps(state))
+    return folder / 'fixture.json'
+
+
+class Picture:
+    def __init__(self, path):
+        data = path.with_name('wide.bgra').read_bytes()
+        assert len(data) == WIDTH * HEIGHT * 4, path
+        self.b, self.g, self.r = data[0::4], data[1::4], data[2::4]
+
+    def __getitem__(self, at):
+        return self.r[at], self.g[at], self.b[at]
+
+
+def differ(one, two, limit):
+    return any(abs(a - b) > limit for a, b in zip(one, two))
+
+
+def inside(marked, border=3):
+    """Leave out the edges, where antialiasing and rasterization may differ."""
+    return [at for at in marked if all(at + dx + dy * WIDTH in marked for dx in (-border, border) for dy in (-border, border))]
+
+
+def check_cars(shots):
+    results = {}
+    for view in VIEWS:
+        bare, shine, full = (shots[name, view] for name in ('bare', 'untinted', 'full'))
+        panes = inside({at for at in range(WIDTH * HEIGHT) if differ(bare[at], shine[at], 12)})
+        share = OPACITY / 255
+        wrong = sum(differ(full[at], [a * (1 - share) + t * share for a, t in zip(shine[at], TINT)], 10) for at in panes)
+        free, road = shots['floating', view], shots['full', view]
+        tires = inside({at for at in range(WIDTH * HEIGHT) if free.g[at] > 120 and free.r[at] < 60 and free.b[at] < 60}, 2)
+        lost = sum(differ(free[at], road[at], 40) for at in tires)
+        results[view] = {'window_pixels': len(panes), 'window_wrong': wrong, 'tire_pixels': len(tires), 'tire_lost': lost}
+    alone, both = shots['obstacles', 'behind'], shots['hidden', 'behind']
+    solid = inside({at for at in range(WIDTH * HEIGHT) if alone.b[at] > 150 or alone.r[at] > 150})
+    results['hidden'] = {'obstacle_pixels': len(solid), 'obstacle_wrong': sum(differ(alone[at], both[at], 4) for at in solid),
+                         'car_pixels': sum(both.r[at] > 150 and both.g[at] < 60 for at in range(WIDTH * HEIGHT))}
+    problems = []
+    for view, found in results.items():
+        if view == 'hidden':
+            if found['obstacle_pixels'] < 5000 or found['obstacle_wrong'] > found['obstacle_pixels'] * .002 or not found['car_pixels']:
+                problems.append(f'{view}: {found}')
+        elif found['window_pixels'] < 100 or found['window_wrong'] > max(2, found['window_pixels'] * .01):
+            problems.append(f'{view}: window paint {found}')
+        elif found['tire_pixels'] < 50 or found['tire_lost'] > max(2, found['tire_pixels'] * .02):
+            problems.append(f'{view}: tires {found}')
+    return results, problems
+
+
+def check_backdrop(picture):
+    """Below the horizon of the original, a panorama has to show ground."""
+    column = 60
+    rows = [picture[y * WIDTH + column] for y in range(HEIGHT)]
+    edge = next(y for y in range(HEIGHT - 1, 0, -1) if differ(rows[y], GROUND, 6))
+    # 21 texture rows lie below the horizon, or 75 lines of this picture. The
+    # upper quarter belongs to the transition.
+    band = [picture[y * WIDTH + x] for y in range(edge - 50, edge - 2) for x in range(20, 420, 7)]
+    green = sum(g > r + 15 and g > b + 15 for r, g, b in band) / len(band)
+    return {'edge': edge, 'ground_share': round(green, 3)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True, help='Fresh folder for the pictures')
+    args = parser.parse_args()
+    out = args.output.resolve()
+    out.mkdir(parents=True)
+    binary = out / 'renderer'
+    subprocess.run(['xcrun', 'clang++', '-std=c++17', '-arch', platform.machine(), '-mmacosx-version-min=12.0', '-O2', '-fobjc-arc',
+                    '-Wall', '-Wextra', '-Werror', str(TESTS / 'CaptureRegression.mm'), '-o', str(binary), '-framework', 'AppKit',
+                    '-framework', 'Metal', '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
+    shutil.copytree(NATIVE / 'RallyArtwork/Art', out / 'RallyTracksHD')
+    assets = out / 'assets'
+    world(assets / 'road')
+    world(assets / 'void', road=-6000)
+    world(assets / 'obstacles', obstacles=True)
+    car(assets / 'full')
+    car(assets / 'untinted', tint=False)
+    car(assets / 'bare', reflection=False, tint=False)
+    sky = assets / 'sky.png'
+    png(sky, 256, 256, lambda x, y: (*(SKY if y < 235 else GROUND), 255))
+    shader = TESTS.parent / 'Sources/World.metal'
+    report, problems = {}, []
+    for mode, options in (('plain', []), ('hd', ['--hd-tracks'])):
+        cases = {}
+        for view, eye in VIEWS.items():
+            seen = look(eye, (0, 150, 0))
+            for name, (track, body) in {'full': ('road', 'full'), 'untinted': ('road', 'untinted'), 'bare': ('road', 'bare'),
+                                        'floating': ('void', 'full')}.items():
+                cases[name, view] = (track, body, seen, None, True)
+        seen = look(VIEWS['behind'], (0, 150, 0))
+        cases['hidden', 'behind'] = ('obstacles', 'full', seen, None, True)
+        cases['obstacles', 'behind'] = ('obstacles', 'full', seen, None, False)
+        paths = {key: fixture(out / mode / '-'.join(key), assets, *case[:3], sky=case[3], shown=case[4]) for key, case in cases.items()}
+        subprocess.run([str(binary), str(shader), *options, *map(str, paths.values())], check=True)
+        report[mode], found = check_cars({key: Picture(path) for key, path in paths.items()})
+        problems += [f'{mode} {problem}' for problem in found]
+        print(mode, json.dumps(report[mode], indent=1), flush=True)
+    paths = {}
+    for track in range(7):
+        world(assets / f'track-{track}', track=track, half=300)
+        paths[track] = fixture(out / 'backdrop' / str(track), assets, f'track-{track}', 'full', look((0, 420, 1500), (0, 300, 0)), sky=sky)
+    subprocess.run([str(binary), str(shader), '--hd-tracks', *map(str, paths.values())], check=True)
+    report['backdrop'] = {track: check_backdrop(Picture(path)) for track, path in paths.items()}
+    print('backdrop', json.dumps(report['backdrop'], indent=1), flush=True)
+    problems += [f'backdrop {track}: {found}' for track, found in report['backdrop'].items() if found['ground_share'] < .97]
+    (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    shutil.rmtree(out / 'RallyTracksHD')
+    print('FAILED ' + '; '.join(problems) if problems else 'The drawing order matches the original')
+    return bool(problems)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

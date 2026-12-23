@@ -516,13 +516,37 @@ int main() {
     assert(!crowd(1,848) && !crowd(5,1312) && !crowd(4,1312,64) && !isGrandstand(@{}));
     Batch glass{};glass.s1Reflection=true;glass.partSlot=1;glass.instance=3;
     Batch tint{};tint.instance=3;tint.partSlot=1;tint.blend=true;tint.blendMode=BlendMode::Alpha;
+    Batch hatch=tint;hatch.partSlot=0;
     Batch otherCar=tint;otherCar.instance=4;
-    Batch otherPart=tint;otherPart.partSlot=0;
     Batch light=tint;light.blendMode=BlendMode::Modulate2x;
-    std::vector<Batch> panes={tint,glass,otherCar,otherPart,light};
+    Batch smoke=tint;smoke.partSlot=-1;
+    std::vector<Batch> panes={tint,hatch,glass,otherCar,light,smoke};
     separateWindowTint(panes);
-    near(panes.front().layerBias,.5);
-    for(size_t i=1;i<panes.size();i++)near(panes[i].layerBias,0);
+    for(size_t i=0;i<panes.size();i++){
+        near(panes[i].layerBias,i<2?.5:0);
+        assert(panes[i].overReflection==(i<2));
+    }
+    // Paint and reflection of one car share an owner that no other surface has.
+    assert(surfaceOwner(panes[0])==surfaceOwner(glass) && surfaceOwner(hatch)!=surfaceOwner(glass));
+    assert(surfaceOwner(otherCar)!=surfaceOwner(hatch) && !(surfaceMark(glass)&SceneSurface));
+    assert((surfaceMark(glass)&SurfaceOwner)==surfaceOwner(glass) && (surfaceMark(glass)&SurfaceKind)==CarSurface);
+    glass.combinedGlass=true;
+    panes={tint,glass};separateWindowTint(panes);
+    assert(!panes[0].overReflection);
+    Batch road{},wall{};
+    Vertex flat[4]={},upright[4]={};
+    for(int i=0;i<4;i++){
+        flat[i].x=upright[i].x=i==1||i==2;
+        flat[i].z=upright[i].y=i>1;
+        flat[i].y=.2f*(i>1);
+    }
+    const uint32_t corners[6]={0,1,2,0,2,3};
+    road.count=wall.count=6;
+    road.ground=facesUp(road,flat,corners);wall.ground=facesUp(wall,upright,corners);
+    assert(road.ground && !wall.ground);
+    assert(surfaceMark(road)==GroundSurface && surfaceMark(wall)==SceneSurface && surfaceMark(smoke)==SceneSurface);
+    road.placements={matrix_identity_float4x4};
+    assert(!facesUp(road,flat,corners));
     HudLayer strip{{216,13,208,19,"center"},nil,@"bgra8",208*4};
     NSMutableData *pixels=[NSMutableData dataWithLength:strip.stride*19];
     auto *bytes=static_cast<uint8_t *>(pixels.mutableBytes);

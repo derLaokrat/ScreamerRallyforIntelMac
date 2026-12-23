@@ -134,7 +134,7 @@ static void checkAssetVariants(){
     if(self.blendMode)uniforms.options.z=self.blendMode;
     id<MTLCommandBuffer> command=[self.queue commandBuffer];id<MTLRenderCommandEncoder> encoder=[command renderCommandEncoderWithDescriptor:pass];
     [encoder setRenderPipelineState:pipeline];[encoder setCullMode:MTLCullModeNone];
-    [encoder setFragmentTexture:texture atIndex:0];[encoder setFragmentSamplerState:self.sampler atIndex:0];
+    [encoder setFragmentTexture:texture atIndex:0];[encoder setFragmentTexture:texture atIndex:1];[encoder setFragmentSamplerState:self.sampler atIndex:0];
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
     if(world){
         const Vertex vertices[6]={{-1,-1,-distance,0,0,1,1,1,1},{1,-1,-distance,0,0,1,1,1,1},{-1,1,-distance,0,0,1,1,1,1},
