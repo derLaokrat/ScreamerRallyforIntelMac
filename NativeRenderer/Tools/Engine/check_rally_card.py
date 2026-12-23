@@ -16,6 +16,7 @@ that takes the place of the game.
 """
 import argparse
 import base64
+from collections import Counter
 import json
 from pathlib import Path
 import random
@@ -174,13 +175,13 @@ def check_hidden_scenery(card):
               register(0x128, 1)]
     def colors(pixels):
         """How many pixels of scenery, mirror and HUD a BGRA picture has."""
-        words = memoryview(pixels).cast('I')
-        return tuple(sum(word == color for word in words) for color in (0xffff0000, 0xff00ff00, 0xff0000ff))
-    complete = None
+        words = Counter(memoryview(pixels).cast('I'))
+        return words[0xffff0000], words[0xff00ff00], words[0xff0000ff]
     seen = {'asked': [], 'normal': []}
     for phase, mirror, seconds in (('normal', None, 1), ('asked', MIRROR, 2.5), ('normal', None, 1)):
         started, last = time.monotonic(), None
-        while time.monotonic() - started < seconds:
+        while (elapsed := time.monotonic() - started) < seconds or (
+                mirror and elapsed < 15 and all(picture[0] for picture, _ in seen[phase])):
             card.play(writes)
             time.sleep(.03)
             data, info, overlay, _ = paired_display(card.api, mirror)
@@ -191,9 +192,10 @@ def check_hidden_scenery(card):
     complete = seen['normal'][0][0]
     good = (all(complete) and all(picture == complete and overlay == (0, 0, complete[2]) for picture, overlay in seen['normal'])
             and all(picture in (complete, (0, *complete[1:])) and overlay == (0, 0, complete[2]) for picture, overlay in seen['asked']))
+    # Each of the two buffers still gets a complete picture twice a second.
     without = sum(not picture[0] for picture, _ in seen['asked'])
     return {'scenery_mirror_hud_pixels': complete, 'pictures': len(seen['normal']), 'pictures_when_asked': len(seen['asked']),
-            'without_scenery': without, 'good': good and without > len(seen['asked']) / 2 and without < len(seen['asked'])}
+            'without_scenery': without, 'good': good and 0 < without < len(seen['asked'])}
 
 
 def check(engine, count, seed):

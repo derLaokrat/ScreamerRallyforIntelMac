@@ -117,11 +117,11 @@ static void checkAssetVariants(){
     }
     NSError *error=nil;id<MTLRenderPipelineState> pipeline=[self.device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!pipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
-    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];td.storageMode=MTLStorageModeShared;
+    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];td.storageMode=uploadStorage(self.device);
     id<MTLTexture> texture=[self.device newTextureWithDescriptor:td];
     [texture replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&color bytesPerRow:4];
     auto targetDescriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:32 height:32 mipmapped:NO];
-    targetDescriptor.storageMode=MTLStorageModeShared;targetDescriptor.usage=MTLTextureUsageRenderTarget;
+    targetDescriptor.storageMode=uploadStorage(self.device);targetDescriptor.usage=MTLTextureUsageRenderTarget;
     id<MTLTexture> target=[self.device newTextureWithDescriptor:targetDescriptor];
     MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
@@ -146,7 +146,9 @@ static void checkAssetVariants(){
         simd::float4 originalSky={0,0,0,-1};[encoder setVertexBytes:&rectangle length:sizeof(rectangle) atIndex:0];
         [encoder setFragmentBytes:&originalSky length:sizeof(originalSky) atIndex:0];
     }
-    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];[encoder endEncoding];[command commit];[command waitUntilCompleted];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];[encoder endEncoding];
+    if(target.storageMode==MTLStorageModeManaged){id<MTLBlitCommandEncoder> copy=[command blitCommandEncoder];[copy synchronizeResource:target];[copy endEncoding];}
+    [command commit];[command waitUntilCompleted];
     if(command.status!=MTLCommandBufferStatusCompleted)throw std::runtime_error(command.error.localizedDescription.UTF8String);
     uint8_t bytes[4];[target getBytes:bytes bytesPerRow:4 fromRegion:MTLRegionMake2D(16,16,1,1) mipmapLevel:0];
     return Pixel{bytes[2],bytes[1],bytes[0],bytes[3]};

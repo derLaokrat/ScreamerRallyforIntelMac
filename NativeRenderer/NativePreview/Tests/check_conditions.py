@@ -6,11 +6,12 @@ import hashlib
 import json
 import struct
 from pathlib import Path
+import platform
 import subprocess
 
 
 def compile_probe(source, production, output):
-    subprocess.run(['xcrun', 'clang++', '-std=c++17', '-arch', 'arm64',
+    subprocess.run(['xcrun', 'clang++', '-std=c++17', '-arch', platform.machine(),
                     '-mmacosx-version-min=12.0', '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-Werror',
                     '-framework', 'AppKit', '-framework', 'Metal', '-framework', 'MetalKit',
                     '-framework', 'QuartzCore', '-DPREVIEW_SOURCE_FILE="' + str(production) + '"',

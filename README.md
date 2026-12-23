@@ -56,7 +56,11 @@ Your files stay untouched. The imported copy, your saves and your settings live 
 
 ## Status
 
-Experimental. GitHub builds and self-tests every version on an Intel Mac, but that machine shows no picture. Races have been run with the Intel engine and the app's background services on Linux, at about 32 of the 33 steps per second on two processor cores. How the Metal picture looks and runs on real Intel Macs still has to be confirmed.
+Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: the renderer draws a made-up race in a window, by day, at night, in fog and in split screen, and the pictures of the emulated 3dfx card are compared pixel by pixel. That Mac only has a virtual graphics card, so a real one can still behave differently.
+
+Real races have been run with the Intel engine and the app's background services on Linux, at about 32 of the 33 steps per second on two processor cores.
+
+The first version crashed with AMD graphics as soon as the game showed its first picture. That is fixed. Should a graphics driver crash again on a Mac with two graphics cards, the next start uses the integrated one, until you install another version. The window title then shows its name.
 
 ## Build it yourself
 

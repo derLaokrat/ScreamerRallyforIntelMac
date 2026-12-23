@@ -31,11 +31,11 @@ python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output /pri
 
 ## Standalone and replay animation
 
-Run `python3 -B NativeRenderer/NativePreview/Tests/check_animation_clocks.py` on an Apple Silicon Mac. The test compiles the production Metal frontend and compares synthetic car and world images with fixed reference frames. It covers standalone captures, missing clocks, explicit zero, 32-bit replay clocks and older resampled recordings. No game files or input are required.
+Run `python3 -B NativeRenderer/NativePreview/Tests/check_animation_clocks.py` on a Mac with a Metal device. The test compiles the production Metal frontend and compares synthetic car and world images with fixed reference frames. It covers standalone captures, missing clocks, explicit zero, 32-bit replay clocks and older resampled recordings. No game files or input are required.
 
 ## Live Day / Night / Fog
 
-Run the source-only conditions checks on an Apple Silicon Mac with a Metal device:
+Run the source-only conditions checks on a Mac with a Metal device:
 
 ```sh
 python3 NativeRenderer/NativePreview/Tests/check_conditions.py \
