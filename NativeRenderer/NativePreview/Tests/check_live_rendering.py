@@ -24,12 +24,12 @@ sys.path.insert(0, str(NATIVE / 'Tools/Packaging'))
 CASES = {
     'plain': (2, 'whole', 24, []),
     'hd-day': (2, 'whole', 24, ['--hd-tracks']),
-    'hd-night': (0, 'race', 9, ['--hd-tracks', '--conditions', 'night']),
-    'hd-fog': (6, 'race', 9, ['--hd-tracks', '--conditions', 'fog']),
-    'hd-split': (5, 'split', 9, ['--hd-tracks']),
-    'night': (1, 'race', 9, ['--conditions', 'night']),
-    'hd-4k': (3, 'race', 9, ['--hd-tracks', '--render-4k']),
-    'original-aspect': (4, 'race', 9, ['--hd-tracks', '--original-aspect', '--standard-distance']),
+    'hd-night': (0, 'race', 15, ['--hd-tracks', '--conditions', 'night']),
+    'hd-fog': (6, 'race', 15, ['--hd-tracks', '--conditions', 'fog']),
+    'hd-split': (5, 'split', 15, ['--hd-tracks']),
+    'night': (1, 'race', 15, ['--conditions', 'night']),
+    'hd-4k': (3, 'race', 15, ['--hd-tracks', '--render-4k']),
+    'original-aspect': (4, 'race', 15, ['--hd-tracks', '--original-aspect', '--standard-distance']),
 }
 
 

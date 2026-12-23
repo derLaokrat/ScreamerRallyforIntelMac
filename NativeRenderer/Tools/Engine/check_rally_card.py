@@ -23,6 +23,7 @@ import random
 import struct
 import sys
 import time
+from urllib.error import HTTPError
 import zlib
 
 from check_frame_sync import running_engine
@@ -128,19 +129,33 @@ class Card:
     def __init__(self, api):
         self.api = api
         self.lists = 0
+        self.deadline = 0
+
+    def patiently(self, request, *arguments, **options):
+        """The engine answers memory requests between two steps of the emulated
+        PC. When drawing keeps it from that for too long, it gives up on the
+        request with an error 500 and nothing has happened yet."""
+        while True:
+            try:
+                return request(*arguments, **options)
+            except HTTPError as error:
+                if error.code != 500 or time.monotonic() > self.deadline:
+                    raise
 
     def write(self, address, data):
-        self.api.request('PUT', f'/api/v1/memory/{address}', data, {'Content-Type': 'application/octet-stream'}, timeout=10)
+        self.patiently(self.api.request, 'PUT', f'/api/v1/memory/{address}', data,
+                       {'Content-Type': 'application/octet-stream'}, timeout=10)
 
     def play(self, writes, rounds=1):
         """Seconds the program took for a list of register writes."""
+        self.deadline = time.monotonic() + 120
         self.write(LISTS, b''.join(struct.pack('<2I', *pair) for pair in writes) + bytes(8))
         self.lists += 1
         started = time.monotonic()
         self.write(ASKED + 8, struct.pack('<2I', LISTS, rounds))
         self.write(ASKED, struct.pack('<I', self.lists))
-        while struct.unpack('<I', self.api.read(ASKED + 4, 4))[0] != self.lists:
-            if time.monotonic() - started > 120:
+        while struct.unpack('<I', self.patiently(self.api.read, ASKED + 4, 4))[0] != self.lists:
+            if time.monotonic() > self.deadline:
                 raise RuntimeError('The test program stopped answering')
             time.sleep(.002)
         return time.monotonic() - started
@@ -177,25 +192,38 @@ def check_hidden_scenery(card):
         """How many pixels of scenery, mirror and HUD a BGRA picture has."""
         words = Counter(memoryview(pixels).cast('I'))
         return words[0xffff0000], words[0xff00ff00], words[0xff0000ff]
-    seen = {'asked': [], 'normal': []}
-    for phase, mirror, seconds in (('normal', None, 1), ('asked', MIRROR, 2.5), ('normal', None, 1)):
-        started, last = time.monotonic(), None
-        while (elapsed := time.monotonic() - started) < seconds or (
-                mirror and elapsed < 15 and all(picture[0] for picture, _ in seen[phase])):
-            card.play(writes)
-            time.sleep(.03)
+    def shown(mirror):
+        """The picture of the last list and its overlay, once the screen has it."""
+        first, deadline = None, time.monotonic() + 20
+        while time.monotonic() < deadline:
             data, info, overlay, _ = paired_display(card.api, mirror)
-            # The first pictures may still belong to the phase before.
-            if info['sequence'] != last and time.monotonic() - started > .3:
-                seen[phase].append((colors(data), colors(overlay)))
-            last = info['sequence']
-    complete = seen['normal'][0][0]
-    good = (all(complete) and all(picture == complete and overlay == (0, 0, complete[2]) for picture, overlay in seen['normal'])
+            first = first or info['sequence']
+            if info['sequence'] >= first + 2:
+                return colors(data), colors(overlay)
+            time.sleep(.01)
+        raise RuntimeError('The card shows no picture')
+    seen = {'before': [], 'asked': [], 'after': []}
+    for phase, mirror, seconds in (('before', None, 1), ('asked', MIRROR, 2.5), ('after', None, 1)):
+        def enough():
+            # Each of the two buffers still gets a complete picture twice a second.
+            kinds = {bool(picture[0]) for picture, _ in seen[phase]}
+            return kinds == {True, False} if mirror else kinds
+        # The engine hears about a phase with its first request and decides at the
+        # start of every picture, so two are still drawn the way it was before.
+        for _ in range(2):
+            card.play(writes)
+            shown(mirror)
+        started = time.monotonic()
+        while (elapsed := time.monotonic() - started) < seconds or elapsed < 30 and not enough():
+            card.play(writes)
+            seen[phase].append(shown(mirror))
+    normal = seen['before'] + seen['after']
+    complete = normal[0][0]
+    good = (all(complete) and all(picture == complete and overlay == (0, 0, complete[2]) for picture, overlay in normal)
             and all(picture in (complete, (0, *complete[1:])) and overlay == (0, 0, complete[2]) for picture, overlay in seen['asked']))
-    # Each of the two buffers still gets a complete picture twice a second.
     without = sum(not picture[0] for picture, _ in seen['asked'])
-    return {'scenery_mirror_hud_pixels': complete, 'pictures': len(seen['normal']), 'pictures_when_asked': len(seen['asked']),
-            'without_scenery': without, 'good': good and 0 < without < len(seen['asked'])}
+    return {'scenery_mirror_hud_pixels': complete, 'pictures': len(normal), 'pictures_when_asked': len(seen['asked']),
+            'without_scenery': without, 'good': good and bool(seen['after']) and 0 < without < len(seen['asked'])}
 
 
 def check(engine, count, seed):
