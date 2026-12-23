@@ -231,13 +231,15 @@ def cars(folder, title, lights=False, large=False):
     mesh.write(folder, title, dynamic_instances=instances, effect_instances=effects, statistics={'car_instances': 6})
 
 
+def china_digest(role):
+    """The first original image that the renderer's table gives this role on China's course."""
+    table = (Path(__file__).resolve().parents[1] / 'Sources/ChinaMaterials.inc').read_text()
+    return next(line.split('"')[1] for line in table.splitlines() if line.strip().startswith('{"') and f'ChinaRole::{role}}}' in line)
+
+
 def write_assets(root, track=2, large=False):
     """track selects the HD course; 2 also exercises its hand-mapped materials."""
-    digests = []
-    if track == 2:
-        table = (Path(__file__).resolve().parents[1] / 'Sources/ChinaMaterials.inc').read_text()
-        for role in ('Road', 'Brick', 'Forest', 'Crowd'):
-            digests.append(next(line.split('"')[1] for line in table.splitlines() if line.strip().startswith('{"') and f'ChinaRole::{role}}}' in line))
+    digests = [china_digest(role) for role in ('Road', 'Brick', 'Forest', 'Crowd')] if track == 2 else []
     world(root / 'world', track, digests, large)
     cars(root / 'cars', 'Screamer Rally: original Day cars', large=large)
     cars(root / 'night/cars', 'Screamer Rally: original Night cars and light geometry', lights=True, large=large)

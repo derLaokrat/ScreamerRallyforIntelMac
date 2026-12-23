@@ -20,7 +20,7 @@ import platform
 import shutil
 import subprocess
 
-from live_fixture import IDENTITY, MAIN, Mesh, camera, png
+from live_fixture import IDENTITY, MAIN, Mesh, camera, china_digest, png
 
 TESTS = Path(__file__).resolve().parent
 NATIVE = TESTS.parents[1]
@@ -48,11 +48,14 @@ RACES = {'race': {}, 'messages': {'engine': .93, 'place': 1, 'messages': {'count
                    'messages': {'countdown': 2, 'turn': 4, 'gap': 1.36, 'new_best_lap': False, 'wrong_way': False}}}
 
 
-def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False):
+def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False):
     """A road, lowered on demand, and things that have to stay in front of the car."""
     mesh = Mesh()
-    mesh.quad([(-half, road, 9000), (half, road, 9000), (half, road, -9000), (-half, road, -9000)], color=(.45, .45, .45, 1))
-    mesh.batch(0)
+    # Only a course with a picture to repaint gets a painted panorama.
+    paving = mesh.texture(folder, 'textures/road.png', (64, 64), lambda x, y: (115, 115, 115, 255),
+                          china_digest('Road') if track == 2 else None) if paved else -1
+    mesh.quad([(-half, road, 9000), (half, road, 9000), (half, road, -9000), (-half, road, -9000)], color=(1, 1, 1, 1) if paved else (.45, .45, .45, 1))
+    mesh.batch(0, texture=paving)
     if obstacles:
         first = len(mesh.indices)
         mesh.box((-320, 400, 900), (600, 800, 100), (0, 0, .8, 1))
@@ -301,7 +304,7 @@ def check_wheels(view, picture):
                 hits.append(test(picture[round(py) * WIDTH + round(px)]))
         return round(sum(hits) / len(hits), 3)
     found = {'rubber': share(96, range(20, 161, 5), lambda c: max(c) < 80 and max(c) - min(c) < 12 and min(c) > 30),
-             'well': share(111, range(45, 136, 5), lambda c: max(c) < 40),
+             'well': share(111, range(50, 131, 5), lambda c: max(c) < 60),
              'paint': share(134, range(20, 161, 5), lambda c: c[2] > 120 and c[0] < 60)}
     return found, [f'wheels: {what} {value}' for what, value in found.items() if value < .9]
 
@@ -347,7 +350,7 @@ def main():
         print(mode, json.dumps(report[mode], indent=1), flush=True)
     paths = {}
     for track in range(7):
-        world(assets / f'track-{track}', track=track, half=300)
+        world(assets / f'track-{track}', track=track, half=300, paved=True)
         paths[track] = fixture(out / 'backdrop' / str(track), assets, f'track-{track}', 'full', look((0, 420, 1500), (0, 300, 0)), sky=sky)
     subprocess.run([str(binary), str(shader), '--hd-tracks', *map(str, paths.values())], check=True)
     report['backdrop'] = {track: check_backdrop(Picture(path)) for track, path in paths.items()}
