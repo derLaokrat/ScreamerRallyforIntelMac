@@ -6,6 +6,11 @@ on:
         description: Only compile and test the renderer, and keep its pictures
         type: boolean
         default: false
+      machine:
+        description: The kind of Mac for that, whichever is free
+        type: choice
+        options: [macos-15, macos-26, macos-14]
+        default: macos-15
   push:
     branches: [intel-rally]
 permissions:
@@ -15,7 +20,7 @@ jobs:
     # A quick look at a change before the whole app is built. Intel Macs are
     # scarce at GitHub, and the disk image is tested on one anyway.
     if: inputs.renderer_only
-    runs-on: macos-15
+    runs-on: ${{ inputs.machine }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
