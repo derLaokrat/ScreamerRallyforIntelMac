@@ -5,8 +5,9 @@
 The original painted without a depth buffer: a car over the road its tires
 stand in, the body over the wheels, and the paint of a window over its
 reflection. An authored car with the same quirks is rendered from several sides,
-with and without the layer in question, and the pictures are compared. A second
-part checks that the painted panoramas meet the ground of the original backdrop,
+with and without the layer in question, and the pictures are compared. A wall
+right beside the camera has to reach the edge of a wide picture. A second part
+checks that the painted panoramas meet the ground of the original backdrop,
 a third one that the app's own instruments show the values of a race, and a
 last one that a car with flat wheels gets round ones, with wells around them.
 No game data is involved.
@@ -48,7 +49,7 @@ RACES = {'race': {}, 'messages': {'engine': .93, 'place': 1, 'messages': {'count
                    'messages': {'countdown': 2, 'turn': 4, 'gap': 1.36, 'new_best_lap': False, 'wrong_way': False}}}
 
 
-def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False):
+def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False, wall=False):
     """A road, lowered on demand, and things that have to stay in front of the car."""
     mesh = Mesh()
     # Only a course with a picture to repaint gets a painted panorama.
@@ -63,6 +64,10 @@ def world(folder, title='Screamer Rally: captured original track', track=1, road
         first = len(mesh.indices)
         for near, far in (((0, 1200), (260, 1000)), ((260, 1000), (0, 800))):
             mesh.quad([(0, near[0], near[1]), (700, near[0], near[1]), (700, far[0], far[1]), (0, far[0], far[1])], color=(.7, .5, .15, 1))
+        mesh.batch(first)
+    if wall:
+        first = len(mesh.indices)
+        mesh.box((1700, 500, 0), (100, 2000, 18000), (0, 0, .8, 1))
         mesh.batch(first)
     mesh.write(folder, title, cull_back_faces=True, sky={'source': 'original-owned-Rally-DAT-BCK-low16', 'track_id': track})
 
@@ -241,6 +246,12 @@ def check_cars(shots):
     return results, problems
 
 
+def check_wall(picture):
+    """The original cuts half a meter before the eye. That showed what is behind the wall."""
+    edge = [picture[y * WIDTH + x] for y in range(20, HEIGHT - 20) for x in (WIDTH - 40, WIDTH - 3)]
+    return round(sum(b > 60 and b > r + 40 and b > g + 40 for r, g, b in edge) / len(edge), 3)
+
+
 def check_backdrop(picture):
     """Below the horizon of the original, a panorama has to show ground."""
     column = 60
@@ -325,6 +336,7 @@ def main():
     world(assets / 'road')
     world(assets / 'void', road=-6000)
     world(assets / 'obstacles', obstacles=True)
+    world(assets / 'wall', wall=True)
     car(assets / 'full')
     car(assets / 'untinted', tint=False)
     car(assets / 'bare', reflection=False, tint=False)
@@ -343,10 +355,14 @@ def main():
         seen = look(VIEWS['behind'], (0, 150, 0))
         cases['hidden', 'behind'] = ('obstacles', 'full', seen, None, True)
         cases['obstacles', 'behind'] = ('obstacles', 'full', seen, None, False)
+        cases['wall', 'beside'] = ('wall', 'full', look((1500, 420, 1500), (1500, 420, -8000)), None, False)
         paths = {key: fixture(out / mode / '-'.join(key), assets, *case[:3], sky=case[3], shown=case[4]) for key, case in cases.items()}
         subprocess.run([str(binary), str(shader), *options, *map(str, paths.values())], check=True)
         report[mode], found = check_cars({key: Picture(path) for key, path in paths.items()})
+        report[mode]['wall'] = check_wall(Picture(paths['wall', 'beside']))
         problems += [f'{mode} {problem}' for problem in found]
+        if report[mode]['wall'] < .99:
+            problems.append(f'{mode} wall beside the camera: {report[mode]["wall"]}')
         print(mode, json.dumps(report[mode], indent=1), flush=True)
     paths = {}
     for track in range(7):

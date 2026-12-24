@@ -2271,6 +2271,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             // Source-authored zero/folded-normal exceptions retain their previous
             // two-sided rendering without disabling culling for the rest of a material.
             [e setCullMode:worldCullMode(s.cullBackFaces,b.doubleSided)];
+            // Walls reach up to the eye. Cut off half a meter before it, as in the
+            // original, a wide picture shows at its edge what is behind them.
+            const bool closeWalls=isRally && s.extendedDistance && b.instance<0 && !b.blend && !b.alphaTest;
+            [e setDepthClipMode:closeWalls?MTLDepthClipModeClamp:MTLDepthClipModeClip];
             auto palette=s.paletteTables.find(texture);
             if(b.grain>=0){
                 const auto &grain=s.grains.at((size_t)b.grain);
