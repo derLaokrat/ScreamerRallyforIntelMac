@@ -32,3 +32,11 @@ PUBLIC_ART = {
     'woodland.png': '917995de3340d1ed337ae428f88a2ee740d8fbbc2329c1b0770d55a300e80c9d',
     'woodlands.png': 'f793001ee2f27fc31d9c7ff03af3f5b310e86bf19cc080efc88cb699abf63551',
 }
+
+# Reviewed as well, but only in the history: this fork painted Sweden, Italy and
+# the rock of Canada anew.
+EARLIER_ART = {
+    'alpine.png': 'be74bbc3c0c521c905e2b466cbe7e5b5a2e7a4b4e0ac63389d99d15beff60c36',
+    'lowlands.png': 'fac7dc5e96c95a855457425d974d4239f7a80f22a94a1b858f9ddf0437bdf9d3',
+    'rockies.png': '6e2d72edb35a6ddf4e548c9b84299689f32b8241b5da0a8924beeb039a67918e',
+}

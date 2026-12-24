@@ -12,9 +12,13 @@ import re
 import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'NativeRenderer/RallyArtwork'))
-from rally_art import PUBLIC_ART
+from rally_art import EARLIER_ART, PUBLIC_ART
 
-ART_PATHS = {'NativeRenderer/RallyArtwork/Art/' + filename: digest for filename, digest in PUBLIC_ART.items()}
+ART = 'NativeRenderer/RallyArtwork/Art/'
+ART_PATHS = {ART + filename: digest for filename, digest in PUBLIC_ART.items()}
+# Manrope 4.505 for the instruments, under the SIL Open Font License beside it.
+ART_PATHS['NativeRenderer/NativePreview/Fonts/Manrope.ttf'] = '3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6'
+PAST_ART = {(ART + filename, digest) for filename, digest in EARLIER_ART.items()}
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 ALLOWED_ROOTS = {"NativeRenderer", "Tools", "wrappers", "checkpoints", ".github", "docs"}
 ALLOWED_ROOT_FILES = {"README.md", "LICENSE", "LICENSING.md", ".gitignore", "SOURCE-MANIFEST.json"}
@@ -135,7 +139,7 @@ def history_report(root: Path) -> dict:
         size, content, digest = content_by_object[object_id]
         if name in ART_PATHS:
             content = [] if digest == ART_PATHS[name] else ["unreviewed-artwork"]
-        issues = path_issues(name) + content
+        issues = [] if (name, digest) in PAST_ART else path_issues(name) + content
         if mode == "120000":
             issues.append("symlink-not-allowed")
         # Old machine paths do not require rewriting private checkpoint history.

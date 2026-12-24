@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit_repository import content_issues, current_report, history_report, path_issues
@@ -67,6 +68,22 @@ class PublicationTests(unittest.TestCase):
             self.assertTrue(current_report(root)['passed'])
             issues = {v['path'] for v in history_report(root)['findings']}
             self.assertEqual(issues, {name, alias.relative_to(root).as_posix()})
+
+    def test_earlier_art_may_only_stay_in_the_history(self):
+        import audit_repository
+        name, data = audit_repository.ART + 'earlier.png', b'\x89PNG\0an earlier painting'
+        for reviewed in (True, False):
+            past = {(name, hashlib.sha256(data if reviewed else b'another').hexdigest())}
+            with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(audit_repository, 'PAST_ART', past):
+                root = self.repo(tmp)
+                (root / name).parent.mkdir(parents=True)
+                (root / name).write_bytes(data)
+                self.commit(root)
+                self.assertFalse(current_report(root)['passed'])
+                (root / name).unlink()
+                self.commit(root)
+                self.assertTrue(current_report(root)['passed'])
+                self.assertEqual(history_report(root)['passed'], reviewed)
 
     def test_text_can_still_contain_a_payload_or_secret(self):
         self.assertIn("embedded-payload-review-required", content_issues(('"' + 'A' * 2048 + '"').encode()))
