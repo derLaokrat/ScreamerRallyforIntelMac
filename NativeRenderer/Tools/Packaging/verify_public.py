@@ -50,9 +50,10 @@ def verify_public(app):
     for name, expected in BOOTSTRAP_FILES.items():
         if (scene / name).read_bytes() != expected:
             raise ValueError('Public bootstrap mesh differs from authored source: ' + name)
-    cars = resources / 'RallyCarsHD'
-    if cars.exists() or cars.is_symlink():
-        raise ValueError('Private car pack in public app')
+    for private in ('RallyCarsHD', 'RallyWorldHD'):      # enlarged pictures of the game
+        pack = resources / private
+        if pack.exists() or pack.is_symlink():
+            raise ValueError('Private texture pack in public app: ' + private)
     terrain = resources / 'RallyTracksHD'
     if terrain.exists() or terrain.is_symlink():
         if (profile['game'] != 'screamerrally' or terrain.is_symlink() or not terrain.is_dir()

@@ -37,10 +37,13 @@ class PublicPackagingTests(unittest.TestCase):
         (self.resources / 'SelectionConfig.json').write_text(json.dumps({'requires_import': True, 'game': 'screamer'}))
         builder.bootstrap_scene(self.resources / 'Scene')
 
-    def test_car_pack_is_private(self):
-        (self.resources / 'RallyCarsHD').mkdir()
-        with self.assertRaises(ValueError):
-            verifier.verify_public(self.app)
+    def test_enlarged_pictures_are_private(self):
+        verifier.verify_public(self.app)
+        for name in ('RallyCarsHD', 'RallyWorldHD'):
+            (self.resources / name).mkdir()
+            with self.assertRaisesRegex(ValueError, name):
+                verifier.verify_public(self.app)
+            (self.resources / name).rmdir()
 
     def test_reviewed_terrain_is_rally_only_and_immutable(self):
         sys.path.insert(0, str(ROOT.parent / 'RallyTextures'))

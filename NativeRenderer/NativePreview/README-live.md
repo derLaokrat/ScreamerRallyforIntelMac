@@ -22,6 +22,20 @@ view-dependent reflection of the active sky to the outdoor environment
 and leaves the original tunnel and floodlight banks in control.
 The private artwork and game data stay outside Git.
 
+A newer pack names each picture after its pixels instead, the `picture_sha256`
+of the export: SHA-256 over width and height as two little-endian 32-bit
+numbers and the RGBA rows. Unlike the digest of the PNG file, it does not
+depend on the compression library.
+
+### Optional enlarged walls and grounds
+
+A private build can also bring pictures of the courses at four times their
+width and height, as `Contents/Resources/RallyWorldHD/<picture_sha256>.jpg`.
+With `--hd-tracks`, the material pass starts from these instead of the
+exported pictures. Missing or wrong-sized ones change nothing. The
+`hd_enlarged_textures` metric counts them. Public builds never contain them,
+and `verify_public.py` checks that.
+
 ### Optional Rally track textures
 
 The independent `--hd-tracks` switch loads `RallyTracksHD`. Public Rally
@@ -34,6 +48,12 @@ China also matches exported texture digests before applying dedicated art.
 `hd_sky_active` reports a visible replacement panorama in the main view.
 Unrecognized courses and unsupported surfaces keep their original images.
 A failed material pass leaves the local banks intact.
+
+Solid walls and grounds also get a grain of their own material. It lies in the
+world rather than on the picture, so that it stays fine right in front of the
+camera. `RallySurfaces.inc` says what is made of what, and `hd_grains` counts
+the materials in use. A map of the ground from above (`RallyGround.hpp`,
+`hd_ground_map`) darkens the foot of a wall and the ground in front of it.
 
 With HD materials loaded and a valid rear pose, the renderer draws the
 rear camera using the same textures within the validated HUD rectangle.
