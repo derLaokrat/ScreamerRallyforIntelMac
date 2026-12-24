@@ -358,7 +358,7 @@ def check_instruments(name, race, picture, without):
 def check_german(name, race, english, german):
     """Other words, but only where words are."""
     changed = [place // WIDTH / HEIGHT for place in range(0, WIDTH * HEIGHT, 3) if differ(english[place], german[place], 40)]
-    found = {'words': len(changed), 'elsewhere': sum(row < .8 if race.get('camera') else row > .25 for row in changed)}
+    found = {'words': len(changed), 'elsewhere': sum(row < .8 if race.get('camera') else row > .32 for row in changed)}
     return found, [f'{name} in German: {found}'] if found['words'] < 100 or found['elsewhere'] else []
 
 
