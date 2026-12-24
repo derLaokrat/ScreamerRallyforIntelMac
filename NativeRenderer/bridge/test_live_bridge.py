@@ -413,7 +413,8 @@ class StateRegressionTests(unittest.TestCase):
     def test_loading_and_films_follow_the_last_menu(self):
         session=self.session
         session.wait_missed=session.input.own_instruments=True
-        session.last_pose=dict(self.pose,status="menu",menu=dict(screen="cars",track=1))
+        session.last_pose=dict(self.pose,status="menu",menu=dict(screen="cars",track=1),sample_monotonic_ns=5)     # up for a while
+        session.finished=1_000_000_000
         state=[None]
         session.feed=self.feed(lambda:state[0])
         with patch("live_bridge.now_ns") as clock:

@@ -447,7 +447,8 @@ class Session:
         self.layout=self.feed=None;self.layout_signature=None
         self.jobs=AssetJobs(args.cache_root,args.extractor_dir,getattr(args,"game_root",None))
         self.show=ShowJob(args.cache_root,getattr(args,"game_root",None))
-        self.shown=(None,0.);self.menu_sample=0;self.page=None
+        self.shown=(None,0.);self.menu_sample=0
+        self.page=None;self.finished=0          # the last known menu, and when the last frame was complete
         self.assets=None;self.race_epoch=None;self.scene_key=None;self.previous_phase="loading"
         self.scene_owner=None;self.scene_cache_generation=None;self.capture_pending=False
         self.previous_attract=True
@@ -550,23 +551,22 @@ class Session:
         pose=self.last_pose
         if not pose or not self.wait_missed or not self.input.own_instruments:return
         now=now_ns();status=pose.get("status");menu=pose.get("menu")
-        finished=pose.get("frame_monotonic_ns",pose["sample_monotonic_ns"])
         changes={}
         if status=="race":
             if not pose.get("race_hud") or pose["flags"]&(SPLIT_SCREEN|0x80):return
             state=self.feed.idle()
-            if isinstance(state,dict):menu=state;finished=now
+            if isinstance(state,dict):menu=state;self.finished=now
             elif not menu:return
-            elif now-finished>150_000_000:
+            elif now-self.finished>150_000_000:
                 # Restart and exit leave the pause for a while without any frames.
                 menu=menu_state.loading(dict(track=pose.get("track_id")))
                 changes=dict(status="menu",camera=None,race_hud=None)
         elif status=="menu":
             if self.feed.idle()=="loading":menu=menu_state.loading(menu)
-            elif now-finished>MENU_LOADS*1e9:menu=menu_state.picture()
+            elif now-self.finished>MENU_LOADS*1e9:menu=menu_state.picture()
             else:return
         else:return
-        self.last_pose=dict(pose,menu=menu,sample_monotonic_ns=now,frame_monotonic_ns=finished,**changes)
+        self.last_pose=dict(pose,menu=menu,sample_monotonic_ns=now,**changes)
         self.pose_sequence+=1
 
     def note_error(self,now):
@@ -736,6 +736,7 @@ class Session:
         return changed
 
     def handle_pose(self,pose,now):
+        self.finished=pose["sample_monotonic_ns"]
         self.note_page(pose)
         attract=bool(pose.get("flags",0)&0x80)
         split=bool(pose.get("flags",0)&SPLIT_SCREEN)
