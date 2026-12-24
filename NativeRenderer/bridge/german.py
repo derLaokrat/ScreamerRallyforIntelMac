@@ -22,7 +22,7 @@ WORDS = {
     "Gearbox, laps, opponents, sound and high scores": "Getriebe, Runden, Konkurrenz, Musik und Bestzeiten",
     "Split screen": "Geteilter Bildschirm", "Network game": "Netzwerk", "Serial cable": "Serielles Kabel",
     # Settings
-    "Detail level": "Detailgrad", "Low": "Niedrig", "Medium": "Mittel", "High": "Hoch", "Laps": "Runden", "Arcade opponents": "Konkurrenz in Arcade",
+    "Transmission in championship and time attack": "Getriebe in Meisterschaft und Zeitfahren", "Detail level": "Detailgrad", "Low": "Niedrig", "Medium": "Mittel", "High": "Hoch", "Laps": "Runden", "Arcade opponents": "Konkurrenz in Arcade",
     "Rookie": "Leicht", "Pro": "Schwer", "Multiplayer opponents": "Konkurrenz zu zweit", "Ghost car in time attack": "Geisterauto im Zeitfahren",
     "Damage": "Schäden", "Music": "Musik", "On": "An", "Off": "Aus", "Show": "Anzeigen", "Automatic": "Automatik", "Manual": "Manuell",
     # Cars

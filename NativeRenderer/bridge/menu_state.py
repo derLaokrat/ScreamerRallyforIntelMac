@@ -47,7 +47,8 @@ MODES = (("arcade", "Arcade", "One race against five opponents"),
          ("gear", "Settings", "Gearbox, laps, opponents, sound and high scores"))
 TWO_PLAYERS = ("players", "Two players", "Two cars on a split screen")      # what is left of it, see menu_cleanup.py
 LAPS = ("1 lap", "3 laps", "5 laps", "10 laps")
-SETTINGS = (("Transmission", ("Automatic", "Manual")), ("Detail level", ("Low", "Medium", "High")),
+# Arcade asks for the transmission after the car, the other two take this one (3CB3F, 3D374).
+SETTINGS = (("Transmission in championship and time attack", ("Automatic", "Manual")), ("Detail level", ("Low", "Medium", "High")),
             ("Laps", ("1", "3", "5", "10")), ("Arcade opponents", ("Rookie", "Normal", "Pro")),
             ("Multiplayer opponents", ("Off", "On")), ("Ghost car in time attack", ("On", "Off")),
             ("Damage", ("Off", "On")), ("Music", ("On", "Off")))
