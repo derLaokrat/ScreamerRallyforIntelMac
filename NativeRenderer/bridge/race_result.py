@@ -30,6 +30,7 @@ CROSSINGS, BEST_LAP = 0x4A8, 0xC44
 ARCADE, LEAGUE, CLOCK = 1, 2, 4                 # kinds of races in the flags
 MODES = {ARCADE: ("Arcade", 1), LEAGUE: ("Championship", None), CLOCK: ("Time attack", 2)}
 ORDINALS = ("1st", "2nd", "3rd", "4th", "5th", "6th")
+PAGES = ("finish", "result")
 
 
 class Results:

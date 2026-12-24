@@ -607,6 +607,23 @@ class StateRegressionTests(unittest.TestCase):
         advanced=dict(duplicate,frame_clock_bits='clock2')
         self.assertTrue(self.session.retain_pose(advanced))
         self.assertEqual(self.session.pose_sequence,2)
+    def test_results_over_a_race_that_stands_still_stay_current(self):
+        # The original draws on after a replay, but its clocks have stopped.
+        session=self.session
+        result=dict(screen="result",choice=0)
+        pose=dict(self.pose,frame_clock_bits='clock1',scene_key=(2,0,2),camera_owner=0x300000,menu=result)
+        def again(at,**change):
+            session.retain_pose(dict(pose,sample_monotonic_ns=at*1_000_000,**change));return session.last_pose["sample_monotonic_ns"]//1_000_000
+        session.input.own_instruments=True
+        self.assertEqual([again(1000),again(1030),again(1080)],[1000,1000,1000])    # between two steps of a race that goes on
+        self.assertEqual([again(1090),again(1100)],[1090,1100])
+        self.assertEqual(session.pose_sequence,1)
+        self.assertEqual([again(1130,frame_clock_bits='clock2'),again(1160,frame_clock_bits='clock2')],[1130,1130])
+        # Whoever draws the original instruments sees the original results, too.
+        session.input.own_instruments=False
+        self.assertEqual(again(1500,frame_clock_bits='clock2'),1130)
+        session.input.own_instruments=True
+        self.assertEqual([again(1600,menu=None),again(1900,menu=None)],[1600,1600])
     def test_scene_or_camera_owner_change_starts_a_new_pose_identity(self):
         pose=dict(self.pose,frame_clock_bits='clock1',scene_key=(2,0,2),camera_owner=0x300000)
         self.session.retain_pose(pose)

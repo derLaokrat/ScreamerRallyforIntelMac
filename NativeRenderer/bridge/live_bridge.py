@@ -57,6 +57,7 @@ SPLIT_SCREEN=0x40
 NOTICE_AFTER=3.
 COUNTDOWN_SHOWN=3.      # seconds of a race in which its loading page may still be up
 MENU_LOADS=2.           # a page stays this long while the original changes over or loads
+STILL_AFTER_NS=80_000_000    # a race takes a step every 30 ms
 SPLIT_ROWS=200
 
 
@@ -452,7 +453,8 @@ class Session:
         self.jobs=AssetJobs(args.cache_root,args.extractor_dir,getattr(args,"game_root",None))
         self.show=ShowJob(args.cache_root,getattr(args,"game_root",None))
         self.shown=(None,0.);self.menu_sample=0
-        self.page=None;self.finished=0          # the last known menu, and when the last frame was complete
+        # The last known menu, and when a frame was complete or had anything new.
+        self.page=None;self.finished=self.moved=0
         self.assets=None;self.race_epoch=None;self.scene_key=None;self.previous_phase="loading"
         self.scene_owner=None;self.scene_cache_generation=None;self.capture_pending=False
         self.previous_attract=True
@@ -720,8 +722,13 @@ class Session:
               "second_owner","second_camera")
         changed=(any(pose.get(key)!=old.get(key) for key in keys)
                  or bool(pose.get("camera"))!=bool(old.get("camera")))
+        at=pose["sample_monotonic_ns"]
         if changed:
-            self.last_pose=pose;self.pose_sequence+=1
+            self.last_pose=pose;self.pose_sequence+=1;self.moved=at
+        elif at-self.moved>STILL_AFTER_NS and self.input.own_instruments and (pose.get("menu") or {}).get("screen") in race_result.PAGES:
+            # Behind the results of a replay the race stands still, although the
+            # original goes on drawing it. As in a pause, this is its current state.
+            self.last_pose=dict(old,sample_monotonic_ns=at)
         return changed
 
     def note_scene(self,pose,attract):
