@@ -136,10 +136,34 @@ class Layout:
 
 def atomic_bytes(path,data):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    temporary=path.with_name("."+path.name+f".{os.getpid()}.tmp")
+    temporary=path.with_name("."+path.name+f".{os.getpid()}-{threading.get_ident()}.tmp")
     with temporary.open("wb") as output:
         output.write(data)
     os.replace(temporary,path)
+
+
+class Shelf:
+    """Puts the newest state into its file on a thread of its own: a disk can take
+    its time, and the next step of the game comes in thirty milliseconds."""
+    def __init__(self,path):
+        self.path,self.data,self.ready,self.done=path,None,threading.Condition(),False
+        self.thread=threading.Thread(target=self.work,name="rally-shelf",daemon=True);self.thread.start()
+
+    def put(self,data):
+        with self.ready:self.data=data;self.ready.notify()
+
+    def work(self):
+        while True:
+            with self.ready:
+                self.ready.wait_for(lambda:self.done or self.data is not None)
+                if self.data is None:return
+                data,self.data=self.data,None
+            try:atomic_bytes(self.path,data)
+            except OSError:pass     # the app has this state already
+
+    def close(self):
+        with self.ready:self.done=True;self.ready.notify()
+        self.thread.join(timeout=1)
 
 
 def atomic_json(path,value):
@@ -496,6 +520,7 @@ class Session:
         self.pressed=threading.Event()
         path=getattr(args,"channel",None)
         self.channel=Channel(path,self.receive) if path else None
+        self.shelf=Shelf(args.state) if self.channel else None
         self.published=self.filed=float("-inf");self.published_as=None
         self.hud=json.loads(args.hud_profile.read_text()) if args.hud_profile else None
 
@@ -863,8 +888,8 @@ class Session:
         data=(json.dumps(state,separators=(",",":"),allow_nan=False)+"\n").encode()
         if self.channel and self.channel.send(data):
             # The file stays for whoever looks at a session from outside.
-            if now-self.filed<FILE_EVERY:return
-            self.filed=now
+            if now-self.filed>=FILE_EVERY:self.filed=now;self.shelf.put(data)
+            return
         atomic_bytes(self.args.state,data)
 
     def run(self):
@@ -910,6 +935,7 @@ class Session:
             self.stop=True;self.pressed.set()
             if self.input_thread:self.input_thread.join(timeout=1)
             if self.channel:self.channel.close()
+            if self.shelf:self.shelf.close()
             self.jobs.stop();self.show.stop();self.seq+=1
             atomic_json(self.args.state,self.state())
 

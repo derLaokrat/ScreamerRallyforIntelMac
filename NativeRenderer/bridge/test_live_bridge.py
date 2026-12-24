@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -15,7 +16,7 @@ from unittest.mock import patch
 from guest_memory import SnapshotError
 from input_lease import InputLease,KeyboardOutput,canonical
 from live_api import LiveAPI,NotReady
-from live_bridge import Layout,PoseFeed,Session,atomic_json
+from live_bridge import Layout,PoseFeed,Session,Shelf,atomic_json
 from original_view import NOTHING,OriginalView
 from clock_shared import now_ns
 
@@ -721,6 +722,28 @@ class StateRegressionTests(unittest.TestCase):
         self.session.retain_pose(pose)
         self.assertTrue(self.session.retain_pose(dict(pose,scene_key=(3,0,2))))
         self.assertTrue(self.session.retain_pose(dict(pose,camera_owner=0x310000)))
+    def test_a_slow_disk_delays_no_step(self):
+        written,slow=[],threading.Event()
+        def disk(path,data):
+            slow.wait(5);written.append(data)
+        session=self.session
+        session.channel=SimpleNamespace(send=lambda data:True,close=lambda:None)
+        with patch('live_bridge.atomic_bytes',disk):
+            session.shelf=Shelf(session.args.state)
+            began=time.monotonic()
+            for n in range(5):
+                session.last_error=str(n)               # something new each time
+                session.publish(100.+2*n)
+            self.assertLess(time.monotonic()-began,1)
+            slow.set();session.shelf.close()
+        # The first one was under way, and of the others the newest is enough.
+        errors=[json.loads(data)["error"] for data in written]
+        self.assertEqual(errors[-1],"4");self.assertLessEqual(len(errors),2)
+        self.assertFalse(session.shelf.thread.is_alive())
+        # Without a connection the file is all that the app has.
+        session.channel=SimpleNamespace(send=lambda data:False)
+        session.last_error="now";session.publish(200.)
+        self.assertEqual(json.loads(Path(session.args.state).read_text())["error"],"now")
     def test_timestamp_clock_is_shared_across_processes(self):
         before=now_ns()
         command=[sys.executable,"-c",f"import sys;sys.path.insert(0,{str(Path(__file__).resolve().parent)!r});from clock_shared import now_ns;print(now_ns())"]
