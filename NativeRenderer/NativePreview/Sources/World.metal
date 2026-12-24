@@ -398,14 +398,17 @@ static float3 rallyGrain(texture2d<float> grain,sampler tile,float2 at,float2 dx
     return g+uneven*float3(-r.g,r.r,r.b);
 }
 // Less of the sky reaches the foot of a wall, and the ground in front of it.
-static float rallyContact(texture2d<float> above,constant RallySurface &s,float3 place,float3 n,bool ground) {
+static float rallyContact(texture2d<float> above,constant RallySurface &s,float3 place,float3 n) {
     if(s.heights.z<=0.f)return 1.f;
     constexpr sampler between(coord::normalized,filter::linear,address::clamp_to_edge);
-    const float2 from=ground?place.xz:place.xz+n.xz*s.heights.w;
+    // The map calls everything ground that is less steep than this.
+    const float steep=1.f-smoothstep(.30f,.45f,abs(n.y));
+    const float2 from=place.xz+steep*n.xz*s.heights.w;
     const float2 here=above.sample(between,(from-s.map.xy)*s.map.zw,level(0.f)).rg;
     const float height=place.y-(s.heights.x+here.x*s.heights.y);
-    if(ground)return 1.f-.36f*here.y*(1.f-smoothstep(90.f,220.f,abs(height)));
-    return 1.f-.48f*exp(-max(height,0.f)/140.f)*smoothstep(-300.f,-80.f,height);
+    const float below=.36f*here.y*(1.f-smoothstep(90.f,220.f,abs(height)));
+    const float beside=.48f*exp(-max(height,0.f)/140.f)*smoothstep(-300.f,-80.f,height);
+    return 1.f-mix(below,beside,steep);
 }
 fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms &u [[buffer(1)]],
         texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
@@ -440,7 +443,7 @@ fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms 
         const float shine=sun.w*powr(saturate(dot(facet,halfway)),26.f)+.35f*powr(1.f-saturate(-dot(facet,toward)),5.f);
         rgb+=look.w*shine*dot(v.color.rgb,float3(.3f,.6f,.1f));
     }
-    rgb*=rallyContact(above,s,place,n,ground);
+    rgb*=rallyContact(above,s,place,n);
     if(ground && contacts.info.x>0.f)rgb*=1.f-.38f*tireContact(place,contacts);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,u.conditions),1.f);
 }

@@ -7,7 +7,7 @@ enum class Stuff { Plain,Asphalt,Gravel,Dirt,Sand,Grass,Heath,Snow,Ice,Paving,Ma
 struct StuffLook { NSString *grain; float tile,relief,contrast,gloss,uneven; };    // the tile in units of the game, 256 a metre
 static StuffLook stuffLook(Stuff stuff) {
     switch(stuff){
-        case Stuff::Asphalt:return {@"grain-asphalt.png",640,.42f,.15f,.10f,.50f};
+        case Stuff::Asphalt:return {@"grain-asphalt.png",640,.52f,.24f,.10f,.60f};
         case Stuff::Gravel:return {@"grain-gravel.png",900,.52f,.13f,.03f,.50f};
         case Stuff::Dirt:return {@"grain-dirt.png",760,.72f,.15f,.02f,.55f};
         case Stuff::Sand:return {@"grain-sand.png",820,.62f,.12f,.02f,.55f};
