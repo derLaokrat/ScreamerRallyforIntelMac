@@ -4,11 +4,10 @@
 
 // The parent never initializes NSApplication: the options helper exits before
 // exec starts either game. SDL/AppKit must register a fresh application instance.
-// The app speaks two languages. SCREAMER_LANGUAGE chooses one for a test.
-static NSString *say(NSString *english,NSString *german) {
-    NSString *language=NSProcessInfo.processInfo.environment[@"SCREAMER_LANGUAGE"]?:NSLocale.preferredLanguages.firstObject;
-    return [language hasPrefix:@"de"]?german:english;
-}
+// The app speaks two languages: the one chosen in the start window, or else the system's.
+static NSString *chosenLanguage;
+static BOOL speaksGerman(void) {return [chosenLanguage?:NSLocale.preferredLanguages.firstObject hasPrefix:@"de"];}
+static NSString *say(NSString *english,NSString *german) {return speaksGerman()?german:english;}
 static NSDictionary *readJSON(NSString *path) {
     NSData *data=[NSData dataWithContentsOfFile:path];
     id value=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
@@ -20,6 +19,7 @@ static NSMutableDictionary *options(NSDictionary *saved) {
     // Only a literal JSON true is an opt-in. Keep legacy launch plans unchanged.
     if(saved[@"hd_cars"]==(__bridge id)kCFBooleanTrue)result[@"hd_cars"]=@YES;
     if(saved[@"hd_tracks"]==(__bridge id)kCFBooleanTrue)result[@"hd_tracks"]=@YES;
+    if([@[@"de",@"en"] containsObject:saved[@"language"]])result[@"language"]=saved[@"language"];
     return result;
 }
 static BOOL hasRallyCarPack(NSDictionary *profile,NSString *resources) {
@@ -61,7 +61,7 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
 @property(strong) NSString *resources,*output;
 @property(strong) NSMutableDictionary *settings;
 @property(strong) NSWindow *window;
-@property(strong) NSSegmentedControl *mode;
+@property(strong) NSSegmentedControl *mode,*language;
 @property(strong) NSButton *hdCars,*hdTracks;
 @property(strong) NSTextField *explanation,*featureSummary;
 @property BOOL accepted;
@@ -82,11 +82,22 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     NSMutableParagraphStyle *paragraph=[NSMutableParagraphStyle new];paragraph.lineSpacing=10;
     self.featureSummary.attributedStringValue=[[NSAttributedString alloc] initWithString:features attributes:@{NSFontAttributeName:self.featureSummary.font,NSForegroundColorAttributeName:self.featureSummary.textColor,NSParagraphStyleAttributeName:paragraph}];
 }
+- (NSMutableDictionary *)choices {
+    NSMutableDictionary *result=[@{@"mode":self.mode.selectedSegment==1?@"upgraded":@"classic"} mutableCopy];
+    if(self.hdCars.state==NSControlStateValueOn)result[@"hd_cars"]=@YES;
+    if(self.hdTracks.state==NSControlStateValueOn)result[@"hd_tracks"]=@YES;
+    if(chosenLanguage)result[@"language"]=chosenLanguage;
+    return result;
+}
+- (void)languageChanged:(id)sender {
+    (void)sender;self.settings=[self choices];
+    chosenLanguage=self.language.selectedSegment==0?@"de":@"en";
+    // The control that was clicked is a part of the old contents and still at work.
+    NSView *old=self.window.contentView;[self fillWindow];
+    dispatch_async(dispatch_get_main_queue(),^{(void)old;});
+}
 - (void)start:(id)sender {
-    (void)sender;self.settings=options(@{@"mode":self.mode.selectedSegment==1?@"upgraded":@"classic"});
-    if(self.hdCars.state==NSControlStateValueOn)self.settings[@"hd_cars"]=@YES;
-    if(self.hdTracks.state==NSControlStateValueOn)self.settings[@"hd_tracks"]=@YES;
-    self.settings[@"selection_accepted"]=@YES;
+    (void)sender;self.settings=[self choices];self.settings[@"selection_accepted"]=@YES;
     NSData *data=[NSJSONSerialization dataWithJSONObject:self.settings options:NSJSONWritingPrettyPrinted error:nil];
     self.accepted=[data writeToFile:self.output atomically:YES];[NSApp stop:nil];
 }
@@ -94,13 +105,17 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
 - (void)windowWillClose:(NSNotification *)note {(void)note;[NSApp stop:nil];}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {[self cancel:sender];return NSTerminateCancel;}
 - (void)configureWindow {
+    self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,900,570) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
+    self.window.titleVisibility=NSWindowTitleHidden;self.window.titlebarAppearsTransparent=YES;
+    self.window.releasedWhenClosed=NO;self.window.delegate=self;self.window.movableByWindowBackground=YES;self.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    [self fillWindow];
+}
+- (void)fillWindow {
     NSDictionary *profile=readJSON([self.resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
     NSString *title=profile[@"title"]?:@"Screamer";
     NSMenu *menu=[NSMenu new],*appMenu=[NSMenu new];NSMenuItem *root=[NSMenuItem new];root.submenu=appMenu;[menu addItem:root];
     NSMenuItem *quit=[appMenu addItemWithTitle:[NSString stringWithFormat:say(@"Quit %@",@"%@ beenden"),title] action:@selector(cancel:) keyEquivalent:@"q"];quit.target=self;NSApp.mainMenu=menu;
-    self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,900,570) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
-    self.window.title=[title stringByAppendingString:say(@" — Choose your experience",@" — Auswahl")];self.window.titleVisibility=NSWindowTitleHidden;self.window.titlebarAppearsTransparent=YES;
-    self.window.releasedWhenClosed=NO;self.window.delegate=self;self.window.movableByWindowBackground=YES;self.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.window.title=[title stringByAppendingString:say(@" — Choose your experience",@" — Auswahl")];
     SelectionBackground *background=[[SelectionBackground alloc] initWithFrame:NSMakeRect(0,0,900,570)];
     NSString *content=NSProcessInfo.processInfo.environment[@"SCREAMER_CONTENT_ROOT"];
     NSString *artwork=[self.resources stringByAppendingPathComponent:@"SelectionBackground.png"];
@@ -108,7 +123,9 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     background.image=[[NSImage alloc] initWithContentsOfFile:artwork];
     background.panelOnRight=[profile[@"game"] isEqual:@"screamerrally"];self.window.contentView=background;
     CGFloat x=background.panelOnRight?456:56;
-    [self label:say(@"CHOOSE YOUR EXPERIENCE",@"WIE MÖCHTEST DU SPIELEN?") frame:NSMakeRect(x,484,388,18) size:11 weight:NSFontWeightSemibold alpha:.67];
+    [self label:say(@"CHOOSE YOUR EXPERIENCE",@"WIE MÖCHTEST DU SPIELEN?") frame:NSMakeRect(x,484,290,18) size:11 weight:NSFontWeightSemibold alpha:.67];
+    self.language=[NSSegmentedControl segmentedControlWithLabels:@[@"DE",@"EN"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(languageChanged:)];
+    self.language.frame=NSMakeRect(x+300,480,88,24);self.language.selectedSegment=speaksGerman()?0:1;[background addSubview:self.language];
     [self label:title frame:NSMakeRect(x-2,432,392,44) size:32 weight:NSFontWeightBold alpha:1];
     self.mode=[NSSegmentedControl segmentedControlWithLabels:@[say(@"Classic",@"Klassisch"),say(@"Upgraded",@"Modern")] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(modeChanged:)];
     self.mode.frame=NSMakeRect(x,382,388,32);self.mode.selectedSegment=[self.settings[@"mode"] isEqual:@"classic"]?0:1;[background addSubview:self.mode];
@@ -149,12 +166,15 @@ int main(int argc,const char **argv) {
         if(argc==4&&!strcmp(argv[1],"--import-helper")){
             [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyRegular;
             FirstLaunchImport *importer=[FirstLaunchImport new];importer.resources=[NSString stringWithUTF8String:argv[2]];
-            importer.content=[NSString stringWithUTF8String:argv[3]];importer.profile=readJSON([importer.resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
+            importer.content=[NSString stringWithUTF8String:argv[3]];
+            chosenLanguage=options(readJSON([importer.content.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"LaunchOptions.json"]))[@"language"];
+            importer.profile=readJSON([importer.resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
             NSApp.delegate=importer;[NSApp run];return importer.completed?0:2;
         }
         if(argc==4&&!strcmp(argv[1],"--settings-helper")){
             [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyRegular;
             GameSelection *selection=[GameSelection new];selection.resources=[NSString stringWithUTF8String:argv[2]];selection.output=[NSString stringWithUTF8String:argv[3]];selection.settings=options(readJSON(selection.output));
+            chosenLanguage=selection.settings[@"language"];
             NSApp.delegate=selection;[NSApp run];return selection.accepted?0:2;
         }
         NSString *resources=NSBundle.mainBundle.resourcePath;NSDictionary *profile=readJSON([resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
@@ -242,6 +262,7 @@ int main(int argc,const char **argv) {
                 arguments=[arguments arrayByAddingObject:@"--hd-cars"];
             if(settings[@"hd_tracks"]&&hasRallyTrackPack(profile,resources))
                 arguments=[arguments arrayByAddingObject:@"--hd-tracks"];
+            if(settings[@"language"])arguments=[arguments arrayByAddingObjectsFromArray:@[@"--language",settings[@"language"]]];
         }
         if(![NSFileManager.defaultManager isExecutableFileAtPath:executable])return failure(@"The selected game runtime is missing.");
         if(dryRun){NSMutableDictionary *result=[@{@"executable":executable,@"arguments":arguments,@"settings":settings} mutableCopy];if(requiresImport||bundled){result[@"content_root"]=content;result[@"import_required"]=@NO;}NSData *data=[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);return 0;}

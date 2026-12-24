@@ -24,7 +24,7 @@ Extras in Upgraded:
 - **Conditions**, a menu during a race: Day (⌘1), Night (⌘2) and Fog (⌘3). They only change the look, not the handling.
 - **Instruments**, a menu that switches between the new display (⌘4) and the original one (⌘5).
 
-On a Mac that is set to German, the app speaks German, in the game's menus too.
+The app speaks English and German, in the game's menus too. It follows the language of your Mac, and the start window lets you choose the other one.
 
 ## Get the app
 

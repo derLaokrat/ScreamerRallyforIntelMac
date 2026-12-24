@@ -314,11 +314,7 @@ static NSString *applicationTitle() {
     id title=NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"];
     return [title isKindOfClass:NSString.class]&&[title length] ? title : @"Screamer Metal";
 }
-// The app speaks two languages. SCREAMER_LANGUAGE chooses one for a test.
-static bool systemIsGerman() {
-    NSString *language=NSProcessInfo.processInfo.environment[@"SCREAMER_LANGUAGE"]?:NSLocale.preferredLanguages.firstObject;
-    return [language hasPrefix:@"de"];
-}
+// The app speaks two languages. The start window can choose one with --language.
 static NSString *say(NSString *english,NSString *german) {return RaceHud::german?german:english;}
 static float3 vector3(NSArray *a) {
     if (![a isKindOfClass:NSArray.class] || a.count!=3) throw std::runtime_error("Expected three coordinates");
@@ -2998,7 +2994,7 @@ static NSDictionary *prepareBundledSession(NSString *resources) {
 }
 int main(int argc,const char **argv) {
     @autoreleasepool {try {
-        RaceHud::german=systemIsGerman();
+        RaceHud::german=[NSLocale.preferredLanguages.firstObject hasPrefix:@"de"];
         if(argc==2 && std::string(argv[1])=="--check-math") {checkProjectionMath();fprintf(stdout,"Projection reference checks passed\n");return 0;}
         NSString *scene=nil,*shader=nil,*replay=nil,*cars=nil,*live=nil,*input=nil,*report=nil,*offscreen=nil;bool noCars=false,liveSceneOnly=false,allowPartialHud=false,widescreen=true,extendedDistance=true;Conditions::Preset requestedConditions=Conditions::Preset::Day;int render4K=-1;int width=3840,height=2160,frames=120;double duration=0,fixedTime=-1;
         for(int i=1;i<argc;i++){
@@ -3007,6 +3003,7 @@ int main(int argc,const char **argv) {
             if(a=="--scene")scene=next();else if(a=="--shader")shader=next();else if(a=="--replay")replay=next();else if(a=="--cars")cars=next();else if(a=="--live")live=next();else if(a=="--input")input=next();else if(a=="--no-cars")noCars=true;else if(a=="--live-scene-only")liveSceneOnly=true;else if(a=="--render-4k")render4K=1;else if(a=="--window-resolution")render4K=0;else if(a=="--widescreen")widescreen=true;else if(a=="--original-aspect")widescreen=false;else if(a=="--extended-distance")extendedDistance=true;else if(a=="--standard-distance")extendedDistance=false;else if(a=="--allow-partial-hud")allowPartialHud=true;else if(a=="--report")report=next();else if(a=="--offscreen")offscreen=next();
             else if(a=="--hd-tracks")hdTracksRequested=true;
             else if(a=="--hd-cars")hdCarsRequested=true;
+            else if(a=="--language")RaceHud::german=[next() isEqual:@"de"];
             else if(a=="--conditions"){if(!Conditions::fromString(next().UTF8String,requestedConditions))throw std::runtime_error("Conditions must be day, night or fog");}
             else if(a=="--width")width=std::stoi(next().UTF8String);else if(a=="--height")height=std::stoi(next().UTF8String);else if(a=="--frames")frames=std::stoi(next().UTF8String);else if(a=="--duration")duration=std::stod(next().UTF8String);else if(a=="--time")fixedTime=std::stod(next().UTF8String);else throw std::runtime_error("Unknown command argument");
         }

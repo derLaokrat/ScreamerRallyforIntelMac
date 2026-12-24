@@ -54,7 +54,7 @@ The independent 100 Hz input worker observes full held-key state and monotonical
 
 Canonical keys include arrows, enter, escape, space, tab, backspace, left/right shift, control, alt, letters, digits and F1–F12. `return`, `shift`, `ctrl` and `alt` aliases are normalized. A guarded ISR-table compare-and-swap fallback is available only with explicit `--allow-isr-input`; it is disabled by default and unnecessary with the custom normal keyboard endpoint.
 
-An app that draws the menus and instruments itself says so with `own_instruments`. `"language": "de"` asks for German pages. They are written in English and translated as a whole just before publication, in `german.py`.
+An app that draws the menus and instruments itself says so with `own_instruments`. `"language": "de"` asks for German pages. The pages are written in English and translated as a whole just before publication, in `german.py`.
 
 For such an app the bridge also takes entries out of the original's menus that lead nowhere on a Mac: the CD player, the detail level, network games and serial cables. `menu_cleanup.py` changes a few bytes of the running copy in the emulator's memory, never a file. `PUT /api/v1/memory/{address}` with `If-Match` writes only where the expected bytes stand, so another version of the game keeps its menus.
 

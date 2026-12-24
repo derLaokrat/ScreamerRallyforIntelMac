@@ -12,6 +12,19 @@ static BOOL fits(NSTextField *field){
     NSRect bounds=[text boundingRectWithSize:NSMakeSize(field.frame.size.width,CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading];
     return ceil(bounds.size.height)<=field.frame.size.height+1;
 }
+static BOOL saveView(NSView *view,NSString *path);
+// The same window in German: everything fits, and the choices made so far stay.
+static BOOL german(GameSelection *selection,NSString *path){
+    NSInteger mode=selection.mode.selectedSegment;NSControlStateValue cars=selection.hdCars.state,tracks=selection.hdTracks.state;
+    selection.language.selectedSegment=0;[selection languageChanged:nil];
+    for(NSView *view in selection.window.contentView.subviews){
+        if(!NSContainsRect(selection.window.contentView.bounds,view.frame))return NO;
+        if([view isKindOfClass:NSTextField.class]&&!fits((NSTextField *)view))return NO;
+        if([view isKindOfClass:NSButton.class]&&[(NSButton *)view fittingSize].width>view.frame.size.width)return NO;
+    }
+    return [[selection.mode labelForSegment:0] isEqual:@"Klassisch"]&&selection.language.selectedSegment==0&&selection.mode.selectedSegment==mode
+        &&selection.hdCars.state==cars&&selection.hdTracks.state==tracks&&saveView(selection.window.contentView,path);
+}
 static BOOL saveView(NSView *view,NSString *path){
     [view.window displayIfNeeded];NSBitmapImageRep *rep=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
     [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
@@ -58,6 +71,9 @@ int main(int argc,const char **argv){@autoreleasepool{
         restored.hdCars.state=NSControlStateValueOff;[restored start:nil];
         if(readJSON(selection.output)[@"hd_cars"])return fail(28,@"Opt-out must restore the original setting");
         if(![readJSON(selection.output)[@"hd_tracks"] boolValue])return fail(32,@"Track choice was lost");
+        if(!german(restored,[[[NSString stringWithUTF8String:argv[3]] stringByDeletingPathExtension] stringByAppendingString:@"-german.png"]))return fail(33,@"The German window has to fit and to keep the choices");
+        [restored start:nil];
+        if(![options(readJSON(selection.output)) isEqual:@{@"mode":@"upgraded",@"hd_tracks":@YES,@"language":@"de"}])return fail(34,@"The language should be remembered");
         printf("HD car texture selection, cancellation and persistence passed\n");
         return 0;
     }
@@ -72,7 +88,7 @@ int main(int argc,const char **argv){@autoreleasepool{
         }
         if(!NSContainsRect(selection.window.contentView.bounds,view.frame))return fail(9,@"A control extends outside the view");
     }
-    if(buttons!=2||selectors!=1)return fail(10,@"Unexpected extra option controls");
+    if(buttons!=2||selectors!=2)return fail(10,@"Only the mode and the language should have a selector");
     NSString *classicExplanation=selection.explanation.stringValue,*classicFeatures=selection.featureSummary.stringValue;
     if(!contains(classicExplanation,@"original")&&!contains(classicFeatures,@"original"))return fail(11,@"Classic should describe the original experience");
     if(!contains(classicExplanation,@"4:3")&&!contains(classicFeatures,@"4:3"))return fail(12,@"Classic should describe its original aspect ratio");
@@ -94,5 +110,7 @@ int main(int argc,const char **argv){@autoreleasepool{
     if(!saveView(selection.window.contentView,preview))return fail(20,@"Cannot save Upgraded view preview");
     [selection start:nil];NSDictionary *chosen=readJSON(selection.output);
     if(!selection.accepted||chosen.count!=2||![chosen[@"mode"] isEqual:@"upgraded"]||![chosen[@"selection_accepted"] boolValue]||![options(chosen) isEqual:@{@"mode":@"upgraded"}])return fail(21,@"Accepted output should persist only mode plus the temporary acceptance marker");
+    if(!german(selection,[[preview stringByDeletingPathExtension] stringByAppendingString:@"-german.png"]))return fail(35,@"The German window has to fit and to keep the choices");
+    if(options(@{@"language":@"fr"})[@"language"])return fail(36,@"There are only two languages");
     [selection.window orderOut:nil];printf("Classic/Upgraded presets, wrapping copy, ignored legacy preferences and cancellation passed\n");return 0;
 }}

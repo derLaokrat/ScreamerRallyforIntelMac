@@ -31,7 +31,7 @@ CASES = {
     'night': (1, 'race', 15, ['--conditions', 'night']),
     'hd-4k': (3, 'race', 15, ['--hd-tracks', '--render-4k']),
     'hd-large': (4, 'race', 25, ['--hd-tracks']),
-    'menus': (3, 'menus', 62, ['--hd-tracks']),
+    'menus': (3, 'menus', 62, ['--hd-tracks', '--language', 'de']),
     'original-aspect': (4, 'race', 15, ['--hd-tracks', '--original-aspect', '--standard-distance']),
 }
 
@@ -62,8 +62,7 @@ def run(binary, name, output, validate, again=False):
     large = ['--large'] if name.endswith('-large') else []
     fixture = [sys.executable, TESTS / 'live_fixture.py', '--assets', output / f'assets-{track}{"-large" if large else ""}',
                '--session', folder, '--seconds', seconds + 30, '--track', track, '--script', script, *large]
-    # The menus appear in German, everything else in English.
-    environment = {**os.environ, 'STRICT_SHOTS': str(folder), 'SCREAMER_LANGUAGE': 'de' if name == 'menus' else 'en'}
+    environment = {**os.environ, 'STRICT_SHOTS': str(folder)}
     if validate:
         environment.update(MTL_DEBUG_LAYER='1', MTL_DEBUG_LAYER_WARNING_MODE='nslog')
     with (folder / 'renderer.log').open('wb') as log:

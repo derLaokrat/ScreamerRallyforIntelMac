@@ -38,6 +38,8 @@ jobs:
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
           try check_geometry.py
           try check_layers.py --output "$RUNNER_TEMP/renderer/layers"
+          try ../../Launcher/Tests/check_selection.py --output "$RUNNER_TEMP/renderer/start"
+          try ../../Launcher/Tests/check_import_ui.py --output "$RUNNER_TEMP/renderer/import"
           try check_animation_clocks.py
           try check_conditions.py --output "$RUNNER_TEMP/renderer/conditions"
           try check_live_rendering.py --output "$RUNNER_TEMP/renderer/strict"
@@ -48,6 +50,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/renderer"
           { ls layers/*/full-*/wide.png layers/*/hidden-*/wide.png layers/*/wall-*/wide.png layers/packs/*/wide.png layers/backdrop/*/wide.png layers/instruments/*/wide.png layers/wheels/*/wide.png
+            ls start/screamerrally/view-classic.png start/screamerrally/pack*.png import/screamerrally-first-launch.png
             ls strict/menus/*.png | awk 'NR % 2 == 0'
             for shots in strict/*/; do ls "$shots"*native.png | tail -1; done; } 2>/dev/null | while read -r picture; do
             sips -Z 800 -s format jpeg -s formatOptions 75 "$picture" --out "$RUNNER_TEMP/small.jpg" > /dev/null

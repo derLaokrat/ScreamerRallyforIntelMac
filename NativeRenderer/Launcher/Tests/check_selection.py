@@ -4,13 +4,14 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import platform
 import plistlib
 import subprocess
 import uuid
 
 
 def compile_launcher(source, destination, regression=None):
-    command = ['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=12.0',
+    command = ['xcrun', 'clang', '-arch', platform.machine(), '-mmacosx-version-min=12.0',
                '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-Werror',
                '-framework', 'AppKit', '-framework', 'Foundation']
     if regression:
@@ -87,6 +88,11 @@ def check_dispatch(binary, output):
         assert ('--hd-cars' in plan['arguments']) == expected, plan
         assert ('--hd-tracks' in plan['arguments']) == expected, plan
         assert plan['settings']['mode'] == mode, plan
+    for language, expected in (('de', ['--language', 'de']), ('en', ['--language', 'en']), ('fr', []), (None, [])):
+        (profile / 'LaunchOptions.json').write_text(json.dumps({'mode': 'upgraded', 'language': language}))
+        plan = json.loads(subprocess.check_output(
+            [launcher, '--dry-run', '--support-directory', profile], timeout=10))
+        assert plan['arguments'][3:] == expected, plan
     for flag in ('cars', 'tracks'):
         (profile / 'LaunchOptions.json').write_text(json.dumps({'mode': 'upgraded', 'hd_' + flag: True}))
         plan = json.loads(subprocess.check_output(
@@ -97,7 +103,7 @@ def check_dispatch(binary, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--classic-root', type=Path, default=Path('/Applications'))
+    parser.add_argument('--classic-root', type=Path, default=Path('/Applications'), help='Where to look for the background pictures')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--launcher-source', type=Path,
                         help='Production Launcher.m path; useful when running staged tests')
@@ -117,12 +123,13 @@ def main():
         resources = args.output / game
         resources.mkdir()
         original = args.classic_root / (title + '.app/Contents/Resources/SelectionBackground.png')
-        (resources / original.name).symlink_to(original.resolve(strict=True))
+        if original.exists():
+            (resources / original.name).symlink_to(original.resolve())
         (resources / 'SelectionConfig.json').write_text(json.dumps({'game': game, 'title': title}))
         subprocess.run([str(binary), str(resources), str(resources / 'chosen.json'),
                         str(resources / 'view.png')], check=True, timeout=15)
-        results.append({'game': game, 'passed': True, 'artwork': str(original),
-                        'previews': ['view-classic.png', 'view.png']})
+        results.append({'game': game, 'passed': True, 'artwork': str(original) if original.exists() else None,
+                        'previews': ['view-classic.png', 'view.png', 'view-german.png']})
         if game == 'screamerrally':
             pack = resources / 'RallyCarsHD'
             pack.mkdir()
@@ -132,7 +139,7 @@ def main():
             (terrain / 'manifest.json').write_text(json.dumps({'format': 'rally-terrain-v1'}))
             subprocess.run([binary, resources, resources / 'pack-choices.json',
                             resources / 'pack.png', '--expect-pack'], check=True, timeout=15)
-            results[-1]['previews'].append('pack.png')
+            results[-1]['previews'] += ['pack.png', 'pack-german.png']
     report = {'passed': True, 'games': results, 'dispatch': dispatch,
               'checks': ['Exactly two modes with no extra controls in standard builds',
                          'Car and track textures require separate compatible packs and explicit opt-ins',
@@ -142,7 +149,8 @@ def main():
                          'Cancel and Quit leave pending choices unchanged',
                          'Upgraded always uses window pixels, widescreen, and full track',
                          'Classic always uses original aspect and draw distance',
-                         'Controls inside view bounds'],
+                         'Controls inside view bounds',
+                         'Both languages fit, and the chosen one is remembered and passed on'],
               'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
               'scope': 'Production AppKit selection view and dry-run dispatch only; no game process, game input, or desktop screen capture'}
     (args.output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
