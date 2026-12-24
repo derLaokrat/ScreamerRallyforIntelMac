@@ -15,22 +15,22 @@
 @interface LiveChannel : NSObject
 @property(readonly) NSString *path;         // nil without a socket
 @property(readonly) BOOL connected;
-// Messages arrive on the queue, one at a time.
+@property(readonly) dispatch_queue_t queue;
+// Messages arrive on the queue, one at a time. Those before there is anybody to take them are lost.
+@property(copy) void (^received)(NSData *message);
 - (instancetype)initOnQueue:(dispatch_queue_t)queue received:(void (^)(NSData *message))received;
 - (void)send:(NSData *)message;             // from any thread, at once
 - (void)close;
 @end
 @implementation LiveChannel {
-    dispatch_queue_t _queue;
     dispatch_source_t _accepting,_reading;
-    void (^_received)(NSData *);
     std::atomic<int> _link;
     std::vector<uint8_t> _waiting;
 }
 - (BOOL)connected {return _link.load()>=0;}
 - (instancetype)initOnQueue:(dispatch_queue_t)queue received:(void (^)(NSData *message))received {
     self=[super init];if(!self)return nil;
-    _queue=queue;_received=[received copy];_link=-1;
+    _queue=queue;self.received=received;_link=-1;
     // The name of a socket has to be short. The usual folder for temporary files may be too long.
     NSString *name=[NSString stringWithFormat:@"rally-%d-%08x.sock",getpid(),arc4random()];
     struct sockaddr_un address={};address.sun_family=AF_UNIX;
@@ -85,7 +85,7 @@
         if(_waiting.size()-at<4+(size_t)size)break;
         NSData *message=[NSData dataWithBytes:_waiting.data()+at+4 length:size];
         at+=4+(size_t)size;
-        _received(message);
+        if(void (^take)(NSData *)=self.received)take(message);
         if(_link.load()!=link)return;
     }
     _waiting.erase(_waiting.begin(),_waiting.begin()+(ptrdiff_t)at);

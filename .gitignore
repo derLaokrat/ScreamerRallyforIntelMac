@@ -77,3 +77,5 @@ private_keys/
 *.mobileprovision
 *.provisionprofile
 *-submission.json
+# Made from the course data of the game; they come with the private packs.
+NativeRenderer/RallyArtwork/Landscapes/

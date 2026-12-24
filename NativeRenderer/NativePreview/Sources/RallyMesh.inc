@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What courses and cars have in common: triangles, what they are made of, and
+// pictures. Everything comes from the library (Conditions/library.py).
+
+struct Vertex { float x,y,z,u,v,r,g,b,a; };
+static_assert(sizeof(Vertex)==36,"A vertex of the library has 36 bytes");
+
+enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multiply };
+
+// Triangles that are drawn together.
+struct Batch {
+    uint32_t first=0,count=0;
+    NSInteger texture=-1;                       // the number of its picture, or none
+    std::vector<NSInteger> frames;              // pictures that take turns
+    int32_t animation=-1;                       // and what decides which
+    float alphaTest=0;                          // above zero: a cut-out
+    bool blend=false;BlendMode blendMode=BlendMode::Opaque;
+    bool doubleSided=false;
+    float3 center={0,0,0};
+    // ---- of a course
+    bool land=false;                            // beyond the verges
+    bool ground=false;                          // faces up, so that a car can stand in it
+    bool groundDetail=false;                    // a road or a meadow
+    int grain=-1;                               // RallySurfaces.inc
+    std::vector<float4x4> placements;           // of something that moves by itself
+    // ---- of a car, or of something around it
+    int part=-1;                                // the place of its part among those of the car
+    bool gear=false;                            // wheels and what carries them, which Rally painted before the body
+    bool reflects=false;                        // shows the surroundings
+    bool overReflection=false;                  // the paint of a window that has a reflection of its own
+    bool combinedGlass=false;                   // the windows draw this one along
+    int glass=-1;                               // the batch with the reflection of this window
+    int treadFace=-1;float treadWidth=0;        // a tire, and the part that turns with it
+    float decalBias=0,layerBias=0;              // lies on the ground, or in front of what it touches
+    PictureRole effect=PictureRole::None;
+};
+
+// Intel and AMD cards cannot share textures with the processor. Metal keeps
+// both copies of a managed one current.
+static bool sharesMemory(id<MTLDevice> device) {return [device supportsFamily:MTLGPUFamilyApple1];}
+static MTLStorageMode uploadStorage(id<MTLDevice> device) {return sharesMemory(device)?MTLStorageModeShared:MTLStorageModeManaged;}
+static MTLResourceOptions meshStorage(id<MTLDevice> device) {return sharesMemory(device)?MTLResourceStorageModeShared:MTLResourceStorageModeManaged;}
+
+static NSDictionary *jsonFile(NSString *path) {
+    NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    if(!attributes || attributes.fileSize>64*1024*1024)throw std::runtime_error("Missing or oversized file");
+    NSError *error=nil;NSData *data=[NSData dataWithContentsOfFile:path options:0 error:&error];
+    id value=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:&error]:nil;
+    if(![value isKindOfClass:NSDictionary.class])throw std::runtime_error([[NSString stringWithFormat:@"Cannot read %@: %@",path.lastPathComponent,error.localizedDescription] UTF8String]);
+    return value;
+}
+static NSString *assetPath(NSString *folder,NSString *relative) {
+    if(![relative isKindOfClass:NSString.class] || relative.isAbsolutePath || [relative.pathComponents containsObject:@".."])
+        throw std::runtime_error("The library names its files relative to a folder");
+    return [folder stringByAppendingPathComponent:relative];
+}
+
+struct Mesh {
+    std::vector<Vertex> vertices;
+    std::vector<float> normals;                 // three for each vertex, or none at all
+    std::vector<uint32_t> indices;
+    float3 low,high;
+};
+template<class T> static std::vector<T> numbersFromFile(NSString *path) {
+    NSData *data=[NSData dataWithContentsOfFile:path options:0 error:nil];
+    if(!data.length || data.length%sizeof(T) || data.length>256*1024*1024)throw std::runtime_error("Incomplete mesh");
+    std::vector<T> numbers(data.length/sizeof(T));
+    memcpy(numbers.data(),data.bytes,data.length);
+    return numbers;
+}
+static Mesh meshFromFolder(NSString *folder) {
+    Mesh mesh;
+    mesh.vertices=numbersFromFile<Vertex>(assetPath(folder,@"vertices.bin"));
+    mesh.indices=numbersFromFile<uint32_t>(assetPath(folder,@"indices.bin"));
+    NSString *normals=assetPath(folder,@"normals.bin");
+    if([NSFileManager.defaultManager fileExistsAtPath:normals]){
+        mesh.normals=numbersFromFile<float>(normals);
+        if(mesh.normals.size()!=mesh.vertices.size()*3)throw std::runtime_error("Not every corner has a normal");
+        for(float value:mesh.normals)if(!std::isfinite(value) || fabsf(value)>8)throw std::runtime_error("Invalid normal");
+    }
+    if(mesh.vertices.size()>UINT32_MAX/2 || mesh.indices.size()%3)throw std::runtime_error("Invalid mesh");
+    mesh.low=(float3){INFINITY,INFINITY,INFINITY};mesh.high=-mesh.low;
+    for(const auto &v:mesh.vertices){
+        const float3 at={v.x,v.y,v.z};
+        if(!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z))throw std::runtime_error("Invalid corner");
+        mesh.low=simd_min(mesh.low,at);mesh.high=simd_max(mesh.high,at);
+    }
+    for(uint32_t index:mesh.indices)if(index>=mesh.vertices.size())throw std::runtime_error("A triangle without a corner");
+    return mesh;
+}
+template<class T> static id<MTLBuffer> meshBuffer(const std::vector<T> &numbers,id<MTLDevice> device) {
+    if(numbers.empty())return nil;
+    id<MTLBuffer> buffer=[device newBufferWithBytes:numbers.data() length:numbers.size()*sizeof(T) options:meshStorage(device)];
+    if(!buffer)throw std::runtime_error("No memory left for a mesh");
+    return buffer;
+}
+
+static BlendMode blendModeFromJSON(NSDictionary *batch) {
+    if(![batch[@"blend"] isEqual:@YES])return BlendMode::Opaque;
+    static NSDictionary<NSString *,NSNumber *> *modes=@{@"alpha":@((int)BlendMode::Alpha),@"modulate2x":@((int)BlendMode::Modulate2x),
+        @"source_color":@((int)BlendMode::SourceColor),@"additive":@((int)BlendMode::Additive),@"multiply":@((int)BlendMode::Multiply)};
+    NSNumber *mode=[batch[@"blend_mode"] isKindOfClass:NSString.class]?modes[batch[@"blend_mode"]]:nil;
+    if(!mode)throw std::runtime_error("Unknown way to mix colors");
+    return (BlendMode)mode.intValue;
+}
+static std::vector<NSInteger> framesFromJSON(NSArray *values,NSUInteger count) {
+    std::vector<NSInteger> frames;
+    if(!values)return frames;
+    if(![values isKindOfClass:NSArray.class] || !values.count || values.count>1024 || !count)throw std::runtime_error("Invalid moving picture");
+    for(id value in values)frames.push_back(integerField(value,0,(int32_t)count-1));
+    return frames;
+}
+// The part of a batch that courses and cars share.
+static Batch batchFromJSON(NSDictionary *j,const Mesh &mesh,NSUInteger pictures) {
+    if(![j isKindOfClass:NSDictionary.class])throw std::runtime_error("Invalid surface");
+    Batch b;
+    b.first=(uint32_t)integerField(j[@"first_index"],0);b.count=(uint32_t)integerField(j[@"index_count"],3);
+    if(b.count%3 || b.first>mesh.indices.size() || b.count>mesh.indices.size()-b.first)throw std::runtime_error("A surface without triangles");
+    if([j[@"texture"] isKindOfClass:NSNumber.class])b.texture=integerField(j[@"texture"],0,(int32_t)pictures-1);
+    b.frames=framesFromJSON(j[@"animation_textures"],pictures);
+    if([j[@"animation"] isKindOfClass:NSNumber.class])b.animation=integerField(j[@"animation"]);
+    b.alphaTest=[j[@"alpha_test"] isEqual:@YES]?.5f:0;
+    b.blendMode=blendModeFromJSON(j);b.blend=b.blendMode!=BlendMode::Opaque;
+    b.doubleSided=[j[@"double_sided"] isEqual:@YES];
+    float3 low={INFINITY,INFINITY,INFINITY},high=-low;
+    for(size_t n=b.first;n<(size_t)b.first+b.count;n++){
+        const auto &v=mesh.vertices[mesh.indices[n]];const float3 at={v.x,v.y,v.z};
+        low=simd_min(low,at);high=simd_max(high,at);
+    }
+    b.center=(low+high)*.5f;
+    return b;
+}
+
+// ---- pictures --------------------------------------------------------------
+// Some have a mask that has to stay apart from their colors. Image files
+// multiply the two, so those pictures come as plain numbers.
+static id<MTLTexture> plainPicture(NSData *rgba,NSUInteger width,NSUInteger height,bool levels,id<MTLDevice> device) {
+    if(!width || !height || width>4096 || height>4096 || rgba.length!=width*height*4)return nil;
+    auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:levels];
+    d.storageMode=uploadStorage(device);
+    id<MTLTexture> texture=[device newTextureWithDescriptor:d];
+    [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:rgba.bytes bytesPerRow:width*4];
+    return texture;
+}
+static id<MTLTexture> pictureFile(NSString *path,MTKTextureLoader *loader) {
+    // In the memory of the card at once, so that no picture of a race waits for it.
+    return [loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:path] options:@{MTKTextureLoaderOptionSRGB:@NO,
+        MTKTextureLoaderOptionGenerateMipmaps:@YES,MTKTextureLoaderOptionTextureStorageMode:@(MTLStorageModePrivate)} error:nil];
+}
+static id<MTLTexture> libraryPicture(NSDictionary *about,NSString *folder,id<MTLDevice> device,MTKTextureLoader *loader) {
+    id<MTLTexture> texture=nil;
+    if(about[@"rgba_file"])
+        texture=plainPicture([NSData dataWithContentsOfFile:assetPath(folder,about[@"rgba_file"])],[about[@"width"] unsignedIntegerValue],[about[@"height"] unsignedIntegerValue],false,device);
+    else texture=pictureFile(assetPath(folder,about[@"path"]),loader);
+    if(!texture)throw std::runtime_error([[NSString stringWithFormat:@"Cannot load the picture %@",about[@"path"]] UTF8String]);
+    return texture;
+}
+// Several at once, on all cores. make must not throw.
+static std::vector<id<MTLTexture>> picturesOf(size_t count,id<MTLTexture> (^make)(size_t)) {
+    std::vector<id<MTLTexture>> pictures(count);
+    __strong id<MTLTexture> *results=pictures.data();
+    dispatch_apply(count,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t n){@autoreleasepool{results[n]=make(n);}});
+    return pictures;
+}
+static std::vector<id<MTLTexture>> libraryPictures(NSArray *items,NSString *folder,id<MTLDevice> device,MTKTextureLoader *loader) {
+    if(![items isKindOfClass:NSArray.class])throw std::runtime_error("Invalid list of pictures");
+    for(id item in items)if(![item isKindOfClass:NSDictionary.class])throw std::runtime_error("Invalid picture");
+    auto pictures=picturesOf(items.count,^id<MTLTexture>(size_t n){
+        try{return libraryPicture(items[n],folder,device,loader);}catch(const std::exception &){return nil;}
+    });
+    for(id<MTLTexture> picture:pictures)if(!picture)throw std::runtime_error("A picture of the library is missing");
+    return pictures;
+}
+
+// The private packs name an enlarged picture after the numbers of the original.
+static NSString *pictureDigest(id about) {
+    static NSCharacterSet *others=[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
+    NSString *digest=[about isKindOfClass:NSDictionary.class]?about[@"picture_sha256"]:nil;
+    return [digest isKindOfClass:NSString.class] && digest.length==64 && [digest rangeOfCharacterFromSet:others].location==NSNotFound?digest:nil;
+}
+
+// Paintings and grains of the app. A course needs the same ones again after
+// a restart, and each takes a while to decode. Keep as many as two courses use.
+static id<MTLTexture> rallyArt(NSString *name,MTKTextureLoader *loader) {
+    static std::mutex guard;
+    static auto &recent=*new std::deque<std::pair<std::string,id<MTLTexture>>>;
+    const std::string key=std::to_string(loader.device.registryID)+"/"+name.UTF8String;
+    {
+        std::lock_guard<std::mutex> lock(guard);
+        const auto known=std::find_if(recent.begin(),recent.end(),[&](const auto &item){return item.first==key;});
+        if(known!=recent.end()){
+            const auto item=*known;
+            recent.erase(known);recent.push_back(item);
+            return item.second;
+        }
+    }
+    NSString *folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyArt"];
+    id<MTLTexture> art=pictureFile([folder stringByAppendingPathComponent:name],loader);
+    if(!art)return nil;
+    std::lock_guard<std::mutex> lock(guard);
+    recent.emplace_back(key,art);
+    if(recent.size()>24)recent.pop_front();
+    return art;
+}

@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One look at the world: the course, its land and sky, and the cars on it. The
+// same code draws a race, each half for two players, the mirror, the turntable
+// of the menus and a flight over a course.
+
+// ---- structures of World.metal
+struct ViewUniforms { float4x4 toScreen,toEye;float4 eye;ConditionsUniforms conditions; };
+struct ThingUniforms { float4x4 place;float4 look,extra; };
+struct SkyUniforms { float4 painting,right,up,ahead; };
+struct QuadUniforms { float4 destination,source; };
+struct ContactGroup { float4 center,wheels[4]; };
+struct Contacts { float4 info;ContactGroup groups[6]; };
+
+static constexpr MTLPixelFormat colorFormat=MTLPixelFormatBGRA8Unorm,depthFormat=MTLPixelFormatDepth32Float_Stencil8;
+
+// Rally never had a depth buffer. It painted each car over the road, first its
+// wheels, then the body over them, and the paint of a window over its
+// reflection. The models rely on that order: tires stand up to 50 units deep in
+// the road and stick out of the wheel arches. The stencil keeps which surface is
+// in front of a pixel, so that depth decides everything else.
+enum : uint32_t {
+    GroundSurface=0,
+    SceneSurface=0x20,          // walls, trees, dust: always hide a car behind them
+    CarSurface=0x40,            // the lower bits name the car, but only for its body
+    SunkSurface=0x80,           // ground that a car standing in it has to cover
+    ReflectiveSurface=0x10,
+    SurfaceKind=0x60,SurfaceOwner=0x1f
+};
+static uint32_t carSurface(const Batch &b,int car) {return (b.reflects || b.overReflection?ReflectiveSurface:0u)|uint32_t(car+1);}
+
+struct Pipelines {
+    id<MTLRenderPipelineState> depthOnly,scenery,surface,land;                  // of a course
+    id<MTLRenderPipelineState> car,mark,glass,clearDepth,sky,backdrop;          // on it and behind it
+    std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
+    id<MTLRenderPipelineState> resolve,page,window,letters,present;             // over the finished view
+    id<MTLComputePipelineState> capture;
+    id<MTLDepthStencilState> solid,mixedDepth,behind,flat;
+    id<MTLDepthStencilState> gear,sunk,clearSunk,decal,overReflection,besideReflection;
+    id<MTLSamplerState> clamped,smooth,tiles,wrapped;
+};
+
+static void configureBlend(MTLRenderPipelineColorAttachmentDescriptor *color,BlendMode mode) {
+    color.blendingEnabled=mode!=BlendMode::Opaque;
+    color.sourceAlphaBlendFactor=MTLBlendFactorOne;color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+    switch(mode){
+        case BlendMode::Modulate2x:color.sourceRGBBlendFactor=MTLBlendFactorDestinationColor;color.destinationRGBBlendFactor=MTLBlendFactorSourceColor;break;
+        case BlendMode::SourceColor:color.sourceRGBBlendFactor=MTLBlendFactorOne;color.destinationRGBBlendFactor=MTLBlendFactorSourceColor;break;
+        case BlendMode::Additive:color.sourceRGBBlendFactor=MTLBlendFactorOne;color.destinationRGBBlendFactor=MTLBlendFactorOne;break;
+        case BlendMode::Multiply:color.sourceRGBBlendFactor=MTLBlendFactorZero;color.destinationRGBBlendFactor=MTLBlendFactorSourceColor;break;
+        default:color.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;break;
+    }
+}
+
+static Pipelines makePipelines(id<MTLLibrary> library) {
+    id<MTLDevice> device=library.device;
+    Pipelines p;
+    auto function=[&](NSString *name){
+        id<MTLFunction> f=[library newFunctionWithName:name];
+        if(!f)throw std::runtime_error([[NSString stringWithFormat:@"The shaders have no %@",name] UTF8String]);
+        return f;
+    };
+    auto finish=[&](MTLRenderPipelineDescriptor *d){
+        NSError *error=nil;
+        id<MTLRenderPipelineState> state=[device newRenderPipelineStateWithDescriptor:d error:&error];
+        if(!state)throw std::runtime_error([[NSString stringWithFormat:@"%@: %@",d.label,error.localizedDescription] UTF8String]);
+        return state;
+    };
+    auto start=[&](NSString *vertexName,NSString *fragmentName,bool deep){
+        MTLRenderPipelineDescriptor *d=[MTLRenderPipelineDescriptor new];
+        d.label=fragmentName?:vertexName;
+        d.vertexFunction=function(vertexName);if(fragmentName)d.fragmentFunction=function(fragmentName);
+        d.colorAttachments[0].pixelFormat=colorFormat;
+        if(deep)d.depthAttachmentPixelFormat=d.stencilAttachmentPixelFormat=depthFormat;
+        return d;
+    };
+    auto corners=[](bool normals){
+        MTLVertexDescriptor *v=[MTLVertexDescriptor vertexDescriptor];
+        v.attributes[0].format=MTLVertexFormatFloat3;v.attributes[0].offset=0;v.attributes[0].bufferIndex=0;
+        v.attributes[1].format=MTLVertexFormatFloat2;v.attributes[1].offset=12;v.attributes[1].bufferIndex=0;
+        v.attributes[2].format=MTLVertexFormatFloat4;v.attributes[2].offset=20;v.attributes[2].bufferIndex=0;
+        v.layouts[0].stride=sizeof(Vertex);
+        if(normals){v.attributes[3].format=MTLVertexFormatFloat3;v.attributes[3].offset=0;v.attributes[3].bufferIndex=2;v.layouts[2].stride=12;}
+        return v;
+    };
+    // ---- a course
+    for(auto [state,name]:{std::pair(&p.scenery,@"pictureFragment"),std::pair(&p.surface,@"rallySurfaceFragment"),std::pair(&p.land,@"rallyLandFragment")}){
+        auto d=start(@"courseVertex",name,true);d.vertexDescriptor=corners(false);*state=finish(d);
+    }
+    {auto d=start(@"courseVertex",nil,true);d.vertexDescriptor=corners(false);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.depthOnly=finish(d);}
+    // ---- cars
+    {
+        auto d=start(@"carVertex",@"pictureFragment",true);d.vertexDescriptor=corners(true);
+        p.car=finish(d);
+        for(BlendMode mode:{BlendMode::Alpha,BlendMode::Modulate2x,BlendMode::SourceColor,BlendMode::Additive,BlendMode::Multiply}){
+            configureBlend(d.colorAttachments[0],mode);p.mixed[mode]=finish(d);
+        }
+        // The same without its colors, to mark surfaces in the stencil.
+        configureBlend(d.colorAttachments[0],BlendMode::Opaque);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.mark=finish(d);
+        d=start(@"rallyGlassVertex",@"rallyGlassFragment",true);d.vertexDescriptor=corners(true);p.glass=finish(d);
+        d=start(@"farthestVertex",@"farthestFragment",true);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.clearDepth=finish(d);
+    }
+    p.sky=finish(start(@"rallySkyVertex",@"rallySkyFragment",true));
+    p.backdrop=finish(start(@"quadVertex",@"menuBackdropFragment",true));
+    // ---- the finished view, and what lies above it
+    p.resolve=finish(start(@"quadVertex",@"rallyResolve",false));
+    p.page=finish(start(@"quadVertex",@"menuBackdropFragment",false));
+    p.present=finish(start(@"quadVertex",@"plainFragment",false));
+    for(auto [state,above,below]:{std::tuple(&p.window,@"quadVertex",@"menuWindowFragment"),std::tuple(&p.letters,@"raceHudVertex",@"raceHudFragment")}){
+        auto d=start(above,below,false);
+        d.colorAttachments[0].blendingEnabled=YES;
+        d.colorAttachments[0].sourceRGBBlendFactor=d.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;
+        d.colorAttachments[0].destinationRGBBlendFactor=d.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        *state=finish(d);
+    }
+    p.capture=computePipeline(@"rallyCaptureScenery",library);
+    // ---- depth and stencil. AMD's driver crashes where a state is missing.
+    auto depth=[&](MTLCompareFunction compare,bool write,MTLCompareFunction test=MTLCompareFunctionAlways,uint32_t read=0xff,uint32_t change=0){
+        MTLDepthStencilDescriptor *d=[MTLDepthStencilDescriptor new];
+        d.depthCompareFunction=compare;d.depthWriteEnabled=write;
+        if(test!=MTLCompareFunctionAlways || change){
+            MTLStencilDescriptor *stencil=[MTLStencilDescriptor new];
+            stencil.stencilCompareFunction=test;stencil.readMask=read;stencil.writeMask=change;
+            stencil.depthStencilPassOperation=change?MTLStencilOperationReplace:MTLStencilOperationKeep;
+            d.frontFaceStencil=d.backFaceStencil=stencil;
+        }
+        return [device newDepthStencilStateWithDescriptor:d];
+    };
+    const auto near=MTLCompareFunctionLessEqual,any=MTLCompareFunctionAlways;
+    p.solid=depth(near,true,any,0xff,0xff);
+    p.mixedDepth=depth(near,false);p.behind=depth(near,false);p.flat=depth(any,false);
+    // Anywhere but on the body of the same car. The name of a body in the lower
+    // bits stays, since a test and the value it writes are one number.
+    p.gear=depth(near,true,MTLCompareFunctionNotEqual,CarSurface|0x0f,CarSurface|ReflectiveSurface);
+    p.sunk=depth(near,false,MTLCompareFunctionEqual,SurfaceKind,SunkSurface);
+    p.clearSunk=depth(any,true,MTLCompareFunctionEqual,SunkSurface);
+    // Marks and shadows belong on the ground, also where a tire stands in it.
+    p.decal=depth(near,false,MTLCompareFunctionEqual,CarSurface);
+    p.overReflection=depth(near,false,MTLCompareFunctionEqual,SurfaceOwner);
+    p.besideReflection=depth(near,false,MTLCompareFunctionNotEqual,SurfaceOwner);
+    auto sampler=[&](MTLSamplerAddressMode edge,NSUInteger sides){
+        MTLSamplerDescriptor *d=[MTLSamplerDescriptor new];
+        d.minFilter=d.magFilter=MTLSamplerMinMagFilterLinear;d.mipFilter=MTLSamplerMipFilterLinear;
+        d.sAddressMode=d.tAddressMode=edge;d.maxAnisotropy=sides;
+        return [device newSamplerStateWithDescriptor:d];
+    };
+    p.clamped=sampler(MTLSamplerAddressModeClampToEdge,1);p.smooth=sampler(MTLSamplerAddressModeClampToEdge,8);
+    p.wrapped=sampler(MTLSamplerAddressModeRepeat,1);p.tiles=sampler(MTLSamplerAddressModeRepeat,8);
+    return p;
+}
+
+// ---- cameras ---------------------------------------------------------------
+// The height of a picture stays as it was, and a wide screen shows more at its sides.
+static float4x4 lens(const Projection &p,float aspect,float farZ) {
+    const float sx=2*p.fx/p.height/aspect,sy=2*p.fy/p.height,ox=(2*p.cx/p.width-1)*(p.width/p.height)/aspect,oy=1-2*p.cy/p.height,z=farZ/(p.nearZ-farZ);
+    return (float4x4){(float4){sx,0,0,0},(float4){0,sy,0,0},(float4){-ox,-oy,z,-1},(float4){0,0,z*p.nearZ,0}};
+}
+struct Eye {
+    float3 place={0,0,0};simd::float3x3 turn=matrix_identity_float3x3;
+    float4x4 projection=matrix_identity_float4x4;
+    bool mirrored=false;        // the mirror swaps left and right, and so the sides of every triangle
+    bool beside=false;          // one of the cameras beside the course, which can stand close behind something
+};
+static Eye eyeOf(const ViewCamera &camera,float aspect,float farZ,bool mirror=false) {
+    Eye eye{camera.eye,camera.rotation,lens(camera.projection,mirror?camera.projection.width/camera.projection.height:aspect,farZ),mirror,false};
+    if(mirror)eye.projection.columns[0].x*=-1;
+    return eye;
+}
+// The game counts to the left where Metal counts to the right.
+static float4x4 viewRotation(const Eye &eye) {
+    float4x4 m=matrix_identity_float4x4;
+    for(int n=0;n<3;n++)m.columns[n]=(float4){-eye.turn.columns[n].x,eye.turn.columns[n].y,eye.turn.columns[n].z,0};
+    return m;
+}
+static ViewUniforms viewUniforms(const Eye &eye,const ConditionsUniforms &conditions) {
+    ViewUniforms u;
+    u.toScreen=eye.projection*viewRotation(eye);u.eye=(float4){eye.place.x,eye.place.y,eye.place.z,0};u.conditions=conditions;
+    // Reflections in the original start 128 units behind the eye.
+    for(int n=0;n<3;n++)u.toEye.columns[n]=(float4){eye.turn.columns[n].x,eye.turn.columns[n].y,eye.turn.columns[n].z,0};
+    const float4 back=u.toEye.columns[0]*eye.place.x+u.toEye.columns[1]*eye.place.y+u.toEye.columns[2]*eye.place.z;
+    u.toEye.columns[3]=(float4){-back.x,-back.y,128-back.z,1};
+    return u;
+}
+static SkyUniforms skyUniforms(const Sky &sky,const Eye &eye) {
+    SkyUniforms u={};
+    if(sky.painting){
+        const float width=sky.painting.width,height=sky.painting.height;
+        u.painting=(float4){sky.horizon,width/height*sky.turns/(2*(float)M_PI),1,sky.turns};
+    }
+    const auto back=simd_transpose(viewRotation(eye));const auto &p=eye.projection;
+    const float x=1/p.columns[0].x,y=1/p.columns[1].y;
+    u.right=back*(float4){x,0,0,0};u.up=back*(float4){0,y,0,0};u.ahead=back*(float4){p.columns[2].x*x,p.columns[2].y*y,-1,0};
+    return u;
+}
+
+// ---- what moves ------------------------------------------------------------
+struct Actor {
+    const Model *model=nullptr;
+    const std::string *name=nullptr;
+    int car=-1;                                         // counts the cars of a race
+    float4x4 place=matrix_identity_float4x4;
+    std::array<float4x4,13> parts;                      // of a car, by their slots
+    std::array<bool,13> wheels={};
+    float2 scroll={0,0};uint32_t phase=0;int32_t animation=-1;
+    bool billboard=false;float3 angles={0,0,0};
+
+    const float4x4 &of(const Batch &b)const {return car<0?place:parts[(size_t)b.part];}
+};
+// between: 0 at the first of the two steps, 1 at the second, and a little beyond.
+static bool resolve(Actor &actor,const Pose *a,const Pose *b,float between) {
+    // A cloud of dust can live for a single step. It stays until the game takes it away.
+    if(between<1 && !b)b=a;
+    if(between>=1 && !a)a=b;
+    if(!a || !b || a->car!=b->car || a->effect!=b->effect || a->parts.size()!=b->parts.size())return false;
+    const float t=simd_distance(a->position,b->position)>4000.f?1.f:between;
+    const Pose &now=t<1?*a:*b;
+    actor.place=poseMatrix(*a,*b,t);
+    actor.scroll=reflectionScroll(*a,*b,t);actor.phase=now.reflectionPhase;actor.animation=now.animation;
+    actor.billboard=now.billboard;actor.angles=now.angles;
+    const float travel=forwardTravel(*a,*b);
+    for(size_t n=0;n<a->parts.size();n++){
+        const auto slot=(size_t)a->parts[n].slot;
+        actor.parts[slot]=actor.place*partMatrix(a->parts[n],b->parts[n],t,travel);actor.wheels[slot]=a->parts[n].wheel;
+    }
+    return true;
+}
+
+// ---- drawing ---------------------------------------------------------------
+// Everything about one look, and where it goes.
+struct Look {
+    Eye eye;
+    MTLViewport viewport;
+    ConditionsUniforms conditions;
+    std::shared_ptr<const Course> course;               // none on the turntable
+    bool night=false,fog=false;uint16_t clock=0;          // of the game, for what moves by itself
+    const std::vector<Actor> *actors=nullptr;
+    const std::set<std::string> *hidden=nullptr;
+    const MenuBackdrop *backdrop=nullptr;std::array<id<MTLTexture>,2> paintings={};    // of a page, behind the turntable
+    id<MTLTexture> reflections=nil;                     // for a copy of the course that the windows can show
+    std::shared_ptr<const Course> around;               // whose surroundings the paint reflects
+    bool first=true;                                    // the others leave the rest of the picture alone
+};
+struct LookResult { uint32_t cars=0,effects=0,draws=0,wheels=0;bool reflected=false; };
+
+// Sets only what differs from the last draw.
+struct Brush {
+    id<MTLRenderCommandEncoder> e=nil;
+    __unsafe_unretained id pipeline=nil,depth=nil,sampler=nil,vertices=nil;
+    int cull=-1,clamp=-1;uint32_t reference=~0u;
+
+    void use(id<MTLRenderPipelineState> p){if(p!=pipeline){[e setRenderPipelineState:p];pipeline=p;}}
+    void test(id<MTLDepthStencilState> d,uint32_t value){
+        if(d!=depth){[e setDepthStencilState:d];depth=d;}
+        if(value!=reference){[e setStencilReferenceValue:value];reference=value;}
+    }
+    void sides(bool both){if(both!=(cull==0)|| cull<0){cull=both?0:1;[e setCullMode:both?MTLCullModeNone:MTLCullModeBack];}}
+    void nearest(bool flat){if((int)flat!=clamp){clamp=flat;[e setDepthClipMode:flat?MTLDepthClipModeClamp:MTLDepthClipModeClip];}}
+    void sample(id<MTLSamplerState> s){if(s!=sampler){[e setFragmentSamplerState:s atIndex:0];sampler=s;}}
+    void mesh(id<MTLBuffer> v,id<MTLBuffer> normals){
+        if(v==vertices)return;
+        [e setVertexBuffer:v offset:0 atIndex:0];if(normals)[e setVertexBuffer:normals offset:0 atIndex:2];
+        vertices=v;
+    }
+};
+
+static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommandBuffer> command,id<MTLTexture> color,id<MTLTexture> depthTexture,id<MTLTexture> white) {
+    LookResult result;
+    const Eye &eye=look.eye;const Course *course=look.course.get();
+    const ViewUniforms view=viewUniforms(eye,look.conditions);
+    static const Sky none;
+    const Sky &sky=course?course->skies[look.night]:none;
+    const SkyUniforms heaven=skyUniforms(sky,eye);
+    std::vector<const Actor *> actors;
+    if(look.actors)for(const auto &actor:*look.actors){
+        if(look.hidden && actor.name && look.hidden->count(*actor.name))continue;
+        actors.push_back(&actor);
+        if(actor.car<0)result.effects++;else result.cars++;
+    }
+    const bool capture=course && look.reflections && result.cars && !look.fog;
+
+    MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture=color;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    pass.colorAttachments[0].loadAction=look.first?MTLLoadActionClear:MTLLoadActionLoad;pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
+    pass.depthAttachment.texture=pass.stencilAttachment.texture=depthTexture;
+    pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.clearDepth=1;pass.stencilAttachment.clearStencil=SceneSurface;
+    pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=capture?MTLStoreActionStore:MTLStoreActionDontCare;
+    Brush brush;
+    float4 region={0,0,0,0};                            // of the copy for the windows
+
+    // The tires of the next cars darken the ground that they stand on.
+    Contacts contacts={};
+    for(const Actor *actor:actors){
+        const float4 middle=actor->place.columns[3];const int group=(int)contacts.info.x;
+        if(actor->car<0 || group>=6 || simd_distance(middle.xyz,eye.place)>18000.f)continue;
+        contacts.groups[group].center=middle;int count=0;
+        for(size_t slot=0;slot<actor->wheels.size() && count<4;slot++)if(actor->wheels[slot])contacts.groups[group].wheels[count++]=actor->parts[slot].columns[3];
+        if(count==4){contacts.info.x++;result.wheels+=4;}
+    }
+
+    auto begin=[&]{
+        brush=Brush();brush.e=[command renderCommandEncoderWithDescriptor:pass];
+        id<MTLRenderCommandEncoder> e=brush.e;
+        [e setViewport:look.viewport];
+        const NSUInteger x=(NSUInteger)floor(look.viewport.originX),y=(NSUInteger)floor(look.viewport.originY);
+        [e setScissorRect:(MTLScissorRect){x,y,(NSUInteger)ceil(look.viewport.originX+look.viewport.width)-x,(NSUInteger)ceil(look.viewport.originY+look.viewport.height)-y}];
+        [e setFrontFacingWinding:eye.mirrored?MTLWindingCounterClockwise:MTLWindingClockwise];
+        [e setVertexBytes:&view length:sizeof(view) atIndex:1];[e setFragmentBytes:&view length:sizeof(view) atIndex:1];
+        [e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];[e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:6];
+    };
+    auto place=[&](const ThingUniforms &thing){
+        [brush.e setVertexBytes:&thing length:sizeof(thing) atIndex:5];[brush.e setFragmentBytes:&thing length:sizeof(thing) atIndex:5];
+    };
+    auto triangles=[&](const Batch &b,id<MTLBuffer> indices){
+        [brush.e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:indices indexBufferOffset:(NSUInteger)b.first*4];
+        result.draws++;
+    };
+
+    // ---- the course
+    auto drawCourse=[&](const Batch &b,bool depthOnly){
+        ThingUniforms thing={placementAt(b.placements,look.clock),(float4){0,b.alphaTest,0,0},(float4){0,0,0,0}};
+        brush.mesh(course->vertices,nil);brush.sides(b.doubleSided);
+        // Walls reach up to the eye. Cut off half a meter before it, as in the
+        // original, a wide picture shows at its edge what is behind them.
+        brush.nearest(!eye.beside && !b.alphaTest);
+        brush.test(pipes.solid,b.ground?GroundSurface:SceneSurface);
+        if(depthOnly){brush.use(pipes.depthOnly);place(thing);triangles(b,course->indices);return;}
+        const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,b.animation,look.clock);
+        thing.look.x=number>=0;
+        [brush.e setFragmentTexture:number<0?white:course->pictures[(size_t)number] atIndex:0];
+        if(b.grain>=0){
+            const auto &grain=course->grains[(size_t)b.grain];
+            brush.use(b.land?pipes.land:pipes.surface);
+            [brush.e setFragmentTexture:grain.one atIndex:1];[brush.e setFragmentTexture:grain.two atIndex:2];
+            [brush.e setFragmentTexture:b.land?sky.painting?:white:grain.above?:white atIndex:3];
+            [brush.e setFragmentSamplerState:pipes.tiles atIndex:1];
+            [brush.e setFragmentBytes:&grain.look length:sizeof(grain.look) atIndex:4];
+        }else brush.use(pipes.scenery);
+        brush.sample(b.alphaTest?pipes.clamped:pipes.smooth);
+        place(thing);triangles(b,course->indices);
+    };
+
+    // ---- cars and effects
+    enum class Layer {Usual,Again,Gear,Sunk,OverReflection};
+    auto placeOf=[&](const Actor &actor,const Batch &b){
+        if(!actor.billboard)return actor.of(b);
+        float4x4 m=actor.place;const auto facing=billboardRotation(actor.angles,eye.turn);
+        for(int n=0;n<3;n++)m.columns[n]=(float4){facing.columns[n].x,facing.columns[n].y,facing.columns[n].z,0};
+        return m;
+    };
+    // How far behind the ground a car still counts as standing in it: 60 units
+    // of height, seen along the line of sight. Hilltops still hide it.
+    auto reach=[&](const Actor &actor){
+        const float3 offset=actor.place.columns[3].xyz-eye.place;
+        const float depth=(view.toScreen*(float4){offset.x,offset.y,offset.z,1}).w;
+        return std::pair(std::clamp(60.f*depth/std::max(-offset.y,60.f),60.f,500.f),depth>-1000.f && depth<20000.f);
+    };
+    static const std::vector<id<MTLTexture>> nothing;
+    const auto &surroundings=look.around?look.around->surroundings[look.night]:nothing;
+    auto reflection=[&](const Actor &actor)->size_t{return surroundings.empty()?0:((size_t)actor.phase*surroundings.size())>>16;};
+    auto drawActor=[&](const Actor &actor,const Batch &b,Layer layer=Layer::Usual){
+        if(b.combinedGlass)return;
+        const Model &model=*actor.model;const bool car=actor.car>=0;
+        ThingUniforms thing={placeOf(actor,b),(float4){0,b.alphaTest,(float)b.blendMode,b.reflects?1.f:0.f},(float4){actor.scroll.x,actor.scroll.y,b.decalBias+b.layerBias,0}};
+        // The gap between the layers of a window grows with a flat line of sight.
+        if(layer==Layer::Sunk || layer==Layer::OverReflection)thing.extra.z+=reach(actor).first+(layer==Layer::OverReflection?128.f:0.f);
+        if(b.treadFace>=0){
+            const float2 phase=treadPhase(thing.place,actor.parts[(size_t)b.treadFace]);
+            thing.extra=(float4){phase.x,phase.y,thing.extra.z,b.treadWidth};
+        }
+        brush.mesh(model.vertices,model.normals);brush.sides(b.doubleSided);brush.nearest(false);
+        id<MTLTexture> picture=nil;
+        if(b.reflects)picture=surroundings.empty()?nil:surroundings[reflection(actor)];
+        else{
+            const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,actor.animation,look.clock);
+            if(number>=0)picture=model.pictures[(size_t)number];
+        }
+        thing.look.x=picture!=nil;
+        [brush.e setFragmentTexture:picture?:white atIndex:0];
+        if(b.glass>=0){
+            const size_t frame=reflection(actor);
+            brush.use(pipes.glass);
+            [brush.e setFragmentTexture:surroundings.empty()?white:surroundings[frame] atIndex:1];
+            // In tunnels and below floodlights the original has other pictures, without a sky.
+            const bool outdoors=sky.painting && frame==0;
+            [brush.e setFragmentTexture:outdoors?sky.painting:white atIndex:2];
+            [brush.e setFragmentTexture:region.z>0?look.reflections:white atIndex:3];
+            [brush.e setFragmentBytes:&region length:sizeof(region) atIndex:2];
+            [brush.e setFragmentSamplerState:pipes.wrapped atIndex:1];
+            SkyUniforms dark=heaven;if(!outdoors)dark.painting.z=0;
+            [brush.e setFragmentBytes:&dark length:sizeof(dark) atIndex:6];
+        }else brush.use(layer==Layer::Sunk?pipes.mark:b.blend?pipes.mixed.at(b.blendMode):pipes.car);
+        if(layer==Layer::Sunk)brush.test(pipes.sunk,SunkSurface);
+        else if(layer==Layer::Gear)brush.test(pipes.gear,CarSurface|uint32_t(actor.car+1));
+        else if(b.overReflection)brush.test(layer==Layer::OverReflection?pipes.overReflection:pipes.besideReflection,carSurface(b,actor.car));
+        else if(b.decalBias)brush.test(pipes.decal,GroundSurface);
+        else if(b.blend)brush.test(pipes.mixedDepth,GroundSurface);
+        else brush.test(pipes.solid,car?CarSurface|carSurface(b,actor.car):SceneSurface);
+        brush.sample(b.reflects?pipes.wrapped:pipes.clamped);
+        place(thing);triangles(b,model.indices);
+    };
+
+    begin();
+    if(look.backdrop){
+        brush.use(pipes.backdrop);brush.test(pipes.flat,0);brush.sides(true);
+        const QuadUniforms all={(float4){0,0,1,1},(float4){0,0,1,1}};
+        [brush.e setVertexBytes:&all length:sizeof(all) atIndex:0];[brush.e setFragmentBytes:look.backdrop length:sizeof(MenuBackdrop) atIndex:0];
+        [brush.e setFragmentTexture:look.paintings[0]?:white atIndex:0];[brush.e setFragmentTexture:look.paintings[1]?:white atIndex:1];
+        brush.sample(pipes.wrapped);
+        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        brush.vertices=nil;
+    }
+    if(course){
+        // The depth of everything solid first. Then each pixel gets its grain once.
+        for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,true);
+        for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,false);
+        for(const auto &b:course->batches)if(b.alphaTest)drawCourse(b,false);
+        // What is left is the sky.
+        brush.use(pipes.sky);brush.test(pipes.behind,0);brush.sides(true);brush.nearest(false);
+        [brush.e setVertexBytes:&heaven length:sizeof(heaven) atIndex:0];[brush.e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:0];
+        [brush.e setFragmentTexture:sky.painting?:white atIndex:0];
+        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        brush.vertices=nil;
+    }
+    if(capture){
+        // The windows show the course that is on the screen already. So the pass
+        // ends here for a moment, and a small copy with its depth is made.
+        [brush.e endEncoding];
+        id<MTLComputeCommandEncoder> copy=[command computeCommandEncoder];
+        [copy setComputePipelineState:pipes.capture];
+        [copy setTexture:color atIndex:0];[copy setTexture:depthTexture atIndex:1];[copy setTexture:look.reflections atIndex:2];
+        const float2 terms={eye.projection.columns[3].z,eye.projection.columns[2].z};
+        const uint32_t row=(uint32_t)look.viewport.originY/2;
+        [copy setBytes:&terms length:sizeof(terms) atIndex:0];[copy setBytes:&row length:sizeof(row) atIndex:1];
+        const NSUInteger rows=((NSUInteger)(look.viewport.originY+look.viewport.height)+1)/2-row;
+        [copy dispatchThreads:MTLSizeMake(((NSUInteger)(look.viewport.originX+look.viewport.width)+1)/2,rows,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        [copy endEncoding];
+        region=(float4){(float)look.viewport.originX,(float)look.viewport.originY,(float)look.viewport.width,(float)look.viewport.height};
+        result.reflected=true;
+        pass.colorAttachments[0].loadAction=pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionLoad;
+        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionDontCare;
+        begin();
+    }
+    auto each=[&](auto wanted,Layer layer){
+        for(const Actor *actor:actors)if(actor->car>=0)for(const auto &b:actor->model->batches)
+            if(!b.blend && !b.decalBias && wanted(*actor,b))drawActor(*actor,b,layer);
+    };
+    for(const Actor *actor:actors)for(const auto &b:actor->model->batches)
+        if(!b.blend && !b.decalBias && !(b.gear && actor->car>=0))drawActor(*actor,b);
+    if(result.cars){
+        each([](const Actor &,const Batch &b){return b.gear;},Layer::Gear);
+        // Take the ground away where a car stands in it, and draw the car once
+        // more. Dust and shadows then find its true depth.
+        auto close=[&](const Actor &actor){return reach(actor).second;};
+        each([&](const Actor &actor,const Batch &){return close(actor);},Layer::Sunk);
+        brush.use(pipes.clearDepth);brush.test(pipes.clearSunk,SunkSurface);brush.sides(true);
+        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        each([&](const Actor &actor,const Batch &b){return !b.gear && close(actor);},Layer::Again);
+        each([&](const Actor &actor,const Batch &b){return b.gear && close(actor);},Layer::Gear);
+    }
+    // Marks and shadows on the ground come before dust, and never hide it.
+    for(const Actor *actor:actors)for(const auto &b:actor->model->batches)if(b.decalBias)drawActor(*actor,b);
+    struct Clear { const Actor *actor;const Batch *batch;float distance; };
+    std::vector<Clear> clear;
+    for(const Actor *actor:actors)for(const auto &b:actor->model->batches)if(b.blend && !b.decalBias){
+        const float4 middle=placeOf(*actor,b)*(float4){b.center.x,b.center.y,b.center.z,1};
+        clear.push_back({actor,&b,simd_length_squared(middle.xyz-eye.place)});
+    }
+    std::stable_sort(clear.begin(),clear.end(),[](const Clear &a,const Clear &b){return a.distance>b.distance;});
+    for(const auto &item:clear){
+        if(item.batch->overReflection)drawActor(*item.actor,*item.batch,Layer::OverReflection);
+        drawActor(*item.actor,*item.batch);
+    }
+    [brush.e endEncoding];
+    return result;
+}

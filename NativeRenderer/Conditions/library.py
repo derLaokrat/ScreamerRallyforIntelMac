@@ -4,12 +4,13 @@
 
     library/course-0 to 6       a course as one scene (course_files.py)
     library/cars, effects, environments     models of everything that moves (car_files.py)
-    library/library.json        written last: which version this is, and of which game
+    library/library.json        written last: which game this was made of, and by which code
 
-The importer and the installation build it. A session that finds none, or one of
-an older version, builds it itself while its first pages are up.
+The importer and the installation build it. A session that finds none, or one
+that another version has made, builds it itself while its first pages are up.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,16 +24,26 @@ from car_files import CARS, export_car, export_effects, export_environment
 from course_files import COURSES, export_course
 from original_3dfx import require, sha
 
-VERSION = 1
 GAME = 'STRT3FX.EXE'
 KNOWN_GAMES = {'9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'}
 MODELS = 'models'
+CODE = ('car_files.py', 'course_files.py', 'library.py', 'materials.py', 'original_3dfx.py', 'world_motion.py')
+
+
+def landscapes():
+    """Beside this file in the app, and among the other artwork in the sources."""
+    here = Path(__file__).resolve().parent
+    return next((folder for folder in (here / 'Landscapes', here.parent / 'RallyArtwork/Landscapes') if folder.is_dir()), here / 'Landscapes')
 
 
 def stamp(game_root):
+    """What a library depends on. Whoever changes any of it gets a new one."""
     game = sha((Path(game_root) / GAME).read_bytes())
     require(game in KNOWN_GAMES, 'Another version of the game')
-    return {'version': VERSION, 'game': game}
+    made_by = hashlib.sha256()
+    for path in [Path(__file__).resolve().parent / name for name in CODE] + sorted(landscapes().glob('*.*')):
+        made_by.update(f'{path.name}\0'.encode() + path.read_bytes())
+    return {'game': game, 'made_by': made_by.hexdigest()}
 
 
 def current(root, game_root):
@@ -69,7 +80,7 @@ class Building:
         self.stamp, self.error, self.running = stamp(game_root), None, {}
         self.workers = workers or max(1, (os.cpu_count() or 2)//2)
         if not current(root, game_root):
-            # Parts of another version, or of a visit that ended early.
+            # Parts that another version made, or a visit that ended early.
             known = self.root / 'building.json'
             try:
                 same = json.loads(known.read_text()) == self.stamp
@@ -124,7 +135,7 @@ def build_part(game_root, root, part):
         (root / 'cars/ready').write_text('')
     else:
         shutil.rmtree(course_folder(root, int(part)), ignore_errors=True)
-        export_course(game_root, int(part), course_folder(root, int(part)))
+        export_course(game_root, int(part), course_folder(root, int(part)), landscapes())
 
 
 def main():

@@ -31,7 +31,9 @@ struct Values {
     std::optional<Grid> grid;
     std::optional<Table> table;
     std::optional<Dialog> dialog;
-    std::array<float,4> picture={0,0,0,0};      // the part of the original picture to show, if any
+    bool course=false;                  // a window with a flight over the course, and its map
+    std::vector<std::array<float,2>> map;       // the way around it, in a square from 0 to 1
+    double along=-1;                    // where on this way the flight is, from 0 to 1
     int stage=-1;                       // the car on show
     int track=2;bool night=true;        // the painting behind it all
     double time=0;                      // seconds, for what moves by itself
@@ -39,9 +41,9 @@ struct Values {
     double laurel=0;                    // how much of the wreath around a first place has grown
 };
 
-// Where the original picture goes, in pixels. The app draws it before the rest.
+// Where the window with the course goes, in pixels. The app draws it before the rest.
 struct Frame { float x=0,y=0,width=0,height=0,radius=0; bool shown=false; };
-struct Page { std::vector<RaceHud::Quad> quads; Frame picture; };
+struct Page { std::vector<RaceHud::Quad> quads; Frame window; };
 
 enum Style { Title, Over, Big, RowText, RowValue, Name, Label, Data, Note, Key, HintText, CardText, Mode, Letter, Typed, StyleCount };
 inline const RaceHud::Fonts &fonts(){
@@ -185,6 +187,20 @@ public:
         if(fact.level>=0)for(int n=0;n<5;n++)box(x+n*34,y+74,28,7,3.5f,n<(int)std::lround(fact.level*5)?hot():white(.22f));
     }
 
+    // The way around a course, as large as it fits, with a dot that moves along.
+    void map(const std::vector<std::array<float,2>> &way,double along,float x,float y,float size,float thick){
+        if(way.size()<3)return;
+        auto at=[&](size_t n){const auto &p=way[n%way.size()];return std::array<float,2>{x+p[0]*size,y+p[1]*size};};
+        for(int pass=0;pass<2;pass++)for(size_t n=0;n<way.size();n++){
+            const auto a=at(n),b=at(n+1);
+            line(a[0],a[1],b[0],b[1],pass?thick:thick+7,pass?white(.95f):ink(.62f));
+        }
+        if(along<0)return;
+        const double place=along*(double)way.size();const size_t n=(size_t)place;const float part=(float)(place-(double)n);
+        const auto a=at(n),b=at(n+1);const float px=a[0]+(b[0]-a[0])*part,py=a[1]+(b[1]-a[1])*part;
+        disc(px,py,thick*1.7f+3,ink(.85f));disc(px,py,thick*1.7f,hot());
+    }
+
     void icon(const std::string &name,float x,float y,Color c){
         const float t=6;
         if(name=="arcade"){
@@ -216,9 +232,10 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     Page page;
     const bool pause=v.screen=="pause",result=v.screen=="result";
 
-    if(v.screen=="loading"){
-        s.text(margin+4,h-250,v.over,Over,white(.9f));
-        s.text(margin-4,h-120,v.title,Big,white());
+    if(v.screen=="loading" || v.screen=="start"){
+        const bool start=v.screen=="start";     // of the game, not of a race
+        s.text(margin+4,h-(start?204:250),v.over,Over,white(.9f));
+        s.text(margin-(start?2:4),h-120,v.title,start?Title:Big,white());
         // Nobody knows how long it takes: a light that runs along a line.
         const float length=420,part=110,x=(float)std::fmod(v.time*.55,1.)*(length+part)-part;
         s.line(margin+4,h-78,margin+4+length,h-78,5,white(.24f));
@@ -255,22 +272,14 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     if(!v.over.empty())s.text(margin+3,112,v.over,Over,white(.9f));
     if(!v.title.empty())s.text(margin-2,186,v.title,Title,white());
     const float top=236,column=720;                 // the right-hand side
-    const bool shows=v.picture[2]>0 && v.picture[3]>0;
-
     auto show=[&](float x,float y,float wide){
-        const float tall=wide*v.picture[3]/v.picture[2];
-        page.picture={std::round(x*s.k),std::round(y*s.k),std::round(wide*s.k),std::round(tall*s.k),26*s.k,true};
+        const float tall=wide*9/16;
+        page.window={std::round(x*s.k),std::round(y*s.k),std::round(wide*s.k),std::round(tall*s.k),26*s.k,true};
         s.box(x,y,wide,tall,26,white(.20f),2);
+        s.map(v.map,v.along,x+wide-26-150,y+tall-26-150,150,4);
         return tall;
     };
 
-    if(v.screen=="picture"){
-        // An unknown page: the original as large as it goes.
-        const float tall=h-2*56,ratio=shows?v.picture[2]/v.picture[3]:4.f/3,wide=tall*ratio;
-        page.picture={std::round(.5f*(w-wide)*s.k),std::round(56*s.k),std::round(wide*s.k),std::round(tall*s.k),26*s.k,true};
-        s.box(.5f*(w-wide),56,wide,tall,26,white(.20f),2);
-        page.quads=s.p.finish();return page;
-    }
     if(!v.cards.empty()){
         const float gap=22,each=(w-2*margin-gap*(v.cards.size()-1))/v.cards.size(),tall=330,y=.5f*h-110;
         for(size_t n=0;n<v.cards.size();n++){
@@ -301,7 +310,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         }
     }
 
-    const bool aside=shows || v.stage>=0 || !v.facts.empty();
+    const bool shows=v.course,aside=shows || v.stage>=0 || !v.facts.empty();
     // The car on show stands in the open. A picture gets the right-hand side,
     // with the figures below it, or on the left if the list runs along the bottom.
     const float tall=shows?show(right-column,top,column)+20:0;

@@ -7,8 +7,8 @@ frame. Nothing here is recognized from a picture, and nothing is written back.
 
 Each menu is a function that waits for the next frame at one known place. The
 address it will return to, on the stack, therefore names the menu, and the
-words above it are its local variables. A place that is not listed here keeps
-the original picture, which the app then shows as a card.
+words above it are its local variables. A place that is not listed here belongs
+to a film, a logo or the way from one menu to another. Nobody has to see those.
 """
 import math
 import struct
@@ -32,7 +32,7 @@ RACE_STATE = 0x13146C
 
 SCREENS = {0x41AFC: "main", 0x46413: "name", 0x47E30: "tracks", 0x470C9: "cars", 0x48846: "settings",
            0x48C8D: "scores", 0x4970E: "leagues", 0x453A5: "league_race", 0x4A2DF: "league_report",
-           0x45A52: "trial", 0x4370A: "garage", 0x44873: "tuning", 0x42801: "multiplayer"}
+           0x45A52: "trial", 0x4370A: "garage", 0x44873: "tuning"}
 
 # In the order of the menus, with the number that the course has in the game.
 TRACKS = (("China", 2, "Dirt, gravel, stone", 1), ("Canada", 3, "Dirt, asphalt, grass", 3),
@@ -43,9 +43,8 @@ CARS = (("Motrail", 180, "Four-wheel drive"), ("Skendell", 177, "Four-wheel driv
 MODES = (("arcade", "Arcade", "One race against five opponents"),
          ("cup", "Championship", "Four leagues, race after race"),
          ("clock", "Time attack", "Alone against the clock"),
-         ("players", "Multiplayer", "Against a friend: one screen, a network or a serial cable"),
+         ("players", "Two players", "Two cars on a split screen"),
          ("gear", "Settings", "Gearbox, laps, opponents, sound and high scores"))
-TWO_PLAYERS = ("players", "Two players", "Two cars on a split screen")      # what is left of it, see menu_cleanup.py
 LAPS = ("1 lap", "3 laps", "5 laps", "10 laps")
 # Arcade asks for the transmission after the car, the other two take this one (3CB3F, 3D374).
 SETTINGS = (("Transmission in championship and time attack", ("Automatic", "Manual")), ("Detail level", ("Low", "Medium", "High")),
@@ -58,8 +57,6 @@ SETUPS = ("Standard", "Custom 1", "Custom 2", "Custom 3", "Custom 4")
 PARTS = (("Handling", 0), ("Brakes", 5), ("Tire type", 2), ("Tire pressure", 1), ("Front suspension", 3), ("Rear suspension", 4))
 LEAGUE_RACES = (4, 5, 6, 7)
 SCORE_MODES = (1, 0, 2)         # arcade, championship, time attack
-# Parts of the original picture that are worth showing: left, top, width, height.
-PHOTO, MAP, CAR, WHOLE = (248, 132, 361, 256), (0, 96, 430, 304), (200, 78, 440, 311), (0, 0, 640, 480)
 PAUSE = ("Resume", "Restart", "CD player", "Exit")
 
 CHOOSE, SIDEWAYS = ("up", "down", "Choose"), ("left", "right", "Choose")
@@ -68,7 +65,7 @@ CONTINUE = ("enter", "Continue")
 
 
 class Unknown(Exception):
-    """The variables do not fit together: the original picture stays."""
+    """The variables do not fit together."""
 
 
 def check(value, count):
@@ -89,18 +86,12 @@ def name(raw):
     return text.decode("ascii") if text and all(0x20 <= letter < 0x7F for letter in text) else "–––"
 
 
-def picture():
-    """A page that is not known here: the original picture as a card."""
-    return dict(screen="picture", track=2, night=True)
-
-
 class Menus:
     """Reads the menus of one running game."""
 
     def __init__(self, layout):
         self.layout = layout
         self.records = ()       # the tables that the last picture showed
-        self.tidy = False       # menu_cleanup.py has taken some entries out
 
     def link(self, address, size=4):
         return self.layout.link(address, size)
@@ -146,7 +137,7 @@ class Menus:
         return PROFILE + check(self.value(0x13B03C), 4)*PROFILE_SIZE
 
     def read(self, data, pointer):
-        """The menu of this moment for the app, or None for the original picture alone."""
+        """The menu of this moment for the app, or None on the way between two of them."""
         self.wanted = []
         try:
             screen = self.open(data, pointer)
@@ -154,16 +145,15 @@ class Menus:
         except (Unknown, SnapshotError, struct.error, KeyError):
             screen = menu = None
         self.records = tuple(dict.fromkeys(self.wanted))
-        return dict(screen=screen, **menu) if menu else picture()
+        return dict(screen=screen, **menu) if menu else None
 
     # ---- the menus ------------------------------------------------------
     def course(self):
         return TRACKS[check(self.value(0x13B058), len(TRACKS))]
 
     def main(self):
-        modes = [TWO_PLAYERS if self.tidy and mode[0] == TWO_PLAYERS[0] else mode for mode in MODES]
         return dict(title="Main menu", track=self.course()[1], night=True, selected=check(self.value(MAIN), len(MODES)),
-                    cards=[dict(icon=icon, text=text, note=note) for icon, text, note in modes],
+                    cards=[dict(icon=icon, text=text, note=note) for icon, text, note in MODES],
                     hints=[SIDEWAYS, SELECT, BACK])
 
     def name(self):
@@ -201,12 +191,12 @@ class Menus:
 
     def tracks(self):
         return dict(title="Track", over="Arcade", **self.track_list(self.local(0xD0)),
-                    facts=self.course_facts(self.course(), 1, self.laps()), picture=PHOTO,
+                    facts=self.course_facts(self.course(), 1, self.laps()), course=True,
                     hints=[CHOOSE, SELECT, BACK])
 
     def trial(self):
         return dict(title="Track", over="Time attack", **self.track_list(self.value(0x13B060)+3),
-                    facts=self.course_facts(self.course(), 2, 1), picture=MAP, across=True, hints=[SIDEWAYS, SELECT, BACK])
+                    facts=self.course_facts(self.course(), 2, 1), course=True, across=True, hints=[SIDEWAYS, SELECT, BACK])
 
     def car_list(self, chosen):
         count = check(self.value(self.profile()+4), 2) + 4
@@ -221,18 +211,17 @@ class Menus:
         listed = self.car_list(chosen)
         if self.value(STEPS):
             return dict(title="Transmission", over=CARS[chosen][0], rows=[dict(text="Automatic"), dict(text="Manual")],
-                        selected=check(self.value(0x13B048), 2), stage=chosen, picture=CAR,
+                        selected=check(self.value(0x13B048), 2), stage=chosen,
                         facts=self.car_facts(chosen), hints=[CHOOSE, SELECT, BACK], **backdrop)
-        return dict(title="Car", over="Arcade", stage=chosen, picture=CAR, facts=self.car_facts(chosen),
+        return dict(title="Car", over="Arcade", stage=chosen, facts=self.car_facts(chosen),
                     hints=[CHOOSE, SELECT, BACK], **listed, **backdrop)
 
     def settings(self):
         rows = [dict(text=label, value=choices[check(self.value(0x13B074+4*n), len(choices))]) for n, (label, choices) in enumerate(SETTINGS)]
         rows.append(dict(text="High scores", value="Show"))
         chosen = check(self.local(8), len(rows))
-        if self.tidy:
-            del rows[DETAIL_LEVEL]
-            chosen -= chosen > DETAIL_LEVEL
+        del rows[DETAIL_LEVEL]          # see game_program.py
+        chosen -= chosen > DETAIL_LEVEL
         return dict(title="Settings", track=self.course()[1], night=True, rows=rows, selected=chosen, hints=[CHOOSE, ("enter", "Change"), BACK])
 
     def scores(self):
@@ -273,14 +262,15 @@ class Menus:
         if self.value(STEPS):
             dialog = dict(text="Leave the league?", options=["Yes", "No"], selected=check(self.local(-20), 2))
         return dict(title=course[0], over=f"League {chosen+1}, race {race+1} of {LEAGUE_RACES[chosen]}", track=course[1], night=False,
-                    facts=self.course_facts(course), picture=MAP, dialog=dialog, hints=[CONTINUE, ("escape", "Leave")])
+                    facts=self.course_facts(course), course=True, dialog=dialog, hints=[CONTINUE, ("escape", "Leave")])
 
     def league_report(self):
         (chosen, race), page = self.league(), check(self.value(STEPS), 3)
         course, over = TRACKS[min(race, LEAGUE_RACES[chosen])-1 if race else 0], f"League {chosen+1}"
         if page:
-            return dict(title="Congratulations" if page == 1 else "Better luck next time", over=over, track=course[1], night=False,
-                        picture=WHOLE, hints=[CONTINUE])
+            # The car that has won the league or lost it stands on the turntable.
+            return dict(title="Congratulations" if page == 1 else "Better luck next time", over=over, track=course[1], night=page == 2,
+                        stage=check(self.value(self.profile()), len(CARS)), hints=[CONTINUE])
         rows, own = [], None
         for n in range(check(self.value(DRIVERS)-1, 8)+1):
             points, driver = self.local(0x140+8*n), check(self.local(0x144+8*n), 6)
@@ -334,12 +324,6 @@ class Menus:
                     night=False, stage=car, tiles=self.parts(values) + [dict(label="", value="Save"), dict(label="", value="Back")], tile=row, editing=editing,
                     hints=[("left", "right", "Change"), ("enter", "Done")] if editing else [("arrows", "Choose"), ("enter", "Change"), BACK])
 
-    def multiplayer(self):
-        if self.tidy or self.value(STEPS):
-            return None         # it is only passed on the way to the names
-        return dict(title="Multiplayer", track=self.course()[1], night=True, selected=check(self.local(-28), 3),
-                    rows=[dict(text="Split screen"), dict(text="Network game"), dict(text="Serial cable")], hints=[CHOOSE, SELECT, BACK])
-
 
 # ---- between menus and race ------------------------------------------------
 # Loading and the pause of a race do not wait for frames. These few words are
@@ -371,8 +355,7 @@ def idle(layout, data):
     return "loading"
 
 
-def loading(menu):
+def loading(track):
     """The page between a menu and its race."""
-    track = menu.get("track", 2) if menu else 2
     course = next((course for course in TRACKS if course[1] == track), TRACKS[0])
-    return dict(screen="loading", title=course[0], over="Loading", track=track, night=False)
+    return dict(screen="loading", title=course[0], over="Loading", track=course[1], night=False)

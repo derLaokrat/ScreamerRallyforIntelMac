@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The system's side of the menus: pages from the bridge, the paintings behind
-// them, and the piece of the original picture that some pages show.
+// The system's side of the menus: pages from the bridge, and the paintings of
+// the courses behind them.
 // MenuHud.hpp decides what goes where.
 #include "MenuHud.hpp"
 
@@ -68,46 +68,32 @@ static std::optional<MenuHud::Values> menuFromJSON(id value) {
         for(NSString *option in list(dialog[@"options"],4,NSString.class))d.options.push_back(text(option));
         v.dialog=d;
     }
-    NSArray *picture=list(j[@"picture"],4,NSNumber.class);
-    if(picture.count==4){
-        for(int n=0;n<4;n++)v.picture[n]=(float)number(picture[n],0,n%2?480:640,0);
-        if(v.picture[0]+v.picture[2]>640 || v.picture[1]+v.picture[3]>480)throw std::runtime_error("Menu picture outside the original");
-    }
+    v.course=[j[@"course"] isEqual:@YES];
     return v;
 }
 
 // Match the structures of the same names in World.metal.
 struct MenuPainting { float4 part,look; };      // rows of the painting and its shape; brightness, softness, drift from -1 to 1, 0 without one
 struct MenuBackdrop { float4 view;MenuPainting now,before; };      // aspect of the screen, share of the new painting
-struct MenuPicture { float4 rect,part;float4 round; };
 
 struct MenuPages {
-    id<MTLRenderPipelineState> backdrop=nil,picture=nil;
     RaceHudCanvas canvas;
-    struct Behind { id<MTLTexture> art=nil;MenuPainting painting={};NSString *name=nil; } now,before;
+    struct Behind { id<MTLTexture> art=nil;MenuPainting painting={}; } now,before;
     double changed=0,last=0,marker=-1,started=0,opened=0,drawn=0;
     std::string marked,open;
     NSString *wanted=nil;
-    uint64_t parts=0,paintings=0;
+    uint64_t parts=0;
 
-    bool ready()const{return backdrop && picture && canvas.glyphs;}
-
-    // The painting of a course by day or by night. Two courses share a file
-    // with both, day above night. The stadium has one light for everything.
-    static Behind behind(int track,bool night) {
-        const auto art=courseArt(track);
-        Behind b;b.name=track==2 && night?@"moonlight.png":art.sky;
-        const bool pair=track!=2 && track!=6;
-        // Its first and last rows belong to neighbours, and a square painting is cut to its lower part.
-        const float inset=.035f,height=pair?.5f:1.f,top=pair && night?.5f:0.f;
-        b.painting.part=(float4){top+height*inset,height*(1-2*inset),0,track==2?.80f:.5f};
-        b.painting.look=(float4){track==6?.50f:night?.92f:.78f,track==6?2.6f:0.f,0,1};
-        return b;
+    // The sky of a course by day or by night, softer and darker than above the course.
+    static MenuPainting painting(int track,bool night,id<MTLTexture> art) {
+        MenuPainting p;
+        const float inset=.01f,height=1-2*inset;
+        p.part=(float4){inset,height,(float)art.width/(art.height*height),track==6?.8f:.6f};
+        p.look=(float4){track==6?.50f:night?.92f:.78f,track==6?2.6f:0.f,0,1};
+        return p;
     }
-
-    void show(id<MTLTexture> art,Behind next) {
-        next.art=art;next.painting.part.z=(float)art.width/(art.height*next.painting.part.y);
-        before=now;now=next;changed=nowSeconds();paintings++;
+    void show(id<MTLTexture> art,MenuPainting next) {
+        before=now;now={art,next};changed=nowSeconds();
     }
 
     // The marker of a list needs a moment for its way.
@@ -121,46 +107,26 @@ struct MenuPages {
         return marker;
     }
 
-    void drawBackdrop(id<MTLRenderCommandEncoder> e,id<MTLSamplerState> sampler,id<MTLTexture> nothing,float width,float height) {
+    MenuBackdrop backdrop(float aspect) {
         const float share=before.art?(float)std::clamp((nowSeconds()-changed)/.35,0.,1.):1.f;
         if(share>=1)before={};
-        MenuBackdrop u={(float4){width/height,share,0,0},now.painting,before.painting};
+        MenuBackdrop u={(float4){aspect,share,0,0},now.painting,before.painting};
         // From one side to the other and back in five minutes.
-        const float drift=(float)sin(nowSeconds()*2*M_PI/300);
-        u.now.look.z=u.before.look.z=drift;
+        u.now.look.z=u.before.look.z=(float)sin(nowSeconds()*2*M_PI/300);
         if(!now.art)u.now.look.w=0;
         if(!before.art)u.before.look.w=0;
-        [e setRenderPipelineState:backdrop];[e setCullMode:MTLCullModeNone];
-        [e setFragmentSamplerState:sampler atIndex:0];
-        [e setFragmentTexture:now.art?:nothing atIndex:0];[e setFragmentTexture:before.art?:nothing atIndex:1];
-        FramebufferUniforms quad{(float4){0,0,1,1},(float4){0,0,1,1}};
-        [e setVertexBytes:&quad length:sizeof(quad) atIndex:0];[e setFragmentBytes:&u length:sizeof(u) atIndex:0];
-        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        return u;
     }
 
-    // stage: the car of the page stands in the scene already.
-    void draw(id<MTLRenderCommandEncoder> e,id<MTLDevice> device,id<MTLRenderPipelineState> shapes,id<MTLTexture> original,
-              MenuHud::Values v,bool stage,float width,float height) {
+    MenuHud::Page paint(MenuHud::Values v,float width,float height) {
         if(!started)started=nowSeconds();
         const double time=nowSeconds();
         v.time=time-started;v.at=follow(v);
         // The wreath of a first place grows when its page opens.
         if(v.screen+v.title!=open || time-drawn>.5){open=v.screen+v.title;opened=time;}
         drawn=time;v.laurel=std::clamp((time-opened-.2)/.9,0.,1.);
-        if(stage)v.picture={0,0,0,0};
-        const auto page=MenuHud::paint(v,canvas.sheet,width,height);
+        auto page=MenuHud::paint(v,canvas.sheet,width,height);
         parts=page.quads.size();
-        if(page.picture.shown && original){
-            const auto &f=page.picture;
-            std::array<float,4> from=v.picture;
-            if(from[2]<=0 || from[3]<=0)from={0,0,640,480};
-            MenuPicture u={(float4){f.x,f.y,f.width,f.height},(float4){from[0]/640,from[1]/480,from[2]/640,from[3]/480},(float4){f.radius,0,0,0}};
-            FramebufferUniforms quad{(float4){2*(f.x+f.width*.5f)/width-1,1-2*(f.y+f.height*.5f)/height,f.width/width,f.height/height},(float4){0,0,1,1}};
-            [e setRenderPipelineState:picture];
-            [e setVertexBytes:&quad length:sizeof(quad) atIndex:0];[e setFragmentBytes:&u length:sizeof(u) atIndex:0];
-            [e setFragmentTexture:original atIndex:0];
-            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
-        }
-        canvas.draw(e,device,shapes,page.quads,width,height);
+        return page;
     }
 };

@@ -1,189 +1,103 @@
-"""Complete held-key state with tap counters, focus release and stale leases."""
-import base64
+# SPDX-License-Identifier: GPL-3.0-only
+"""Which keys are down in the window of the app, and what else it has to say.
+
+The app sends all keys that are held and counts every press, so that a short tap
+is never lost. When it falls silent, or its window is in the background, every
+key goes up.
+"""
 import json
 from pathlib import Path
-import struct
 import threading
 import time
-import urllib.error
 
 from guest_memory import SnapshotError
 
-
-SCANCODES = dict(zip("1234567890", range(2, 12)))
-SCANCODES.update(dict(zip("qwertyuiop", range(0x10, 0x1A))))
-SCANCODES.update(dict(zip("asdfghjkl", range(0x1E, 0x27))))
-SCANCODES.update(dict(zip("zxcvbnm", range(0x2C, 0x33))))
-SCANCODES.update({"up":0x48,"down":0x50,"left":0x4B,"right":0x4D,"enter":0x1C,"escape":1,
-                  "space":0x39,"tab":0xF,"backspace":0xE,"lshift":0x2A,"rshift":0x36,
-                  "lctrl":0x1D,"rctrl":0x1D,"lalt":0x38,"ralt":0x38})
-SCANCODES.update({f"f{i}":0x3A+i for i in range(1,11)})
-SCANCODES.update({"f11":0x57,"f12":0x58})
-ALIASES = {"return":"enter","esc":"escape","shift":"lshift","ctrl":"lctrl","alt":"lalt"}
+SCHEMA = "screamer-rally-input/1"
+KEYS = {*"1234567890qwertyuiopasdfghjklzxcvbnm", "up", "down", "left", "right", "enter", "escape", "space", "tab", "backspace",
+        "lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", *(f"f{n}" for n in range(1, 13))}
+ALIASES = {"return": "enter", "esc": "escape", "shift": "lshift", "ctrl": "lctrl", "alt": "lalt"}
+STALE, TAP = .5, .08            # seconds: without a word from the app, and for a tap
 
 
 def canonical(key):
-    if not isinstance(key, str):
-        raise SnapshotError("Input key names must be strings")
-    key = ALIASES.get(key.lower(), key.lower())
-    if key not in SCANCODES:
-        raise SnapshotError(f"Unsupported input key: {key}")
+    key = ALIASES.get(str(key).lower(), str(key).lower())
+    if key not in KEYS:
+        raise SnapshotError(f"Unknown key: {key}")
     return key
 
 
-class InputLease:
-    def __init__(self, path, epoch, stale_seconds=.5, tap_seconds=.08):
-        self.path, self.epoch = Path(path), epoch
-        self.stale_seconds, self.tap_seconds = stale_seconds, tap_seconds
-        self.signature = None
-        self.last_seen = 0
-        self.held, self.pulses, self.counts = set(), {}, {}
-        self.focused = False
-        self.sequence = -1
-        self.error = None
-        self.native_requested, self.native_seen = False, float("-inf")
-        self.own_instruments = False
-        # The app draws all of a race, its mirror included. Nobody sees the original.
-        self.original_unseen = False
-        self.language = "en"
-        self.lock = threading.Lock()
-        self.direct = float("-inf")     # when the app last spoke without a file
+class Input:
+    def __init__(self, path, epoch):
+        self.path, self.epoch, self.lock = Path(path), epoch, threading.Lock()
+        self.signature, self.direct, self.seen, self.sequence = None, float("-inf"), 0, -1
+        self.held, self.taps, self.counts, self.focused, self.error = set(), {}, {}, False, None
+        self.painted, self.language = "", "en"      # the race that the app shows by now
 
-    def draws_scenery(self, now):
-        """True while the app shows its own scenery instead of the original one.
-
-        It reports itself unready for a moment when it holds a picture, so a
-        short gap between its reports does not count.
-        """
-        return self.native_requested and now - self.native_seen < .4
-
-    def desired(self, now=None):
+    def keys(self, now=None):
         now = time.monotonic() if now is None else now
         with self.lock:
-            try:
-                if now - self.direct > self.stale_seconds:
-                    self.look(now)
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, TypeError, KeyError) as error:
-                self.refuse(error)
-            if now - self.last_seen > self.stale_seconds:
-                self.held, self.pulses, self.focused = set(), {}, False
-            self.pulses = {key: expiry for key, expiry in self.pulses.items() if expiry > now}
-            return self.held | set(self.pulses)
+            if now-self.direct > STALE:
+                self.look(now)
+            if now-self.seen > STALE:
+                self.held, self.taps, self.focused = set(), {}, False
+            self.taps = {key: until for key, until in self.taps.items() if until > now}
+            return self.held | set(self.taps)
 
     def look(self, now):
-        stat = self.path.stat()
-        signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-        if stat.st_size > 65536:
-            raise SnapshotError("Input state exceeds64KiB")
-        if signature != self.signature:
-            self.take(json.loads(self.path.read_bytes()), now)
-            self.signature = signature
+        """In its file, for as long as there is no socket."""
+        try:
+            stat = self.path.stat()
+            signature = stat.st_ino, stat.st_mtime_ns, stat.st_size
+            if signature != self.signature:
+                if stat.st_size > 65536:
+                    raise SnapshotError("Too many keys")
+                self.take(json.loads(self.path.read_bytes()), now)
+                self.signature = signature
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            self.refuse(error)
 
     def accept(self, value, now=None):
-        """The same, straight from the app."""
+        """The same through the socket."""
         now = time.monotonic() if now is None else now
         with self.lock:
             try:
                 self.take(value, now)
                 self.direct = now
-            except (ValueError, TypeError, KeyError) as error:
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
                 self.refuse(error)
 
     def refuse(self, error):
-        self.error = str(error)
-        self.held, self.pulses, self.focused = set(), {}, False
+        self.error, self.held, self.taps, self.focused = str(error), set(), {}, False
 
     def take(self, value, now):
-        if (not isinstance(value, dict) or value.get("schema") != "screamer-input/v1"
-                or value.get("epoch") != self.epoch or not isinstance(value.get("focused"), bool)):
-            raise SnapshotError("Input schema/epoch/focus does not match the current bridge")
-        seq = value.get("seq", value.get("sequence"))
-        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
-            raise SnapshotError("Input sequence must be a nonnegative integer")
-        keys = value.get("pressed_keys", [])
-        counts = value.get("press_counts", {})
-        if not isinstance(keys, list) or len(keys)>128 or not isinstance(counts, dict) or len(counts)>128:
-            raise SnapshotError("Invalid bounded input table")
-        keys = {canonical(key) for key in keys}
-        parsed_counts = {}
-        for key, count in counts.items():
-            if not isinstance(count, int) or isinstance(count, bool) or not 0 <= count < (1<<53):
-                raise SnapshotError("Invalid tap counter")
-            parsed_counts[canonical(key)] = count
-        if seq < self.sequence:
-            self.counts, self.pulses = {}, {}  # A restarted frontend starts a new tap history.
-        for key, count in parsed_counts.items():
-            if count > self.counts.get(key, 0):
-                self.pulses[key] = now + self.tap_seconds
-        self.sequence = seq
-        self.counts, self.focused = parsed_counts, value["focused"]
-        self.held = keys if self.focused else set()
-        self.native_requested = value.get("native_render_requested") is True
-        self.own_instruments = value.get("own_instruments") is True
-        self.original_unseen = value.get("original_unseen") is True
-        self.language = "de" if value.get("language") == "de" else "en"
-        if value.get("native_renderer_ready") is True:
-            self.native_seen = now
+        if value["schema"] != SCHEMA or value["epoch"] != self.epoch or type(value["focused"]) is not bool or type(value["seq"]) is not int:
+            raise SnapshotError("App and bridge do not belong together")
+        held, counts = value["pressed_keys"], value["press_counts"]
+        if len(held) > 128 or len(counts) > 128 or any(type(count) is not int for count in counts.values()):
+            raise SnapshotError("Too many keys")
+        held, counts = {canonical(key) for key in held}, {canonical(key): count for key, count in counts.items()}
+        if value["seq"] < self.sequence:
+            self.counts = {}        # the app began anew
+        self.taps.update({key: now+TAP for key, count in counts.items() if count > self.counts.get(key, 0)})
+        self.sequence, self.counts, self.focused = value["seq"], counts, value["focused"]
+        self.held = held if self.focused else set()
         if not self.focused:
-            self.pulses.clear()
-        self.last_seen, self.error = now, None
+            self.taps.clear()
+        self.painted, self.language = str(value.get("painted", "")), "de" if value.get("language") == "de" else "en"
+        self.seen, self.error = now, None
 
 
-class KeyboardOutput:
-    """Prefer normal engine keyboard events; restricted ISR-table fallback only."""
-    def __init__(self, api, memory, allow_isr=False):
-        self.api, self.memory, self.allow_isr = api, memory, allow_isr
-        self.held = set()
-        self.last_send = 0
-        self.method = "not-yet-connected"
+class Keyboard:
+    """The keys of the emulated computer. It lets go of them by itself when nobody renews them."""
 
-    def _isr(self, target):
-        table = self.memory.link(0x50330, 128)
-        routine = self.memory.link(0x503B0, 33)
-        expected = bytearray.fromhex("601e060fa00fa8be30030300bf02000000b920000000fcf3a50fa90fa1071f61c3")
-        struct.pack_into("<I", expected, 8, table)
-        if self.api.read(routine, len(expected)) != expected:
-            raise SnapshotError("Keyboard copy/layout guard failed; no input table written")
-        codes = {SCANCODES[key] for key in target}
-        previous_codes = {SCANCODES[key] for key in self.held}
-        if codes == previous_codes:
-            return
-        for attempt in range(3):
-            before = self.api.read(table, 128)
-            after = bytearray(before)
-            for code in codes | previous_codes:
-                after[code] = 1 if code in codes else 0
-            try:
-                self.api.request("PUT", f"/api/v1/memory/{table}", bytes(after),
-                                 {"Content-Type":"application/octet-stream", "If-Match":base64.b64encode(before).decode()}, limit=65536)
-                return
-            except urllib.error.HTTPError as error:
-                if error.code != 412 or attempt == 2:
-                    raise
+    def __init__(self, api):
+        self.api, self.held, self.sent = api, set(), 0
 
-    def send(self, target, force=False):
+    def send(self, wanted, force=False):
         now = time.monotonic()
-        # Renew a live key lease; after one release, do not force zeros while
-        # the original DOSBox window is handling its own physical keyboard.
-        if not force and target == self.held and (not target or now-self.last_send < .15):
+        if not force and wanted == self.held and (not wanted or now-self.sent < .15):
             return
-        if self.api.native_keys is not False:
-            try:
-                self.api.keys(target)
-                self.method = "normal-keyboard-api"
-            except urllib.error.HTTPError as error:
-                if error.code not in (404,405):
-                    raise
-        if self.api.native_keys is False:
-            if not self.allow_isr:
-                if target:
-                    raise SnapshotError("Normal keyboard API is unavailable; guarded ISR fallback is not enabled")
-                return
-            self._isr(target)
-            self.method = "guarded-isr-table-cas"
-        self.held, self.last_send = set(target), now
-
-    def release(self):
-        self.send(set(), force=True)
+        self.api.keys(wanted)
+        self.held, self.sent = set(wanted), now

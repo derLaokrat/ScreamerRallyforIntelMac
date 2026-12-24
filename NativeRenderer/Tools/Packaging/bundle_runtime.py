@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Embed a DOSBox and a framework Python into a staged .app.
+# SPDX-License-Identifier: GPL-3.0-only
+"""Put a DOSBox and a Python into an app, with everything that both of them load.
 
-Does not sign the outer app; the frontend packager must do that last.
+Signs all of it. build_app.py signs the app itself afterwards.
 """
 
 import argparse
@@ -10,7 +11,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import shutil
 import subprocess
 import sys
@@ -109,13 +109,7 @@ def main():
     parser.add_argument('--app', required=True, type=Path)
     parser.add_argument('--engine', required=True, type=Path)
     parser.add_argument('--python-prefix', required=True, type=Path)
-    parser.add_argument('--engine-resources', type=Path)
-    parser.add_argument('--identity', default='-', help='Nested code identity, default ad-hoc')
-    parser.add_argument('--distribution', action='store_true',
-                        help='Use Hardened Runtime and secure timestamps on all nested code')
     args = parser.parse_args()
-    if args.distribution and args.identity == '-':
-        parser.error('Distribution requires a signing identity')
     if sys.platform != 'darwin':
         parser.error('This packager requires macOS install_name_tool, lipo and codesign')
     app = args.app.expanduser().resolve()
@@ -157,9 +151,8 @@ def main():
     contexts = {engine: engine, python_exe: python_exe, python_library: python_exe}
     for source, destination in list(mapping.items()):
         copy_fresh(source, destination)
-    if args.distribution:
-        # Remove linker debug records containing local object file paths.
-        command('xcrun', 'strip', '-S', engine_target)
+    # Its debug records name folders of the Mac that built it.
+    command('xcrun', 'strip', '-S', engine_target)
     for target in (pyversion / 'lib/python3.14').rglob('*'):
         if target.is_file() and not target.is_symlink() and macho(target):
             source = (stdlib / target.relative_to(pyversion / 'lib/python3.14')).resolve()
@@ -202,8 +195,6 @@ def main():
                 copy_fresh(resolved, mapping[resolved])
                 pending.append(resolved)
             edges[source].append((dependency, resolved))
-    entitlements = resources / 'engine-entitlements.plist'
-    entitlements.write_bytes(plistlib.dumps({'com.apple.security.cs.allow-jit': True}))
     for source, destination in mapping.items():
         architectures = command('lipo', '-archs', destination).split()
         if ARCH not in architectures:
@@ -222,14 +213,9 @@ def main():
         # retain Homebrew's relative paths that can also escape the app bundle.
         for search in rpaths(destination):
             command('install_name_tool', '-delete_rpath', search, destination)
-    signing = ['/usr/bin/codesign', '--force', '--sign', args.identity]
-    if args.distribution:
-        signing += ['--options', 'runtime', '--timestamp']
+    signing = ['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none']
     for destination in sorted(set(mapping.values()), key=lambda p: len(p.parts), reverse=True):
-        invocation = signing.copy()
-        if destination == engine_target:
-            invocation += ['--entitlements', entitlements]
-        command(*invocation, destination)
+        command(*signing, destination)
         command('codesign', '--verify', '--strict', destination)
         for dependency in dependencies(destination):
             if dependency == install_id(destination) or dependency.startswith(SYSTEM):
@@ -240,33 +226,8 @@ def main():
                 raise RuntimeError(f'Missing bundled dependency in {destination}: {dependency}')
     command(*signing, framework)
     command('codesign', '--verify', '--deep', '--strict', framework)
-    engine_resources = args.engine_resources
-    if engine_resources is None:
-        engine_resources = next((p for p in (engine.parent / 'Resources', engine.parent.parent / 'Resources') if p.is_dir()), None)
-    if engine_resources:
-        source_resources = engine_resources.resolve()
-        if source_resources != resources.resolve():
-            for source in source_resources.rglob('*'):
-                if source.is_file():
-                    destination = resources / source.relative_to(source_resources)
-                    if destination.exists() and source.read_bytes() != destination.read_bytes():
-                        raise RuntimeError(f'Engine resource conflicts with app resource: {destination}')
-                    if not destination.exists():
-                        copy_fresh(source, destination)
-    configuration = {
-        'schema_version': 1,
-        'engine': 'Contents/MacOS/dosbox',
-        'python': 'Contents/Resources/Python/bin/python3.14',
-        'python_home': 'Contents/Resources/Python',
-        'python_environment': {'PYTHONNOUSERSITE': '1', 'PYTHONDONTWRITEBYTECODE': '1'},
-        'nested_code_signed': True, 'outer_app_signing_required': True,
-        'dynamic_dependencies': dynamic_dependencies,
-        'binaries': [{'source': str(s), 'path': str(d.relative_to(app))} for s, d in mapping.items()],
-    }
-    (resources / 'runtime-manifest.json').write_text(json.dumps(configuration, indent=2) + '\n')
-    print(json.dumps({'app': str(app), 'engine': str(engine_target), 'python': str(python_target),
-                      'python_home': str(pyroot), 'bundled_macho_files': len(mapping),
-                      'manifest': str(resources / 'runtime-manifest.json')}, indent=2))
+    print(json.dumps({'engine': engine_target.name, 'python': python_target.name, 'files': len(mapping),
+                      'loaded by name': dynamic_dependencies}))
 
 
 if __name__ == '__main__':

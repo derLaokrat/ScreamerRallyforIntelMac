@@ -6,17 +6,24 @@ Every course has an archive with its map (MMP), its models (UNR), their pictures
 in them. This module puts it all together into one scene for the app, once and
 for all: a race needs nothing of its course from the running game.
 
+The original has no ground beyond the verges. The app brings a landscape of its
+own for every course (RallyArtwork/Landscapes), which joins the scene here.
+
 The layouts of map and models follow the notes of Rick Barber in
 ScreamerRally-Recomp (GPL-3.0), docs/re/native/world.md and extract.md.
 """
 from array import array
-from collections import Counter
+from collections import Counter, defaultdict
+from itertools import accumulate, chain
 import json
 import math
 from pathlib import Path
+import shutil
 import struct
 import tempfile
+import zlib
 
+import materials
 import world_motion
 from original_3dfx import RawAssets, archive_entry, require, rgb565, rotation, sha, transform, write_array
 
@@ -26,6 +33,10 @@ COURSES = 7
 NOTHING = (0, 0xffffffff)
 MOST_VERTICES = 3_000_000
 OPAQUE, KEYED, FLAT, KEYED_LIGHT, ENVIRONMENT = 0, 1, 2, 3, 5
+ROAD = 0                                        # the first list of a cell holds the road itself
+LANDSCAPES = ('wales', 'sweden', 'china', 'canada', 'italy', 'arizona', 'stadium')
+LAND = struct.Struct('<4s4I5d')                 # LAND, 1, rows of the grid, corners, triangles; left, top, cell, lowest, highest
+STEP = 800.                                     # units between two points of the line along the road
 
 
 def map_objects(data):
@@ -49,15 +60,103 @@ def map_objects(data):
                            'position': place[:3], 'angles': place[3:6], 'animation': place[6]}
 
 
+def read_land(path):
+    """The corners (place, place in the picture, normal, how much of it is there) and triangles of a landscape."""
+    raw = Path(path).read_bytes()
+    magic, version, rows, corners, triangles, left, top, cell, low, high = LAND.unpack_from(raw)
+    require(magic == b'LAND' and version == 1 and 0 < corners < 1 << 20 and 0 < triangles < 1 << 21, 'Unknown landscape')
+    data, at = zlib.decompress(raw[LAND.size:]), 0
+
+    def take(kind, count):
+        nonlocal at
+        size = struct.calcsize(kind)*count
+        values = struct.unpack_from(f'<{count}{kind}', data, at)
+        at += size
+        return values
+    x, z, y = (take('H', corners) for _ in range(3))
+    normals = [take('B', corners) for _ in range(3)]
+    there, first = take('B', corners), list(accumulate(take('i', triangles)))
+    second, third = take('i', triangles), take('i', triangles)
+    require(at == len(data), 'A landscape of another size')
+    vertices = array('f', chain.from_iterable(
+        (left+a*cell, low+(high-low)*b/65535, top+c*cell, (a+.5)/rows, (c+.5)/rows, r/255, g/255, n/255, t/255)
+        for a, b, c, r, g, n, t in zip(x, y, z, *normals, there)))
+    indices = array('I', chain.from_iterable((a, a+b, a+c) for a, b, c in zip(first, second, third)))
+    require(max(indices) < corners, 'A landscape without some of its corners')
+    return vertices, indices
+
+
+def way(data, step=STEP):
+    """The line that the cars of the computer follow, as points from above with equal steps between them."""
+    require(len(data) >= 4, 'A course without a way')
+    count = struct.unpack_from('<I', data)[0]
+    require(2 < count < 4096 and len(data) >= 8+56*count, 'A course without a way')
+    # Each node: a flag, its place, an arrow, the next node, and the two handles of its curve.
+    nodes = [struct.unpack_from('<14i', data, 8+56*n) for n in range(count)]
+    curve = []
+    for node, after in zip(nodes, nodes[1:]+nodes[:1]):
+        p, q, a, b = node[1:3], node[8:10], after[5:7], after[1:3]
+        for n in range(24):
+            t = n/24
+            curve.append(tuple((1-t)**3*p[k]+3*(1-t)**2*t*q[k]+3*(1-t)*t*t*a[k]+t**3*b[k] for k in (0, 1)))
+    lengths = [math.dist(p, q) for p, q in zip(curve, curve[1:]+curve[:1])]
+    total = sum(lengths)
+    points, at, done = [], 0, 0.
+    for n in range(max(3, round(total/step))):
+        wanted = n*total/max(3, round(total/step))
+        while done+lengths[at] < wanted:
+            done += lengths[at]
+            at += 1
+        share, p, q = (wanted-done)/max(lengths[at], 1e-9), curve[at], curve[(at+1) % len(curve)]
+        points.append((p[0]+(q[0]-p[0])*share, p[1]+(q[1]-p[1])*share))
+    return points
+
+
+class Ground:
+    """How high the road is at a place. A bridge has two answers."""
+    CELL = 2048.
+
+    def __init__(self, vertices, triangles):
+        self.cells = defaultdict(list)
+        for a, b, c in triangles:
+            corners = [tuple(vertices[9*n:9*n+3]) for n in (a, b, c)]
+            (ax, _, az), (bx, _, bz), (cx, _, cz) = corners
+            area = (bx-ax)*(cz-az)-(cx-ax)*(bz-az)
+            if abs(area) < 1:
+                continue
+            for i in range(math.floor(min(ax, bx, cx)/self.CELL), math.floor(max(ax, bx, cx)/self.CELL)+1):
+                for j in range(math.floor(min(az, bz, cz)/self.CELL), math.floor(max(az, bz, cz)/self.CELL)+1):
+                    self.cells[i, j].append((corners, area))
+
+    def heights(self, x, z):
+        for ((ax, ay, az), (bx, by, bz), (cx, cy, cz)), area in self.cells.get((math.floor(x/self.CELL), math.floor(z/self.CELL)), ()):
+            u = ((x-ax)*(cz-az)-(cx-ax)*(z-az))/area
+            v = ((bx-ax)*(z-az)-(x-ax)*(bz-az))/area
+            if u > -1e-4 and v > -1e-4 and u+v < 1.0002:
+                yield ay+u*(by-ay)+v*(cy-ay)
+
+    def follow(self, points):
+        """The points with their heights, which never jump from a bridge to the road below it."""
+        line, last = [], None
+        for x, z in points:
+            known = sorted(self.heights(x, z), key=lambda y: abs(y-last) if last is not None else y)
+            if known:
+                last = known[0]
+            line.append([x, last, z])
+        first = next((p[1] for p in line if p[1] is not None), 0.)
+        return [[round(x), round(first if y is None else y), round(z)] for x, y, z in line]
+
+
 class Course:
     """Collects the triangles of a course by what they are made of."""
 
-    def __init__(self, game_root, track, output):
+    def __init__(self, game_root, track, output, landscapes):
         require(type(track) is int and 0 <= track < COURSES, 'Unknown course')
-        self.track, self.output = track, Path(output)
+        self.track, self.output, self.landscape = track, Path(output), Path(landscapes) / LANDSCAPES[track]
         archive, name = Path(game_root) / f'GFX/MAP{track+1}2.DAT', f'MAP{track+1}'
         self.sources = {}
         self.map, models, pictures, palettes = (self.entry(archive, name + part) for part in ('H.MMP', 'H.UNR', '.MLB', '.HIC'))
+        self.way = way(self.entry(Path(game_root) / f'DATA/MAP{track+1}.DAT', name + 'OPP.SPL'))
         self.assets = RawAssets(models, pictures, palettes, self.output)
         self.vertices, self.indices, self.batches = array('f'), {}, {}
         self.counts = Counter()
@@ -120,10 +219,28 @@ class Course:
             b, c = first + corner, first + corner + 1
             self.indices[key].extend((first, c, b) if mirrored else (first, b, c))
 
+    def road(self):
+        """The line along the road, on its surface."""
+        parts = [self.indices[key] for key, batch in self.batches.items() if batch['listing'] == ROAD and not batch['alpha_test'] and not batch.get('transform_frames')]
+        return Ground(self.vertices, (triangle for part in parts for triangle in zip(part[::3], part[1::3], part[2::3]))).follow(self.way)
+
+    def add_land(self):
+        vertices, indices = read_land(self.landscape.with_suffix('.land'))
+        shutil.copyfile(self.landscape.with_suffix('.jpg'), self.output / 'textures/land.jpg')
+        first = len(self.vertices)//9
+        self.vertices.extend(vertices)
+        self.batches['land'] = {'texture': len(self.assets.textures), 'mode': OPAQUE, 'alpha_test': False, 'blend': False, 'blend_mode': 'opaque',
+                                'double_sided': False, 'listing': 1, 'land': True}
+        self.indices['land'] = array('I', (first+index for index in indices))
+        self.assets.textures.append({'path': 'textures/land.jpg'})
+        self.counts['land'] = len(indices)//3
+
     def write(self):
         for thing in map_objects(self.map):
             self.add(thing)
         require(self.batches, 'A course without anything in it')
+        line = self.road()
+        self.add_land()
         indices, batches = array('I'), []
         for key, batch in self.batches.items():
             batches.append({**batch, 'first_index': len(indices), 'index_count': len(self.indices[key])})
@@ -131,7 +248,8 @@ class Course:
         scene = {'schema': SCHEMA, 'title': TITLE, 'course': {'track': self.track}, 'cull_back_faces': True,
                  'vertices': {'file': 'vertices.bin', 'count': len(self.vertices)//9, 'stride': 36, 'format': 'float32-le'},
                  'indices': {'file': 'indices.bin', 'count': len(indices), 'format': 'uint32-le'},
-                 'batches': batches, 'textures': self.assets.textures, 'bounds': {'min': self.low, 'max': self.high},
+                 'batches': batches, 'textures': [materials.describe(self.track, texture) for texture in self.assets.textures],
+                 'line': line, 'bounds': {'min': self.low, 'max': self.high},
                  'statistics': {**self.counts, 'triangles': len(indices)//3}, 'sources': self.sources}
         write_array(self.output / 'vertices.bin', self.vertices)
         write_array(self.output / 'indices.bin', indices)
@@ -139,7 +257,7 @@ class Course:
         return scene
 
 
-def export_course(game_root, track, output):
+def export_course(game_root, track, output, landscapes):
     """Write one course into a new folder, or raise without leaving anything half done."""
     output = Path(output)
     require(not output.exists(), 'Refusing to overwrite a course')
@@ -147,6 +265,6 @@ def export_course(game_root, track, output):
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.course-') as folder:
         made = Path(folder) / 'course'
         made.mkdir()
-        Course(game_root, track, made).write()
+        Course(game_root, track, made, landscapes).write()
         made.rename(output)
     return output

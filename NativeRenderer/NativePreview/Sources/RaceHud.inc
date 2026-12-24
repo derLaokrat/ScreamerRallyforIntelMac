@@ -4,7 +4,7 @@
 #import <CoreText/CoreText.h>
 
 // Bridge values are finite numbers or null. Anything else means that the app
-// and the bridge do not belong together; then the original instruments stay.
+// and the bridge do not belong together.
 static std::optional<RaceHud::Values> raceHudFromJSON(id value,std::string &leader) {
     if(![value isKindOfClass:NSDictionary.class])return {};
     NSDictionary *j=value;
@@ -48,7 +48,7 @@ static std::optional<RaceHud::Values> raceHudFromJSON(id value,std::string &lead
     return v;
 }
 
-// Manrope comes with the app. Without it the original instruments stay.
+// Manrope comes with the app.
 static id raceHudFont() {
     static id font=[]()->id{
         NSString *path=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Fonts/Manrope.ttf"];
@@ -158,8 +158,6 @@ struct RaceHudCanvas {
 };
 
 struct RaceInstruments {
-    bool wanted=true;                       // the choice in the menu
-    id<MTLRenderPipelineState> pipeline=nil;
     RaceHudCanvas canvas;
     // One for the whole screen, or one for each half of it.
     struct View {
@@ -171,12 +169,11 @@ struct RaceInstruments {
     double last=0;
     uint64_t parts=0;
 
-    bool ready()const{return wanted && pipeline && canvas.glyphs;}
     void prepare(id<MTLDevice> device,float width,float height,bool halves) {
-        if(wanted && pipeline)canvas.prepare(device,RaceHud::fonts(),RaceHud::unitsFor(width,height,halves));
+        canvas.prepare(device,RaceHud::fonts(),RaceHud::unitsFor(width,height,halves));
     }
 
-    void draw(id<MTLRenderCommandEncoder> e,id<MTLDevice> device,std::vector<RaceHud::Values> values,float width,float height) {
+    void draw(id<MTLRenderCommandEncoder> e,id<MTLDevice> device,id<MTLRenderPipelineState> pipeline,std::vector<RaceHud::Values> values,float width,float height) {
         // The original's speedometer follows within a twentieth of a second,
         // too. The state arrives every 30 ms, the screen asks more often.
         const double now=nowSeconds(),gone=now-last,step=gone>.5?1:1-exp(-gone/.05);last=now;

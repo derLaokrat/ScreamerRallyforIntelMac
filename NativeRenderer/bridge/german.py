@@ -12,17 +12,15 @@ WORDS = {
     # Pages
     "Main menu": "Hauptmenü", "Your name": "Dein Name", "Track": "Strecke", "Car": "Auto", "Transmission": "Getriebe", "Settings": "Einstellungen",
     "High scores": "Bestzeiten", "League": "Liga", "Congratulations": "Glückwunsch", "Better luck next time": "Nächstes Mal mehr Glück",
-    "Standings": "Zwischenstand", "Setup": "Abstimmung", "Multiplayer": "Zu mehreren", "Result": "Ergebnis", "Loading": "Lädt",
+    "Standings": "Zwischenstand", "Setup": "Abstimmung", "Result": "Ergebnis", "Loading": "Lädt",
     # What there is to drive, and where
     "Championship": "Meisterschaft", "Time attack": "Zeitfahren", "Two players": "Zu zweit",
     "Canada": "Kanada", "Italy": "Italien", "Sweden": "Schweden", "Stadium": "Stadion",
     "One race against five opponents": "Ein Rennen gegen fünf andere Autos", "Four leagues, race after race": "Vier Ligen, Rennen für Rennen",
     "Alone against the clock": "Allein gegen die Uhr", "Two cars on a split screen": "Zwei Autos auf geteiltem Bildschirm",
-    "Against a friend: one screen, a network or a serial cable": "An einem Bildschirm, im Netzwerk oder über Kabel",
     "Gearbox, laps, opponents, sound and high scores": "Getriebe, Runden, Konkurrenz, Musik und Bestzeiten",
-    "Split screen": "Geteilter Bildschirm", "Network game": "Netzwerk", "Serial cable": "Serielles Kabel",
     # Settings
-    "Transmission in championship and time attack": "Getriebe in Meisterschaft und Zeitfahren", "Detail level": "Detailgrad", "Low": "Niedrig", "Medium": "Mittel", "High": "Hoch", "Laps": "Runden", "Arcade opponents": "Konkurrenz in Arcade",
+    "Transmission in championship and time attack": "Getriebe in Meisterschaft und Zeitfahren", "Laps": "Runden", "Arcade opponents": "Konkurrenz in Arcade",
     "Rookie": "Leicht", "Pro": "Schwer", "Multiplayer opponents": "Konkurrenz zu zweit", "Ghost car in time attack": "Geisterauto im Zeitfahren",
     "Damage": "Schäden", "Music": "Musik", "On": "An", "Off": "Aus", "Show": "Anzeigen", "Automatic": "Automatik", "Manual": "Manuell",
     # Cars
@@ -36,14 +34,12 @@ WORDS = {
     "Total time": "Gesamtzeit", "Lap time": "Rundenzeit", "Every distance": "Alle Distanzen", "Place": "Platz", "Finish": "Im Ziel",
     "Congratulations!": "Glückwunsch!", "New record": "Neuer Rekord",
     # What to do
-    "Resume": "Weiter", "Restart": "Neu starten", "CD player": "CD-Spieler", "Exit": "Beenden", "Race": "Rennen", "Free run": "Freies Fahren",
+    "Resume": "Weiter", "Restart": "Neu starten", "Exit": "Beenden", "Race": "Rennen", "Free run": "Freies Fahren",
     "Replay": "Wiederholung", "Race again": "Noch einmal", "Continue": "Weiter", "Leave": "Verlassen", "Yes": "Ja", "No": "Nein",
     "Exit Screamer Rally?": "Screamer Rally beenden?", "Leave the league?": "Liga verlassen?",
     "Choose": "Wählen", "Select": "Bestätigen", "Back": "Zurück", "Change": "Ändern", "Done": "Fertig", "Scroll": "Blättern",
     "Take over": "Übernehmen", "Type": "Tippen",
 }
-NOTICES = {"No HD view: this race could not be prepared": "Keine HD-Ansicht: Dieses Rennen ließ sich nicht vorbereiten",
-           "Preparing the HD view\u2026": "Die HD-Ansicht wird vorbereitet \u2026"}
 PATTERNS = tuple((re.compile(pattern), result) for pattern, result in (
     (r"Player (\d)", r"Name \1"), (r"1 lap", "1 Runde"), (r"(\d+) laps", r"\1 Runden"), (r"Custom (\d)", r"Eigene \1"),
     (r"League (\d)", r"Liga \1"), (r"Race (\d)", r"Rennen \1"), (r"race (\d) of (\d)", r"Rennen \1 von \2"), (r"(\d) of (\d) races", r"\1 von \2 Rennen"),
@@ -85,9 +81,3 @@ def page(menu):
     if menu.get("table"):       # the fifth column has the points
         result["table"] = dict(menu["table"], rows=[[*row[:4], *map(say, row[4:])] for row in menu["table"]["rows"]])
     return result
-
-
-def notice(text):
-    if text and text not in NOTICES and text.startswith("No HD view: "):
-        return "Keine HD-Ansicht: " + text.removeprefix("No HD view: ")
-    return NOTICES.get(text, text)

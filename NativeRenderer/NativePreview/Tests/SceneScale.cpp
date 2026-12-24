@@ -8,47 +8,44 @@
 namespace {
 // A card that needs a fixed part and some time for every pixel.
 struct Card { double fixed,pixels; double at(double scale)const{return fixed+pixels*scale*scale;} };
-double run(SceneScale &scale,const Card &card,double from,double seconds) {
-    double now=from;
-    for(;now<from+seconds;now+=1/60.){const double used=scale.scale();scale.took(card.at(used),used,now);}
-    return now;
+void run(SceneScale &scale,const Card &card,int pictures) {
+    for(int n=0;n<pictures;n++){const double used=scale.scale();scale.took(card.at(used),used);}
 }
 }
 
 int main() {
-    {   // Enough time: nothing changes, also with single slow pictures.
+    {   // Enough time: nothing changes, neither at a cut nor after single slow pictures.
         SceneScale s;
-        for(int n=0;n<6000;n++)s.took(n%50?8:19,s.scale(),n/60.);
+        for(int n=0;n<6000;n++){s.took(n%50?8:19,s.scale());if(n%500==0)s.cut();}
         assert(s.scale()==1 && s.changes()==0);
     }
-    {   // Too much for the full size. It settles on one that fits, and stays there.
-        SceneScale s;const Card card{1.5,14};
-        double now=run(s,card,0,5);
-        const double settled=s.scale();
-        assert(settled<1 && card.at(settled)<.75*1000/60);
-        const auto changes=s.changes();
-        run(s,card,now,60);
-        assert(s.changes()-changes<=4 && card.at(s.scale())<.75*1000/60);
+    {   // A little too slow: nobody sees a change before the next cut. Then it fits.
+        SceneScale s;const Card card{1.5,13};
+        run(s,card,6000);
+        assert(s.scale()==1 && s.changes()==0);
+        s.cut();
+        assert(s.scale()<1 && card.at(s.scale())<.8*1000/60);
+        for(int n=0;n<20;n++){run(s,card,300);s.cut();}
+        assert(s.changes()==1);
     }
-    {   // A very slow card goes down at once, not step by step.
-        SceneScale s;const Card card{3,60};
-        run(s,card,0,1);
-        assert(s.scale()==.7 && s.changes()==1);
-        assert(s.lowest()==.7);
+    {   // Too slow for good: it steps down while driving, once or twice, and then stays.
+        SceneScale s;const Card card{3,20};
+        run(s,card,6000);
+        assert(s.scale()<1 && card.at(s.scale())<1.02*1000/60 && s.changes()<=2);
     }
-    {   // An easy course after a hard one gets all pixels back.
+    {   // An easy course after a hard one gets its pixels back, one step at every cut.
         SceneScale s;
-        double now=run(s,{1.5,16},0,5);
-        assert(s.scale()<1);
-        run(s,{1,6},now,60);
+        run(s,{3,40},3000);
+        assert(s.scale()==.7 && s.lowest()==.7);
+        for(int n=0;n<3;n++){run(s,{1,6},300);s.cut();}
         assert(s.scale()==1);
     }
     {   // Pictures from before a change do not count, and neither do strange times.
         SceneScale s;
-        for(int n=0;n<100;n++)s.took(50,.8,n);
-        for(int n=0;n<100;n++)s.took(0,1,n);
-        assert(s.changes()==0);
-        s.fix(.8);run(s,{3,60},0,5);
+        for(int n=0;n<500;n++)s.took(50,.8);
+        for(int n=0;n<500;n++)s.took(0,1);
+        s.cut();assert(s.changes()==0);
+        s.fix(.8);run(s,{3,60},500);s.cut();
         assert(s.scale()==.8);
     }
     std::puts("Pixels for a card that is short of time: passed");

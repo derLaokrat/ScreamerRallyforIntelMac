@@ -60,19 +60,13 @@ static void guardEncoders() {
 static void takePictures(NSString *folder) {
     __block int number=0;
     [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *){
-        PreviewApp *app=(PreviewApp *)NSApp.delegate;if(![app isKindOfClass:PreviewApp.class])return;
+        PreviewApp *app=(PreviewApp *)NSApp.delegate;if(![app isKindOfClass:PreviewApp.class] || !app.renderer)return;
         State &s=*app.renderer->state;
-        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1280 height:720 mipmapped:NO];
-        d.usage=MTLTextureUsageRenderTarget;d.storageMode=uploadStorage(s.device);
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:colorFormat width:1280 height:720 mipmapped:NO];
+        d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;d.storageMode=uploadStorage(s.device);
         id<MTLTexture> target=[s.device newTextureWithDescriptor:d];
-        id<MTLCommandBuffer> commands=[app.renderer encodeTo:target drawable:nil];
-        if(!commands){fprintf(stderr,"STRICT: picture %d skipped while holding\n",number++);return;}
-        [commands waitUntilCompleted];
-        NSString *path=[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"shot-%02d-%s.png",number++,s.liveNative?"native":"original"]];
-        savePNG(target,path);
-        fprintf(stderr,"STRICT: %s, native %d, HD terrain %lu, HD materials %lu, HD sky %d, HD interface %d, mirror %d, cars %llu, GPU errors %llu\n",
-            path.lastPathComponent.UTF8String,s.liveNative,(unsigned long)s.hdTerrainBatches,(unsigned long)s.scenery.materials,
-            s.hdSkyActive,s.hdInterfaceActive,s.mirrorActive,(unsigned long long)s.visibleCars,(unsigned long long)s.gpuErrors);
+        [[app.renderer encodeTo:target drawable:nil] waitUntilCompleted];
+        savePNG(target,[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"shot-%02d.png",number++]]);
     }];
 }
 int main(int argc,const char **argv) {

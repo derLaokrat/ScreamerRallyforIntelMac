@@ -36,15 +36,10 @@ jobs:
           cd NativeRenderer/NativePreview/Tests
           failed=()
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
-          try check_geometry.py
-          try check_layers.py --output "$RUNNER_TEMP/renderer/layers"
-          try ../../Launcher/Tests/check_selection.py --output "$RUNNER_TEMP/renderer/start"
-          try ../../Launcher/Tests/check_import_ui.py --output "$RUNNER_TEMP/renderer/import"
-          try check_animation_clocks.py
-          try check_conditions.py --output "$RUNNER_TEMP/renderer/conditions"
+          try check_units.py
           try check_channel.py
-          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/strict"
-          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/validated" --validate --case hd-day --case hd-split --case hd-duel --case hd-scaled
+          try check_spare_graphics.py
+          try check_pictures.py --output "$RUNNER_TEMP/renderer/pictures"
           echo "Failed: ${failed[*]:-none}"
           [ ${#failed[@]} -eq 0 ]
       - name: Add small pictures to the log, for readers who cannot open the archive
@@ -56,11 +51,9 @@ jobs:
           retention-days: 7
           path: |
             ${{ runner.temp }}/renderer/**/*.txt
-            ${{ runner.temp }}/renderer/**/*.png
-            ${{ runner.temp }}/renderer/**/*.log
+            ${{ runner.temp }}/renderer/**/picture.png
+            ${{ runner.temp }}/renderer/**/shot-*.png
             ${{ runner.temp }}/renderer/**/report.json
-            !${{ runner.temp }}/renderer/**/RallyTracksHD
-            !${{ runner.temp }}/renderer/**/assets*
   disk-image:
     if: ${{ !inputs.renderer_only }}
     # DOSBox Staging builds its own Intel release with this system's tools.
@@ -78,7 +71,7 @@ jobs:
           key: vcpkg-${{ hashFiles('NativeRenderer/Tools/Engine/build_engine.py') }}
           restore-keys: vcpkg-
       - name: Build the game-data-free app and its disk image
-        run: python3 NativeRenderer/Tools/Packaging/build_intel_rally.py --output "$RUNNER_TEMP/intel-rally"
+        run: python3 NativeRenderer/Tools/Packaging/build_app.py --output "$RUNNER_TEMP/intel-rally"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # Keep finished libraries even when a later step fails.
         if: always()
@@ -90,12 +83,10 @@ jobs:
           cd NativeRenderer/NativePreview/Tests
           failed=()
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
-          try check_geometry.py
+          try check_units.py
           try check_channel.py
-          try ../../Launcher/Tests/check_selection.py --output "$RUNNER_TEMP/start"
-          try check_layers.py --output "$RUNNER_TEMP/layers"
-          try check_live_rendering.py --output "$RUNNER_TEMP/strict"
-          try check_live_rendering.py --output "$RUNNER_TEMP/finished" --app "$RUNNER_TEMP/intel-rally/app/Screamer Rally.app"
+          try check_pictures.py --output "$RUNNER_TEMP/strict" --quick
+          try check_pictures.py --output "$RUNNER_TEMP/finished" --app "$RUNNER_TEMP/intel-rally/Screamer Rally.app"
           echo "Failed: ${failed[*]:-none}"
           [ ${#failed[@]} -eq 0 ]
       - name: Add small pictures to the log, for readers who cannot open the archive
