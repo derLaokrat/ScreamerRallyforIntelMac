@@ -137,6 +137,22 @@ class LiveEffects:
             return []
         return [(self.table, self.size)] + [(start, end - start) for start, end, _ in self.blocks]
 
+    def switched_off(self, data, cars):
+        """Those of the cars that the original leaves out of its render list."""
+        if not self.effects:
+            return []
+        table = data.get(self.table, b'')
+        guard(len(table) == self.size)
+        result = []
+        for car in cars:
+            index = int(car['id'].split(':')[1])
+            guard(LIST_BYTES + (index + 1) * ENTRY.size <= self.size)
+            place = ENTRY.unpack_from(table, LIST_BYTES + index * ENTRY.size)[3]
+            guard(place < LIST_BYTES // 4)
+            if struct.unpack_from('<I', table, 4 * place)[0] & 0x40000000:
+                result.append(car['id'])
+        return result
+
     def poses(self, data):
         if not self.effects:
             return []

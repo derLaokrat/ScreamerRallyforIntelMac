@@ -82,6 +82,16 @@ class EffectTests(unittest.TestCase):
             memory.pack(1028, 'I', 0x40005000)
             self.assertEqual(fx.poses(memory.batch(fx)), [left, right])
 
+    def test_cars_outside_the_render_list_are_switched_off(self):
+        memory = Capture()
+        fx, cars = LiveEffects(memory, 'rally'), [{'id': 'scene:2'}]
+        self.assertEqual(fx.switched_off(memory.batch(fx), cars), [])
+        memory.pack(1024 + 8, 'I', 0xc0006000)      # like the ghost before the first record
+        self.assertEqual(fx.switched_off(memory.batch(fx), cars), ['scene:2'])
+        for data, broken in (({}, cars), (memory.batch(fx), [{'id': 'scene:9'}])):
+            with self.assertRaises(EffectsSceneChanged):
+                fx.switched_off(data, broken)
+
     def test_reject_replaced_pointer_model_and_incomplete_or_reordered_roster(self):
         for address, value in [(1024, 0x5000), (0x4000, 2), (0x4004, 0x8001),
                                (1024 + LIST_BYTES + 16, 0xffff0000),

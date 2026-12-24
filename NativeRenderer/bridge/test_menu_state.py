@@ -128,7 +128,7 @@ class Pages(unittest.TestCase):
         for n, name in enumerate((b"MIL\0", b"HORI\0ZON", b"SPARK\0")):
             game.words[menu.DRIVER_NAMES+12*n], game.words[menu.DRIVER_NAMES+12*n+4] = name[:4], name[4:8].ljust(4, b"\0")
         page = game.read()
-        self.assertEqual(page["table"], dict(rows=[["1", "Spark", "", "10"], ["2", "Mil", "", "8"], ["3", "Hori", "", "6"]], selected=1))
+        self.assertEqual(page["table"], dict(rows=[["1", "SPARK", "", "10"], ["2", "MIL", "", "8"], ["3", "HORI", "", "6"]], selected=1))
         self.assertEqual(page["facts"], [dict(label="Next race", value="Canada")])
 
     def test_garage(self):

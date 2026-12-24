@@ -128,5 +128,6 @@ class Results:
             if driver == self.own:
                 selected = len(rows)
             letters, car = struct.pack("<i", self.word(DRIVERS+driver*DRIVER_SIZE+8)), check(self.word(DRIVERS+driver*DRIVER_SIZE+4), len(CARS))
-            rows.append([str(place), name(letters), CARS[car][0], clock(seconds), f"{self.word(POINTS+4*place)} pts"])
+            points = self.word(POINTS+4*place)
+            rows.append([str(place), name(letters), CARS[car][0], clock(seconds), f"{points} pt" if points == 1 else f"{points} pts"])
         return rows, selected

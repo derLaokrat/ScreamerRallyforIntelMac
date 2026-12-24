@@ -277,7 +277,7 @@ class Menus:
             points, driver = self.local(0x140+8*n), check(self.local(0x144+8*n), 6)
             if driver == self.value(PLAYER):
                 own = n
-            rows.append([str(n+1), self.text(DRIVER_NAMES+12*driver, 12).title(), "", str(points)])
+            rows.append([str(n+1), self.text(DRIVER_NAMES+12*driver, 12), "", str(points)])
         left = LEAGUE_RACES[chosen]-race
         return dict(title="Standings", over=f"{over}, {race} of {LEAGUE_RACES[chosen]} races", track=course[1], night=False,
                     table=dict(rows=rows, selected=own),

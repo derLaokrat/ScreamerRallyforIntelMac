@@ -187,14 +187,28 @@ class PendingCaptureTests(unittest.TestCase):
             self.feed.capture_race=original
             raise NotReady('temporarily outside frame wait')
         self.feed.capture_race=transient
-        with self.assertRaises(NotReady):self.session.handle_pose(self.pose,100.3)
+        self.session.handle_pose(self.pose,100.3)
         epoch=self.session.race_epoch
         self.assertTrue(self.session.capture_pending)
+        self.assertIs(self.session.last_pose,self.pose)     # it was read before, and is good without an HD view
         self.session.handle_pose(self.pose,100.4)
         self.assertEqual(self.session.race_epoch,epoch);self.assertEqual(self.captures,[])
         self.session.handle_pose(self.pose,100.6)
         self.assertEqual(self.session.race_epoch,epoch)
         self.assertEqual(len(self.captures),1);self.assertFalse(self.session.capture_pending)
+
+    def test_a_race_without_an_hd_view_goes_on_and_is_read_less_often(self):
+        self.session.previous_phase='menu'
+        tries=[]
+        def never(pose):
+            tries.append(pose['at']);raise NotReady('a roster that nobody knows')
+        self.feed.capture_race=never
+        for step in range(400):
+            at=100.3+step*.1
+            self.session.handle_pose(dict(self.pose,at=at,frame_clock_bits=str(step)),at)
+            self.assertEqual(self.session.last_pose['at'],at)
+        self.assertEqual(sum(at<118.5 for at in tries),60)
+        self.assertLess(len(tries),68)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

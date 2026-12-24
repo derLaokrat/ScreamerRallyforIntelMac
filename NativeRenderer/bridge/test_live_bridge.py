@@ -353,6 +353,11 @@ class StateRegressionTests(unittest.TestCase):
             for clock,shown in ((.5,"loading"),(3.1,None),(-1.,None)):
                 page=session.state(dict(self.pose,real_clock=clock,track_id=1))["menu"]
                 self.assertEqual(page and page["screen"],shown)
+        # It leaves in time, too, if nothing follows the first pose of a race.
+        for later,shown in ((2_000_000_000,"loading"),(4_000_000_000,None)):
+            with patch("live_bridge.now_ns",return_value=1_000_000_000+later):
+                page=session.state(dict(self.pose,real_clock=.6,track_id=1))["menu"]
+                self.assertEqual(page and page["screen"],shown)
 
     def test_leaving_the_pause_without_a_race_shows_that_it_loads(self):
         session=self.session

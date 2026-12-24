@@ -58,6 +58,7 @@ NOTICE_AFTER=3.
 COUNTDOWN_SHOWN=3.      # seconds of a race in which its loading page may still be up
 MENU_LOADS=2.           # a page stays this long while the original changes over or loads
 STILL_AFTER_NS=80_000_000    # a race takes a step every 30 ms
+CAPTURE_TRIES=60        # four a second, because reading all of the memory slows the game down
 SPLIT_ROWS=200
 
 
@@ -364,9 +365,12 @@ class PoseFeed:
                 self.invalidate()
                 raise NotReady("Car part data changed; cached scene retired") from error
             value["instances"].append(item)
+        absent=[]
         if self.effects is not None:
             try:
                 value["instances"].extend(self.effects.poses(data))
+                # The ghost drives along only when there is a lap to compare with.
+                absent=self.effects.switched_off(data,self.cars)
             except EffectsSceneChanged as error:
                 self.invalidate()
                 raise NotReady("Effect slots changed during scene transition") from error
@@ -377,6 +381,8 @@ class PoseFeed:
             raise
         if self.mirror is not None:
             self.mirror.update(value, data)
+        for view in (value,value["mirror_camera"]):
+            if absent and view:view["hidden_instance_ids"]=[*view["hidden_instance_ids"],*absent]
         if second:
             value["second_camera"]=self.paired_camera(value,data)
             if value["second_camera"]:
@@ -414,16 +420,18 @@ class PoseFeed:
         second=value.get("second_owner")
         split=bool(memory.rd32(memory.link(LINK["flags"],4))&SPLIT_SCREEN)
         if split!=bool(second):raise NotReady("Race layout changed during capture")
-        expected=value["car_count"] if split else 6
+        # A race against the clock has the player's car and that of the ghost.
+        fewer=split or bool(value["flags"]&race_result.CLOCK)
+        expected=value["car_count"] if fewer else 6
         if not 2<=expected<=6 or len(cars)!=expected:
             raise NotReady("Race has not finished loading its car roster")
+        if fewer:memory.metadata["rally_split_roster"]=expected
         owner=memory.pointer(memory.link(VIEW_CAMERAS,4));camera_address=owner+CAMERA_STRUCTURE_OFFSET
         if not owner or not memory.readable(camera_address,24):raise NotReady("Main camera is not ready")
         if second:
             if (owner!=value["camera_owner"] or not pair_owner(owner,second) or
                     memory.pointer(memory.link(VIEW_CAMERAS+4,4))!=second):
                 raise NotReady("Split-screen camera pair changed during capture")
-            memory.metadata["rally_split_roster"]=expected
         actual_key=tuple(memory.rd32(memory.link(LINK["track"]+offset,4)) for offset in (4,8,12,0))
         actual_key += (memory.rd32(memory.link(LINK["rows"],4)),memory.rd32(memory.link(LINK["models"],4)))
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
@@ -459,7 +467,7 @@ class Session:
         self.scene_owner=None;self.scene_cache_generation=None;self.capture_pending=False
         self.previous_attract=True
         self.frame=None;self.last_frame_poll=0;self.last_frame_seq=None
-        self.last_layout_check=0;self.last_capture_try=0;self.last_pose=None
+        self.last_layout_check=0;self.last_capture_try=0;self.capture_tries=0;self.last_pose=None
         self.pose_sequence=0
         self.wait_missed=False
         self.started=time.monotonic();self.last_error=None
@@ -635,7 +643,8 @@ class Session:
                 # The countdown hides that the HD view may still be on its way.
                 # The app leaves this page as soon as it can show the race.
                 menu=pose.get("menu") if phase=="race" and (ready or pose.get("race_hud")) else None
-                if not menu and 0<=pose.get("real_clock",-1)<COUNTDOWN_SHOWN and not self.jobs.error:
+                clock=pose.get("real_clock",-1)
+                if not menu and 0<=clock and clock+age<COUNTDOWN_SHOWN and not self.jobs.error:
                     menu=menu_state.loading(dict(track=pose.get("track_id")))
             elif phase in ("menu","loading","attract"):menu=pose.get("menu") or menu_state.picture()
         assets=dict(self.assets) if ready else None
@@ -742,7 +751,7 @@ class Session:
         if changed:
             self.scene_key=pose["scene_key"];self.scene_owner=owner
             self.scene_cache_generation=generation
-            self.race_epoch=uuid.uuid4().hex;self.assets=None;self.capture_pending=True
+            self.race_epoch=uuid.uuid4().hex;self.assets=None;self.capture_pending=True;self.capture_tries=0
         current=self.jobs.current
         if not current or current["epoch"]!=self.race_epoch:
             self.capture_pending=True
@@ -767,11 +776,15 @@ class Session:
         # A transient NotReady below must not create a fresh UUID on each retry.
         self.previous_phase=pose["status"];self.previous_attract=attract
         if eligible:
-            if self.capture_pending and now-self.last_capture_try>.25:
-                self.last_capture_try=now
-                memory=self.feed.capture_race(pose)
-                self.jobs.start(self.race_epoch,memory.data,memory.metadata)
-                self.capture_pending=False
+            if self.capture_pending and now-self.last_capture_try>(.25 if self.capture_tries<CAPTURE_TRIES else 4.):
+                self.last_capture_try=now;self.capture_tries+=1
+                # The race may still be loading, or be of a kind without an HD
+                # view. The pose is good either way.
+                try:memory=self.feed.capture_race(pose)
+                except NotReady:pass
+                else:
+                    self.jobs.start(self.race_epoch,memory.data,memory.metadata)
+                    self.capture_pending=False
             self.assets=self.jobs.poll(self.race_epoch)
         self.retain_pose(pose)
 
