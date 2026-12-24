@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from extract_track import EXPECTED_EXE_SHA256, LINKS, TrackExtractor, shorts
 from guest_memory import Snapshot
-from texture_decode import dimensions, png_rgba, rgba_pixels
+from texture_decode import dimensions, picture_digest, png_rgba, rgba_pixels
 
 
 class ExtractionFixture(unittest.TestCase):
@@ -131,6 +131,12 @@ class ExtractionFixture(unittest.TestCase):
         self.assertEqual(rgba_pixels(struct.pack('<H', 0x8f04), 12), b'\xff\0\x44\x88')
         self.assertEqual(dimensions(0, 0), (256, 32))
         self.assertEqual(dimensions(1, 5), (32, 128))
+
+    def test_a_picture_is_named_by_its_size_and_pixels(self):
+        pixels = bytes(range(32))
+        name = picture_digest(4, 2, pixels)
+        self.assertEqual(name, hashlib.sha256(b'\4\0\0\0\2\0\0\0' + pixels).hexdigest())
+        self.assertNotEqual(name, picture_digest(2, 4, pixels))
 
     def test_png_preserves_actual_rgba_bytes(self):
         pixels = b'\xff\0\0\xff\0\xff\0\x80'

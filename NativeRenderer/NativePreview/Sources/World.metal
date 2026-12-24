@@ -350,8 +350,7 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
     return float4(conditionsWorldRGB(rgb,in.position.w>0 ? 1.f/in.position.w : 0.f,u.conditions),1.f);
 }
 
-// Grayscale material detail rides on the original track colors. Keep the
-// texture footprint stationary across sector joins, camera changes and fog.
+// Tires darken the ground that they stand on.
 struct ContactGroup {float4 center,wheels[4];};
 struct Contacts {float4 info;ContactGroup groups[6];};
 float tireContact(float3 p,constant Contacts &contacts) {
@@ -371,27 +370,67 @@ float tireContact(float3 p,constant Contacts &contacts) {
     }
     return shadow*shadow;
 }
-fragment float4 rallyTerrainFragment(VertexOut v [[stage_in]], constant Uniforms &u [[buffer(1)]],
-        texture2d<float> base [[texture(0)]],texture2d<float> gravel [[texture(1)]],
-        texture2d<float> verge [[texture(2)]],sampler surface [[sampler(0)]],
-        sampler tile [[sampler(1)]],constant Contacts &contacts [[buffer(3)]]) {
-    float3 albedo=base.sample(surface,v.uv).rgb;
-    float3 normal=cross(dfdx(v.relativeWorld),dfdy(v.relativeWorld));
-    float slope=abs(normal.y)*rsqrt(max(dot(normal,normal),1.e-12f));
-    float2 pos=v.relativeWorld.xz+u.eye.xz;
-    float2 uv=float2(pos.x*.8f+pos.y*.6f,pos.y*.8f-pos.x*.6f)/1750.f;
-    float2 lawn=float2(pos.x*.6f-pos.y*.8f,pos.y*.6f+pos.x*.8f)/1480.f;
-    // Local contrast removes brightness variations between the two source
-    // scans. Mirror repeat avoids a hard join at the edge of either tile.
-    float chips=gravel.sample(tile,uv).r-gravel.sample(tile,uv,bias(3.f)).r;
-    float grass=verge.sample(tile,lawn).r-verge.sample(tile,lawn,bias(3.f)).r;
-    float green=smoothstep(-.045f,.03f,albedo.g-albedo.r)*smoothstep(.015f,.14f,albedo.g-albedo.b);
-    float detail=mix(chips*1.25f,grass*1.36f,green);
-    float mask=smoothstep(.46f,.77f,slope)*(1.f-smoothstep(5000.f,18500.f,v.viewDepth));
-    float3 rgb=v.color.rgb*albedo*(1.f+mask*clamp(detail,-.42f,.42f));
-    if(mask>0.f && contacts.info.x>0.f)
-        rgb*=1.f-.38f*mask*tireContact(v.relativeWorld+u.eye.xyz,contacts);
-    return float4(conditionsWorldRGB(rgb,v.viewDepth,u.conditions),1.f);
+// ---- walls and grounds -----------------------------------------------------
+// The original pictures have a few pixels for a hand's breadth. Close to the
+// eye a grain of the same material takes over: its slopes catch the light and
+// its pits stay dark. It lies in the world, so nothing stretches it, and it is
+// neutral on average, so every colour stays. Farther away larger tiles follow,
+// one size fading into the next, or the grain would turn to grey.
+struct RallySurface {
+    float4 first,second;    // two grains: tiles per unit, relief, contrast, gloss
+    float4 sun;             // where the light comes from, and its share
+    float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are
+};
+static float rallyLight(float3 n,float4 sun) {
+    return (1.f-sun.w)*(.60f+.40f*n.y)+sun.w*max(dot(n,sun.xyz),0.f);
+}
+static float3 rallyGrain(texture2d<float> grain,sampler tile,float2 at,float2 dx,float2 dy,float size,float uneven) {
+    // As large on the screen as its own pixels, but never smaller than life.
+    const float step=clamp(log2(max(min(length(dx),length(dy))*size*640.f,1.f)),0.f,6.f),whole=floor(step);
+    const float near=size*exp2(-whole),far=.5f*near;
+    const float3 small=grain.sample(tile,at*near,gradient2d(dx*near,dy*near)).rgb;
+    const float3 large=grain.sample(tile,at*far+.37f,gradient2d(dx*far,dy*far)).rgb;
+    const float broad=.23f*near;        // and some unevenness of the next larger kind
+    const float3 rough=grain.sample(tile,float2(at.y,-at.x)*broad+.61f,gradient2d(float2(dx.y,-dx.x)*broad,float2(dy.y,-dy.x)*broad)).rgb;
+    float3 g=mix(small,large,smoothstep(.25f,.75f,step-whole))*2.f-1.f;
+    const float3 r=rough*2.f-1.f;
+    return g+uneven*float3(-r.g,r.r,r.b);
+}
+fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms &u [[buffer(1)]],
+        texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
+        sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
+        constant Contacts &contacts [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
+    const float3 albedo=base.sample(picture,v.uv).rgb,place=v.relativeWorld+u.eye.xyz,toward=normalize(v.relativeWorld);
+    const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
+    float3 n=normalize(cross(right,below));
+    if(dot(n,toward)>0.f)n=-n;
+    // The grain is laid on from above, or along the nearer axis of the map.
+    const float3 facing=abs(n);
+    const bool ground=facing.y>.62f;
+    const float3 across=ground?float3(.8f,0.f,.6f):facing.x>facing.z?float3(0.f,0.f,1.f):float3(1.f,0.f,0.f);
+    const float3 down=ground?float3(-.6f,0.f,.8f):float3(0.f,-1.f,0.f);
+    const float2 at=float2(dot(place,across),dot(place,down));
+    const float2 dx=float2(dot(right,across),dot(right,down)),dy=float2(dot(below,across),dot(below,down));
+    float share=0.f;
+    if(s.rules.x>1.5f)share=smoothstep(.50f,.72f,min(albedo.r,albedo.b));
+    else if(s.rules.x>.5f)share=smoothstep(-.045f,.03f,albedo.g-albedo.r)*smoothstep(.015f,.14f,albedo.g-albedo.b);
+    const float4 look=mix(s.first,s.second,share);
+    float3 grain=0.f;
+    if(share<.98f)grain+=(1.f-share)*rallyGrain(one,tile,at,dx,dy,s.first.x,s.rules.y);
+    if(share>.02f)grain+=share*rallyGrain(two,tile,at,dx,dy,s.second.x,s.rules.z);
+    // Left at its length, the bent normal keeps the average brightness.
+    const float3 bent=n+look.y*(grain.r*across+grain.g*down);
+    // At night and in fog the light comes from everywhere.
+    const float4 sun=float4(s.sun.xyz,s.sun.w*(1.f-.6f*saturate(u.conditions.weights.x+u.conditions.weights.y)));
+    const float lit=clamp(rallyLight(bent,sun)/max(rallyLight(n,sun),.05f),.45f,1.7f);
+    float3 rgb=v.color.rgb*albedo*lit*(1.f+look.z*grain.b);
+    if(look.w>0.f){
+        const float3 facet=normalize(bent),halfway=normalize(sun.xyz-toward);
+        const float shine=sun.w*powr(saturate(dot(facet,halfway)),26.f)+.35f*powr(1.f-saturate(-dot(facet,toward)),5.f);
+        rgb+=look.w*shine*dot(v.color.rgb,float3(.3f,.6f,.1f));
+    }
+    if(ground && contacts.info.x>0.f)rgb*=1.f-.38f*tireContact(place,contacts);
+    return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,u.conditions),1.f);
 }
 
 // Material roles correspond to ChinaMaterials.inc. Generate in private GPU
@@ -407,14 +446,17 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
                 texture2d<float> building [[texture(2)]],texture2d<float> ground [[texture(3)]],
                 texture2d<float> hillside [[texture(4)]],texture2d<float> woodland [[texture(5)]],
                 texture2d<float> crowd [[texture(6)]],constant uint &role [[buffer(0)]],
-                constant uint2 &chartInfo [[buffer(1)]],
+                // course, row of the chart, how many times a pack doubles the
+                // size of the original, and whether grain follows on the screen
+                constant uint4 &chartInfo [[buffer(1)]],
                 uint2 gid [[thread_position_in_grid]]) {
     float2 size=float2(output.get_width(),output.get_height());
     if(any(float2(gid)>=size))return;
     float2 uv=(float2(gid)+.5f)/size;
     float4 original=base.sample(atlas,uv,level(0.f));
     float3 color=original.rgb;
-    float3 low=base.sample(atlas,uv,level(1.5f)).rgb;
+    const float finer=float(chartInfo.z),strength=chartInfo.w?.35f:1.f;
+    float3 low=base.sample(atlas,uv,level(1.5f+finer)).rgb;
     float3 sharp=color+clamp((color-low)*.46f,-.11f,.11f);
     float brightness=luminanceChina(low);
     // Return to the authored border on tiled surfaces. Neighboring assets
@@ -442,7 +484,7 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         float arid=smoothstep(.08f,.30f,low.r-low.b);
         float foliage=chartInfo.x==1 ? smoothstep(.50f,.84f,brightness) :
                        chartInfo.x==5 ? 1.f-arid : chartInfo.x==6 ? 0.f : green;
-        float detail=luminanceChina(mix(grit,leaves,foliage));
+        float detail=strength*luminanceChina(mix(grit,leaves,foliage));
         float3 enhanced=color+edge+mask*clamp(detail,-.16f,.16f)*(.25f+brightness*.52f);
         float opacity=original.a;
         if(role==22){
@@ -519,14 +561,14 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         float3 dirt=chinaTile(ground,float2(0,0),uv);
         float3 avg=chinaTile(ground,float2(0,0),uv,3.f);
         float clay=smoothstep(.045f,.24f,low.r-low.b)*smoothstep(-.04f,.07f,low.r-low.g);
-        if(chartInfo.x==2)hd+=clay*(dirt-avg)*.85f;
+        if(chartInfo.x==2)hd+=strength*clay*(dirt-avg)*.85f;
         else {
             float2 tile=float2(0,chartInfo.y);
             float3 relief=chinaTile(ground,tile,uv)-chinaTile(ground,tile,uv,3.f);
             float vegetation=smoothstep(.005f,.09f,low.g-max(low.r*.90f,low.b));
             float soil=chartInfo.x==1?smoothstep(.42f,.8f,brightness):
                        chartInfo.x==5?clay:chartInfo.x==6?.7f:vegetation;
-            hd+=clamp(luminanceChina(relief),-.15f,.15f)*soil*.78f;
+            hd+=strength*clamp(luminanceChina(relief),-.15f,.15f)*soil*.78f;
         }
     }else if(role==2 || role==3 || role==4 || role==9){
         float2 quadrant=role==3 ? float2(1,0) : role==4 ? float2(1,1) : float2(0,1);
@@ -547,7 +589,7 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         float light=clamp(.48f+brightness*1.65f,.48f,1.15f);
         // Only borrow broad illumination for the new arch. Blending the
         // original outlines would draw two doorways with different spans.
-        float gateLight=clamp(.60f+luminanceChina(base.sample(atlas,uv,level(3.f)).rgb),.64f,1.10f);
+        float gateLight=clamp(.60f+luminanceChina(base.sample(atlas,uv,level(3.f+finer)).rgb),.64f,1.10f);
         hd=role==7 ? design*gateLight : mix(sharp,design*light,.83f);
     }else if(role==10){
         float3 leaves=hillside.sample(atlas,uv,level(1.f)).rgb;
@@ -555,7 +597,7 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         hd=low*clamp((leaves+.11f)/(avg+.11f),.52f,1.65f)+.38f*(color-low);
     }else if(role==20){
         float3 stones=chinaTile(building,float2(0,1),uv);
-        float3 tint=base.sample(atlas,uv,level(3.f)).rgb;
+        float3 tint=base.sample(atlas,uv,level(3.f+finer)).rgb;
         hd=mix(stones*(tint+.04f)/float3(.76f,.625f,.49f),sharp,.12f);
     }else if(role==18){
         // Retain the original wording on the player's machine.

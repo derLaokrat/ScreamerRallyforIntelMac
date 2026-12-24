@@ -26,6 +26,11 @@ def png_rgba(width, height, pixels):
             + chunk(b'IDAT', zlib.compress(rows, 6)) + chunk(b'IEND', b''))
 
 
+def picture_digest(width, height, pixels):
+    """The name of a picture for the renderer. Unlike that of its PNG file, it is the same with every zlib."""
+    return hashlib.sha256(struct.pack('<2I', width, height) + pixels).hexdigest()
+
+
 def dimensions(lod, aspect):
     size = 256 >> min(lod, 8)
     if aspect <= 3:
@@ -90,6 +95,7 @@ def export_textures(memory, output):
             index_by_record[record] = len(textures)
             textures.append({'path': name, 'record': record, 'width': width, 'height': height,
                              'glide_format': kind, 'sha256': hashlib.sha256(png).hexdigest(),
+                             'picture_sha256': picture_digest(width, height, rgba),
                              'chroma_key': chroma, 'chroma_alpha_encoded': False,
                              'variant': 'opaque',
                              'grey_blend': memory.rd32(address + 0x34) != 0,
@@ -112,9 +118,10 @@ def export_keyed_variant(memory, output, original):
     keyed[3::4] = bytes(0 if rgb == original['chroma_key'] else 255 for rgb in
                         (r << 16 | g << 8 | b for r, g, b in zip(keyed[0::4], keyed[1::4], keyed[2::4])))
     png = png_rgba(width, height, bytes(keyed))
+    digest = picture_digest(width, height, bytes(keyed))
     name = f'textures/{record:04d}-keyed.png'
     (output / name).write_bytes(png)
-    return {**original, 'path': name, 'sha256': hashlib.sha256(png).hexdigest(),
+    return {**original, 'path': name, 'sha256': hashlib.sha256(png).hexdigest(), 'picture_sha256': digest,
             'variant': 'chroma-key', 'chroma_alpha_encoded': True}
 
 
@@ -133,5 +140,5 @@ def export_blended_variant(memory, output, original):
     raw_name = f'textures/{record:04d}-blended.rgba'
     (output / raw_name).write_bytes(rgba)
     return {**original, 'path': name, 'sha256': hashlib.sha256(png).hexdigest(),
-            'variant': 'original-alpha', 'chroma_alpha_encoded': False,
+            'picture_sha256': picture_digest(width, height, rgba), 'variant': 'original-alpha', 'chroma_alpha_encoded': False,
             'rgba_file': raw_name, 'rgba_sha256': hashlib.sha256(rgba).hexdigest()}

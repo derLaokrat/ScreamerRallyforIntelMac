@@ -270,6 +270,7 @@ def source_proof():
               ROOT / 'NativePreview/Sources/RallyGlass.inc',
               ROOT / 'NativePreview/Sources/ChinaMaterials.inc',
               ROOT / 'NativePreview/Sources/RallyScenery.inc',
+              ROOT / 'NativePreview/Sources/RallySurfaces.inc',
               ROOT / 'NativePreview/Sources/RaceHud.hpp',
               ROOT / 'NativePreview/Sources/RaceHud.inc',
               ROOT / 'NativePreview/Sources/MenuHud.hpp',

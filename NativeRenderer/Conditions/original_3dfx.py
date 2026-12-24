@@ -298,6 +298,7 @@ class RawAssets:
         (self.output/relative).write_bytes(encoded)
         self.texture_ids[key]=ident
         self.textures.append({'path':relative,'width':w,'height':h,'sha256':sha(encoded),
+                              'picture_sha256':sha(struct.pack('<2I',w,h)+rgba),
                               'source':'original owned MLB indexed texels + HIC RGB565; original ccae4 conversion',
                               'source_frame_offset':pointer,'source_material_type':kind,'frame_index':index,
                               'grey_blend':grey,'blend_mode':material['blend_mode']})

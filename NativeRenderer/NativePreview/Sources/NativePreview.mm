@@ -68,6 +68,7 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     bool ground=false;
     bool gear=false; // wheels and what carries them, which Rally paints before the body
     bool groundDetail=false;
+    int grain=-1; // Rally's HD walls and grounds, see RallySurfaces.inc
     ChinaRole rallyEffect=ChinaRole::None;
     bool grandstand=false;
     int32_t animation=-1;
@@ -547,10 +548,11 @@ static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool squ
        tile.height<512 || tile.height>2048)return nil;
     std::lock_guard<std::mutex> lock(guard);
     recent.emplace_back(key,tile);
-    if(recent.size()>10)recent.pop_front();
+    if(recent.size()>20)recent.pop_front();
     return tile;
 }
 
+#include "RallySurfaces.inc"
 #include "RallyScenery.inc"
 #include "RaceHud.inc"
 #include "MenuHud.inc"
@@ -573,7 +575,8 @@ static std::set<NSInteger> installRallyCarTextures(NSDictionary *cars,NSUInteger
     for(id entry in cars[@"textures"]){
         NSUInteger index=i++;
         if(![entry isKindOfClass:NSDictionary.class])continue;
-        NSString *path=entry[@"path"], *key=entry[@"sha256"];
+        // Upstream's packs name a picture after its PNG file, newer ones after its pixels.
+        NSString *path=entry[@"path"], *key=entry[@"picture_sha256"]?:entry[@"sha256"], *png=entry[@"sha256"];
         if(![path isKindOfClass:NSString.class]||![path hasPrefix:@"car-"])continue;
         NSArray *parts=path.pathComponents;
         if(!((parts.count==3 && [parts[1] isEqual:@"textures"]) ||
@@ -587,6 +590,8 @@ static std::set<NSInteger> installRallyCarTextures(NSDictionary *cars,NSUInteger
             if(bytes+w*h*4>192*1024*1024)break;
             NSString *file=[root stringByAppendingPathComponent:[key stringByAppendingPathExtension:@"rgba"]];
             NSData *data=[NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:nil];
+            if(!data && [png isKindOfClass:NSString.class] && png.length==64 && [png rangeOfCharacterFromSet:invalid].location==NSNotFound)
+                data=[NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:[png stringByAppendingPathExtension:@"rgba"]] options:NSDataReadingMappedIfSafe error:nil];
             if(data.length!=w*h*4)continue;
             auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:YES];
             desc.storageMode=uploadStorage(queue.device);
@@ -1093,7 +1098,7 @@ struct State {
     NSMutableArray<id<MTLTexture>> *textures;
     NSUInteger hdCarTextures=0,hdPanes=0,hdTreads=0,reshapedCars=0;
     id<MTLRenderPipelineState> glassPipeline,terrainPipeline;
-    id<MTLTexture> gravel,verge;
+    std::vector<RallyGrain> grains;
     id<MTLSamplerState> terrainSampler;
     NSUInteger hdTerrainBatches=0;
     RallyScenery scenery;
@@ -1319,15 +1324,14 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     };
     appendTextures(j[@"textures"],base);
     if(hdTracksRequested && [s.sceneName isEqual:@"Screamer Rally: captured original track"]){
-        s.gravel=rallyTile(@"gravel.png",loader);
-        s.verge=rallyTile(@"verge.png",loader);
-        if(s.gravel && s.verge)for(auto &batch:s.batches){
+        for(auto &batch:s.batches){
             if(!rallyTerrain(batch,vv,indices) || (NSUInteger)batch.texture>=s.textures.count)continue;
             auto map=s.textures[(NSUInteger)batch.texture];
             if(map.width<32 || map.height<32)continue;
             batch.groundDetail=true;
             ++s.hdTerrainBatches;
         }
+        s.grains=rallyGrains(rallyTrack(j),j,s.batches,loader);
     }
     for(const Batch &b:s.batches)if(b.texture>=0 && b.texture>=(NSInteger)s.textures.count)throw std::runtime_error("Texture index out of bounds");
     if(cars){
@@ -1469,15 +1473,15 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     s.markPipeline=[s.device newRenderPipelineStateWithDescriptor:pd error:&error];
     pd.colorAttachments[0].writeMask=MTLColorWriteMaskAll;
     if(!s.markPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
-    if(s.hdTerrainBatches){
+    if(!s.grains.empty()){
         MTLRenderPipelineDescriptor *terrain=[pd copy];
-        terrain.fragmentFunction=[library newFunctionWithName:@"rallyTerrainFragment"];
+        terrain.fragmentFunction=[library newFunctionWithName:@"rallySurfaceFragment"];
         s.terrainPipeline=[s.device newRenderPipelineStateWithDescriptor:terrain error:&error];
         if(!s.terrainPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
         MTLSamplerDescriptor *tile=[MTLSamplerDescriptor new];
         tile.minFilter=tile.magFilter=MTLSamplerMinMagFilterLinear;
         tile.mipFilter=MTLSamplerMipFilterLinear;
-        tile.sAddressMode=tile.tAddressMode=MTLSamplerAddressModeMirrorRepeat;
+        tile.sAddressMode=tile.tAddressMode=MTLSamplerAddressModeRepeat;
         tile.maxAnisotropy=8;
         s.terrainSampler=[s.device newSamplerStateWithDescriptor:tile];
     }
@@ -1806,7 +1810,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.scenery=source.scenery;
         s.hdTerrainBatches=source.hdTerrainBatches;
         s.terrainPipeline=source.terrainPipeline;s.terrainSampler=source.terrainSampler;
-        s.gravel=source.gravel;s.verge=source.verge;
+        s.grains=source.grains;
         s.hdTreads=source.hdTreads;s.reshapedCars=source.reshapedCars;s.hdCarTextures=source.hdCarTextures;s.hdPanes=source.hdPanes;s.glassPipeline=source.glassPipeline;
         s.worldClock=source.worldClock;s.carClock=source.carClock;
         s.independentParts=source.independentParts;s.articulatedCars=source.articulatedCars;s.vertices=source.vertices;s.triangles=source.triangles;s.carTriangles=source.carTriangles;s.center=source.center;s.radius=source.radius;
@@ -2132,7 +2136,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         struct ContactGroup {float4 center,wheels[4];};
         struct Contacts {float4 info;ContactGroup groups[6];} contacts{};
         unsigned groupCount=0;
-        if(s.hdTerrainBatches)for(size_t i=0;i<s.cars.size() && groupCount<6;i++){
+        if(!s.grains.empty())for(size_t i=0;i<s.cars.size() && groupCount<6;i++){
             if(!carVisible[i] || s.cars[i].effect)continue;
             const auto &center=carMatrices[i].columns[3];
             if(simd_distance(center.xyz,eye)>18000.f)continue;
@@ -2223,7 +2227,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         [e setCullMode:worldCullMode(s.cullBackFaces,false)];
         if(!rear)s.reflectionDraws=0;
         [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];[e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];[e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];[e setFragmentSamplerState:s.sampler atIndex:0];
-        if(s.hdTerrainBatches)[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
+        if(!s.grains.empty())[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
         auto batchModel=[&](const Batch &b)->float4x4{
             if(b.instance<0)return placementAt(b.placements,worldClock.value_or(0));
             return b.partSlot<0?carMatrices[b.instance]:partTransforms[b.instance].at(b.partSlot);
@@ -2263,11 +2267,13 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             // two-sided rendering without disabling culling for the rest of a material.
             [e setCullMode:worldCullMode(s.cullBackFaces,b.doubleSided)];
             auto palette=s.paletteTables.find(texture);
-            if(b.groundDetail){
+            if(b.grain>=0){
+                const auto &grain=s.grains.at((size_t)b.grain);
                 [e setRenderPipelineState:s.terrainPipeline];
-                [e setFragmentTexture:s.gravel atIndex:1];
-                [e setFragmentTexture:s.verge atIndex:2];
+                [e setFragmentTexture:grain.one atIndex:1];
+                [e setFragmentTexture:grain.two atIndex:2];
                 [e setFragmentSamplerState:s.terrainSampler atIndex:1];
+                [e setFragmentBytes:&grain.look length:sizeof(grain.look) atIndex:4];
             }else if(b.glassEnvironment>=0){
                 const auto &env=s.batches.at(b.glassEnvironment);
                 NSInteger index=reflectionTexture(env,carPhases.at(b.instance));
@@ -2308,7 +2314,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             id<MTLSamplerState> sampler=b.s1Reflection?s.skySampler:s.sampler;
-            if(b.groundDetail && s.roadSampler)sampler=s.roadSampler;
+            if(b.grain>=0 && s.roadSampler)sampler=s.roadSampler;
             if(b.grandstand)sampler=s.grandstandSampler;
             [e setFragmentSamplerState:sampler atIndex:0];
             [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
@@ -2346,7 +2352,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             [e setFrontFacingWinding:worldWinding(mirror)];
             [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];
             [e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];
-            if(s.hdTerrainBatches)[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
+            if(!s.grains.empty())[e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];
             for(const auto &b:s.batches)if(b.instance>=0 && opaque(b))drawBatch(b);
         }else if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(opaque(b))drawBatch(b);
         if(isRally&&(!s.livePath||s.liveNative)){
@@ -2622,6 +2628,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"hd_track_id"]=@(s.scenery.track);
     result[@"hd_effect_textures"]=@(s.scenery.effects);
     result[@"hd_scenery_textures"]=@(s.scenery.materials);
+    result[@"hd_enlarged_textures"]=@(s.scenery.enlarged);
+    result[@"hd_grains"]=@(s.grains.size());
     result[@"hd_scene_load_ms"]=@(s.sceneLoadMs);
     result[@"hd_sky_active"]=@(s.hdSkyActive);
     result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);

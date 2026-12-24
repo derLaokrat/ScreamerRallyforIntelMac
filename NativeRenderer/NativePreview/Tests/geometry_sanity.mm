@@ -100,7 +100,7 @@ static void checkChinaMaterials() {
     assert(chinaRole(nil)==ChinaRole::None);
     assert(chinaRole(@"short")==ChinaRole::None);
     assert(chinaRole(@"0000000000000000000000000000000000000000000000000000000000000000")==ChinaRole::None);
-    assert(chinaRole(@"dd9bafe6c6cb0c517137504251a0c11bbaf9fd58277ee6f90c5b6ceebed70d19")==ChinaRole::Road);
+    assert(chinaRole(@"b94e2d77bde983805adc137704a16b7a96dacf8fcc37c291776f787d56fa9070")==ChinaRole::Road);
 }
 
 static void checkS1Palette() {

@@ -45,7 +45,7 @@ class Mesh:
         width, height = size
         png(folder / name, width, height, pixel)
         entry = {'path': name, 'width': width, 'height': height,
-                 'sha256': digest or f'{len(self.textures):064x}', 'blend_mode': 'opaque'}
+                 'picture_sha256': digest or f'{len(self.textures):064x}', 'blend_mode': 'opaque'}
         if straight:
             entry['rgba_file'] = str(Path(name).with_suffix('.rgba'))
             (folder / entry['rgba_file']).write_bytes(b''.join(bytes(pixel(x, y)) for y in range(height) for x in range(width)))
