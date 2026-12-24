@@ -6,25 +6,27 @@ This is a fork of [ScreamerTrilogy](https://github.com/ronaldmannak/ScreamerTril
 
 **No game files are included.** The app asks for your own CD or installed copy when you first open it.
 
-## Two ways to play
+## An old game, drawn anew
 
-- **Upgraded** draws the races anew with Metal: at the full resolution of your display, in 16:9, with the whole track visible and 60 FPS as the target. The original game keeps running in the background and still decides everything about driving, opponents and timing, at its own pace of 33 steps per second.
-- **Classic** shows the original graphics in 4:3, without changes.
+Metal draws the races at the full resolution of your display, in 16:9, with the whole track visible and 60 FPS as the target. The original game keeps running in the background and still decides everything about driving, opponents and timing, at its own pace of 33 steps per second. A clock between the two turns these steps into even motion.
 
-Extras in Upgraded:
+The game starts at once. To change the language or to turn off the HD scenery, hold **⌥** while you open the app.
 
-- **HD scenery, interface and anti-aliasing**, a checkbox in the start window that is off at first. It brings:
+What is new:
+
+- **HD scenery, interface and anti-aliasing:**
   - new landscapes behind all seven tracks, painted to match the country they stand for
   - walls and grounds with a finer grain: asphalt, gravel, grass, snow, masonry, rock and wood are lit by the sun, and it gets darker where a wall meets the ground
   - instruments, race messages, menus and results in one plain look, set in [Manrope](https://github.com/sharanda/manrope), over the whole width of the screen and with the colored arrows of the original
   - menus without the entries that lead nowhere on a Mac: the CD player, the detail level, network games and serial cables
-  - both halves of the split screen in a game for two
+  - a wreath for whoever is first, as in the original
+  - instruments of their own for both halves of the split screen in a game for two, with the time between the two cars
   - cars with round wheels, wheel wells and softer sheet metal
   - smoother edges
 - **Conditions**, a menu during a race: Day (⌘1), Night (⌘2) and Fog (⌘3). They only change the look, not the handling.
 - **Instruments**, a menu that switches between the new display (⌘4) and the original one (⌘5).
 
-The app speaks English and German, in the game's menus too. It follows the language of your Mac, and the start window lets you choose the other one.
+The app speaks English and German, in the game's menus too. It follows the language of your Mac.
 
 ## Get the app
 
@@ -58,9 +60,9 @@ Your files stay untouched. The imported copy, your saves and your settings live 
 ## What this fork changes
 
 - **Engine for Intel:** DOSBox Staging with its fast Intel recompiler and the same frame synchronization the renderer relies on. See the [engine notes](NativeRenderer/Tools/Engine/README.md#intel-macs).
-- **Faster 3dfx emulation:** the emulated card no longer draws scenery that nobody sees, and draws the rest faster. See [Rally speed](NativeRenderer/Tools/Engine/README.md#rally-speed).
+- **Less work, more reserve:** the original's own picture rests while Metal draws a race, the emulated processor sleeps between two steps, and the emulated 3dfx card draws faster when it is needed. See [Rally speed](NativeRenderer/Tools/Engine/README.md#rally-speed). Courses are loaded and prepared before their first picture, and a course that asks too much of the graphics card gets fewer pixels, while the instruments stay sharp.
 - **Metal on Intel and AMD graphics:** textures and shaders that also work without an Apple GPU.
-- **A new look for Upgraded:** the landscapes, walls, grounds, menus, instruments and car bodies described above. The artwork in this repository contains no pictures from the game, see the [artwork notes](NativeRenderer/RallyArtwork/PROMPTS.md).
+- **A new look:** the landscapes, walls, grounds, menus, instruments and car bodies described above. The artwork in this repository contains no pictures from the game, see the [artwork notes](NativeRenderer/RallyArtwork/PROMPTS.md).
 - **Wide pictures without gaps:** walls right beside the camera reach the edge of the screen, where the original cuts them off.
 - **Import straight from the CD image:** see the [importer notes](NativeRenderer/Importer/README.md).
 - **One command from source to disk image**, also used by the GitHub workflow.
@@ -69,7 +71,7 @@ Your files stay untouched. The imported copy, your saves and your settings live 
 
 Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: the renderer draws a made-up race in a window, by day, at night, in fog and in split screen, followed by the menus and the results, and the pictures of the emulated 3dfx card are compared pixel by pixel. That Mac only has a virtual graphics card, so a real one can still behave differently.
 
-Real races have been run with the Intel engine and the app's background services on Linux, at about 32 of the 33 steps per second on two processor cores.
+Real races have been run with the Intel engine and the app's background services on Linux, at all of the 33 steps per second. The engine takes about a third of a processor core, and the services an eighth.
 
 The first version crashed with AMD graphics as soon as the game showed its first picture. That is fixed. Should a graphics driver crash again on a Mac with two graphics cards, the next start uses the integrated one, until you install another version. The window title then shows its name.
 

@@ -37,20 +37,18 @@ jobs:
           failed=()
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
           try check_geometry.py
+          try check_layers.py --output "$RUNNER_TEMP/renderer/layers"
+          try ../../Launcher/Tests/check_selection.py --output "$RUNNER_TEMP/renderer/start"
+          try ../../Launcher/Tests/check_import_ui.py --output "$RUNNER_TEMP/renderer/import"
+          try check_animation_clocks.py
+          try check_conditions.py --output "$RUNNER_TEMP/renderer/conditions"
           try check_channel.py
-          try probe.py "$RUNNER_TEMP/renderer/strict"
+          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/strict"
+          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/validated" --validate --case hd-day --case hd-split --case hd-duel --case hd-scaled
           echo "Failed: ${failed[*]:-none}"
           [ ${#failed[@]} -eq 0 ]
       - name: Add small pictures to the log, for readers who cannot open the archive
-        run: |
-          cd "$RUNNER_TEMP/renderer"
-          { ls layers/*/full-*/wide.png layers/*/hidden-*/wide.png layers/*/wall-*/wide.png layers/packs/*/wide.png layers/backdrop/*/wide.png layers/instruments/*/wide.png layers/duel/*/wide.png layers/scaled/*/wide.png layers/wheels/*/wide.png
-            ls start/screamerrally/view*.png start/screamerrally/pack*.png import/screamerrally-first-launch.png
-            ls strict/menus/*.png | awk 'NR % 2 == 0'
-            for shots in strict/*/; do ls "$shots"*native.png | tail -1; done; } 2>/dev/null | while read -r picture; do
-            sips -Z 800 -s format jpeg -s formatOptions 75 "$picture" --out "$RUNNER_TEMP/small.jpg" > /dev/null
-            base64 -i "$RUNNER_TEMP/small.jpg" | fold -w 4000 | sed "s|^|PICTURE $picture |"
-          done
+        run: python3 NativeRenderer/NativePreview/Tests/print_pictures.py "$RUNNER_TEMP/renderer"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -89,10 +87,20 @@ jobs:
           key: vcpkg-${{ hashFiles('NativeRenderer/Tools/Engine/build_engine.py') }}
       - name: Render an authored race, strictly and with the finished app
         run: |
-          python3 NativeRenderer/NativePreview/Tests/check_layers.py --output "$RUNNER_TEMP/layers"
-          python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output "$RUNNER_TEMP/strict"
-          python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output "$RUNNER_TEMP/finished" \
-            --app "$RUNNER_TEMP/intel-rally/app/Screamer Rally.app"
+          cd NativeRenderer/NativePreview/Tests
+          failed=()
+          try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
+          try check_geometry.py
+          try check_channel.py
+          try ../../Launcher/Tests/check_selection.py --output "$RUNNER_TEMP/start"
+          try check_layers.py --output "$RUNNER_TEMP/layers"
+          try check_live_rendering.py --output "$RUNNER_TEMP/strict"
+          try check_live_rendering.py --output "$RUNNER_TEMP/finished" --app "$RUNNER_TEMP/intel-rally/app/Screamer Rally.app"
+          echo "Failed: ${failed[*]:-none}"
+          [ ${#failed[@]} -eq 0 ]
+      - name: Add small pictures to the log, for readers who cannot open the archive
+        if: ${{ !cancelled() }}
+        run: python3 NativeRenderer/NativePreview/Tests/print_pictures.py "$RUNNER_TEMP"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # Also when a picture is not as expected. The log says which one.
         if: ${{ !cancelled() }}

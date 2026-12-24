@@ -459,7 +459,7 @@ static void checkOverdueSteps() {
     near(late.columns[3].x,15);
     near(simd_distance(late.columns[1].xyz,simd_matrix3x3(spin(.65f)).columns[1]),0);
     Pose one{1,{0,0,0},simd_quaternion(0.f,(float3){0,1,0})},two{1,{4,0,0},simd_quaternion(.2f,(float3){0,1,0})};
-    const auto turned=poseMatrix(one,two,1.5f),expected=simd_matrix4x4(simd_quaternion(.3f,(float3){0,1,0}));
+    const float4x4 turned=poseMatrix(one,two,1.5f),expected=simd_matrix4x4(simd_quaternion(.3f,(float3){0,1,0}));
     near(turned.columns[3].x,6);near(simd_distance(turned.columns[0].xyz,expected.columns[0].xyz),0);
 }
 

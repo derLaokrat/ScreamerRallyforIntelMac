@@ -58,6 +58,16 @@ An app that draws the menus and instruments itself says so with `own_instruments
 
 For such an app the bridge also takes entries out of the original's menus that lead nowhere on a Mac: the CD player, the detail level, network games and serial cables. `menu_cleanup.py` changes a few bytes of the running copy in the emulator's memory, never a file. `PUT /api/v1/memory/{address}` with `If-Match` writes only where the expected bytes stand, so another version of the game keeps its menus.
 
+### A socket instead of files
+
+With `--channel PATH` the bridge connects to a Unix socket on which the app listens. Every message is a JSON object after its length in four bytes: states one way, the input object above the other way. A state leaves as soon as the game has finished a step, and a key arrives without anybody looking for it. The files are still written once a second for tools that read them, and both sides fall back to them when the socket is gone. `channel.py` is this end and `LiveChannel.inc` the other.
+
+The app adds `original_unseen` to its input while nothing on the screen comes from the original picture. In a race the bridge then turns off the two calls that draw it (`original_view.py`: ten bytes in the emulator's memory, compared first, never in a file) and reports `original_hidden`. Cameras, cars and their shadows still move. Menus, a missing HD scene or the original instruments bring the picture back within about a tenth of a second, and until then the app keeps its last one.
+
+### Even motion
+
+`real_clock` is the clock of the race. It moves on by 30 ms with every step, however late the step was. The app strings these steps together to a line of time and plays it back just behind the newest one, by the time at which each picture will be seen (`Playback.hpp`). It runs a touch faster or slower when steps come early or late, and carries on along the same way for a moment when one is overdue.
+
 ## Assets, menus and pause
 
 A stable real race starts a new asset epoch using track/condition/detail, loaded model/grid pointers and the transition from menus/attract state. One atomic 16 MiB capture is written into a fresh cache directory. A separate low-priority child runs the existing textured world and car extractors; input and framebuffer service continue. Both scene descriptors and capture hashes must validate before the paths are published. A new epoch never reuses stale assets merely because its track number matches.
@@ -77,8 +87,9 @@ car roster against the asset snapshot and exported meshes. Single-player
 captures require six cars, or two in a race against the clock: the ghost waits
 outside the render list until there is a lap to compare with.
 
-Metal draws two independently projected, forward-facing views and composes
-the shared overlay once. Each camera has its own car visibility and horizon.
+Metal draws two independently projected, forward-facing views. Each has
+instruments of its own from `race_huds`, or the original's shared overlay is
+composed once. Each camera has its own car visibility and horizon.
 The second slot in the renderer normally used for the mirror now carries
 player two, with no horizontal flip. Other layouts, stale or incomplete pairs
 and unsupported overlays use the game's combined framebuffer. The metric
@@ -115,7 +126,7 @@ Repeated reads of the same completed game-clock state retain the first pose's ca
 python3 bridge/test_live_bridge.py
 ```
 
-Twenty-nine synthetic tests cover input tap/held/focus/stale behavior, epoch rejection, normal-key lease renewal, avoiding repeated zero writes, bounded layout and batch validation, atomic-versus-legacy wait handling, pause/attract fallback, separate race-mode/state addresses, raw player telemetry, pause-safe clock intervals, diagnostic labelling/defaults, immutable duplicate-pose timestamps, canonical asset publication and a real cross-process Mach-clock regression. They do not drive the game or send network requests.
+Its synthetic tests cover input tap/held/focus/stale behavior, epoch rejection, normal-key lease renewal, avoiding repeated zero writes, bounded layout and batch validation, atomic-versus-legacy wait handling, pause/attract fallback, separate race-mode/state addresses, raw player telemetry, pause-safe clock intervals, diagnostic labelling/defaults, immutable duplicate-pose timestamps, canonical asset publication and a real cross-process Mach-clock regression. They do not drive the game or send network requests.
 
 Controlled integration separately verified actual framebuffer updates, completed race-state reads, automatic world/car asset extraction and the normal keyboard input route. An explicitly approved disposable-game API test navigated Arcade/China/Motrail/Automatic, accelerated for 2.5 seconds (raw speed 0→48.86, gear 1→2), steered, paused and resumed, with every key action released. Pause correctly switched to the original image and excluded paused wall time from active-rate metrics.
 

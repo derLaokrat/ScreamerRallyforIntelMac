@@ -1187,6 +1187,7 @@ struct State {
     // The game's time, between its steps and the pictures of the display. Under the lock.
     Playback::Line timeLine;Playback::Clock playback;
     double placedAt=0,place=0;
+    uint64_t raceSteps=0,lateSteps=0;double steppedAt=0,longestStep=0;     // how evenly they arrive in a race
     double presentAt=0;                         // when the picture in work will be seen
     bool originalUnseen=false;                  // nothing of the original picture is on the screen
     uint64_t waitingPictures=0,staleHolds=0;
@@ -1771,8 +1772,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             // The same step can come several times, with something else that is new.
             if(frame.sampleAt!=s.placedAt){
                 s.place=s.timeLine.place(frame.status=="race"?frame.gameClock:-1,frame.sampleAt);
-                s.playback.step(s.place,nowSeconds());
-                s.placedAt=frame.sampleAt;
+                const double arrived=nowSeconds(),since=arrived-s.steppedAt;
+                s.playback.step(s.place,arrived);
+                s.placedAt=frame.sampleAt;s.steppedAt=arrived;
+                if(frame.status=="race" && frame.gameClock>0 && !frame.menu && since<.5){
+                    s.raceSteps++;s.lateSteps+=since>.045;s.longestStep=std::max(s.longestStep,since);
+                }
             }
             frame.pose.t=s.place;
         }
@@ -1940,7 +1945,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 replacement->state->skyTexture=loadSky(*replacement->state,sky);
                 if(!replacement->state->skyTexture)throw std::runtime_error("Cannot load weather sky");
             }
-            if(!getenv("PROBE_NO_WARMUP"))[replacement warmUp];
+            [replacement warmUp];
             const double took=(nowSeconds()-began)*1000;
             dispatch_async(dispatch_get_main_queue(),^{
                 PreviewRenderer *r=weakSelf;if(!r)return;
@@ -1966,9 +1971,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:320 height:180 mipmapped:NO];
     d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;
     id<MTLTexture> picture=[state->device newTextureWithDescriptor:d];
-    const double began=nowSeconds();
     if(picture)[[self encodeTo:picture drawable:nil] waitUntilCompleted];
-    fprintf(stderr,"PROBE warm-up took %.0f ms\n",(nowSeconds()-began)*1000);
     // Nobody may give up this renderer before the last handler is through.
     for(int n=0;n<3;n++)dispatch_semaphore_wait(state->inFlight,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     for(int n=0;n<3;n++)dispatch_semaphore_signal(state->inFlight);
@@ -2133,7 +2136,6 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     const bool adaptive=s.hdAAActive && (s.livePath?s.liveNative && latest.mode=="race":true);
     double zoom=1;
     if(adaptive){std::lock_guard<std::mutex> guard(s.metricsLock);zoom=s.sceneScale.scale();}
-    if(adaptive && getenv("PROBE_TOGGLE"))zoom=SceneScale::steps[(int)(nowSeconds()*4)%4];
     s.shownScale=zoom;
     const double sceneWidth=round(target.width*zoom),sceneHeight=round(target.height*zoom);
     const float2 sceneShare={(float)(sceneWidth/target.width),(float)(sceneHeight/target.height)};
@@ -2720,12 +2722,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             State &ss=*strongSelf->state;std::lock_guard<std::mutex> guard(ss.metricsLock);
             if (completed.status==MTLCommandBufferStatusCompleted && completed.GPUEndTime>=completed.GPUStartTime){
                 const double took=(completed.GPUEndTime-completed.GPUStartTime)*1000;
-                if(took>150)fprintf(stderr,"PROBE %.2f picture took %.0f ms, scale %.1f, live %d\n",nowSeconds()-ss.started,took,zoom,drawable!=nil);
                 ss.gpuMs.add(took);figures->card=took;
                 if(adapting)ss.sceneScale.took(took,zoom,completed.GPUEndTime);
             }
             figures->encode=encoded;
-            if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors<4)fprintf(stderr,"PROBE %.2f Metal frame failed after %.0f ms, scale %.1f, live %d: %s\n",nowSeconds()-ss.started,(completed.GPUEndTime-completed.GPUStartTime)*1000,zoom,drawable!=nil,ss.lastGpuError.UTF8String);
+            if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors==1)fprintf(stderr,"Metal frame failed: %s\n",ss.lastGpuError.UTF8String);
                 // After repeated faults macOS ignores everything this process asks of the card.
                 if(++ss.gpuErrorsInARow==60){leaveDriverNote();dispatch_async(dispatch_get_main_queue(),^{
                     PreviewRenderer *r=weakSelf;if(r&&!r->state->startupError)r->state->startupError=
@@ -2870,7 +2871,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"menu_pages"]=@{@"ready":@(s.pages.ready()),@"active":@(s.pagesActive),@"parts_drawn":@(s.pages.parts),@"paintings":@(s.pages.paintings),@"glyph_sheets":@(s.pages.canvas.builds)};
     result[@"sky_active"]=@(s.skyActive);result[@"hud_alpha_layers"]=@(s.hudTextures.count);result[@"backface_culling"]=@(s.cullBackFaces);result[@"game_aspect_ratio"]=s.renderHeight?@((double)s.renderWidth/s.renderHeight):@0;
     result[@"original_game_view_selected"]=@(s.originalView);result[@"partial_hud_opt_in"]=@(s.allowPartialHud);result[@"hud_coverage"]=s.liveNative&&s.livePartialHud?@"primary-instruments-only":@"complete-or-not-active";result[@"gpu_errors"]=@(s.gpuErrors);if(s.lastGpuError)result[@"last_gpu_error"]=s.lastGpuError;result[@"render_width"]=@(s.renderWidth);result[@"render_height"]=@(s.renderHeight);result[@"render_4k_selected"]=@(s.render4K);result[@"widescreen_selected"]=@(s.widescreen);result[@"extended_distance_selected"]=@(s.extendedDistance);result[@"active_far_plane"]=@(s.activeFarPlane);if(s.drawableWidth){result[@"drawable_width"]=@(s.drawableWidth);result[@"drawable_height"]=@(s.drawableHeight);}
-    if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);if(s.liveParseErrors)result[@"last_live_parse_error"]=[NSString stringWithUTF8String:s.liveParseProblem.c_str()]?:@"";result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
+    if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);
+        result[@"race_steps"]=@{@"count":@(s.raceSteps),@"late":@(s.lateSteps),@"longest_ms":@(s.longestStep*1000)};
+        result[@"live_parse_errors"]=@(s.liveParseErrors);if(s.liveParseErrors)result[@"last_live_parse_error"]=[NSString stringWithUTF8String:s.liveParseProblem.c_str()]?:@"";result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
     if(s.diagnosticCapture){result[@"diagnostic_capture_replay"]=@YES;result[@"physics_execution"]=@"none: immutable captured pose used for diagnostic comparison";}
     result[@"camera_hold_callbacks"]=@(s.cameraHolds);
     result[@"feed_hold_callbacks"]=@(s.feedHolds);
