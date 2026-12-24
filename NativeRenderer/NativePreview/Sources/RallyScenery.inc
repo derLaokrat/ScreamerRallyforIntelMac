@@ -77,34 +77,79 @@ static ChinaRole rallyEffectRole(NSString *effect,BlendMode mode) {
 }
 
 // An optional private pack has the same pictures four times as large, under
-// their digests. The kernel then starts from these. Decoding takes a while, so
-// it runs on all cores.
-static std::map<NSUInteger,id<MTLTexture>> rallyEnlarged(NSArray *metadata,const std::map<NSUInteger,ChinaRole> &requests,
-          NSArray<id<MTLTexture>> *textures,id<MTLDevice> device) {
-    std::map<NSUInteger,id<MTLTexture>> found;
+// their digests. The kernel then starts from these. Trees, people and houses
+// with an outline bring it as a second picture, because image files multiply
+// colors by their opacity. Decoding takes a while, so it runs on all cores.
+struct RallyEnlarged { id<MTLTexture> colors=nil,outline=nil; };
+static std::map<NSUInteger,RallyEnlarged> rallyEnlarged(NSArray *metadata,const std::map<NSUInteger,ChinaRole> &requests,
+          const std::set<NSUInteger> &cutouts,NSArray<id<MTLTexture>> *textures,id<MTLDevice> device) {
+    std::map<NSUInteger,RallyEnlarged> found;
     NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyWorldHD"];
-    if(![NSFileManager.defaultManager fileExistsAtPath:root])return found;
+    NSFileManager *files=NSFileManager.defaultManager;
+    if(![files fileExistsAtPath:root])return found;
     NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
-    std::vector<std::pair<NSUInteger,NSString *>> files;
+    struct Job { NSUInteger index;bool outline;NSString *file; };
+    std::vector<Job> jobs;
     for(const auto &[index,role]:requests){
         if(index>=metadata.count)continue;      // particles come from the cars
         NSString *digest=metadata[index][@"picture_sha256"];
         if(![digest isKindOfClass:NSString.class] || digest.length!=64 || [digest rangeOfCharacterFromSet:invalid].location!=NSNotFound)continue;
-        NSString *file=[[root stringByAppendingPathComponent:digest] stringByAppendingPathExtension:@"jpg"];
-        if([NSFileManager.defaultManager fileExistsAtPath:file])files.emplace_back(index,file);
+        NSString *name=[root stringByAppendingPathComponent:digest],*colors=[name stringByAppendingPathExtension:@"jpg"],
+                 *outline=[name stringByAppendingPathExtension:@"mask.png"];
+        const bool cutout=cutouts.count(index);
+        if(![files fileExistsAtPath:colors] || (cutout && ![files fileExistsAtPath:outline]))continue;
+        jobs.push_back({index,false,colors});
+        if(cutout)jobs.push_back({index,true,outline});
     }
-    std::vector<id<MTLTexture>> loaded(files.size());
-    auto *results=loaded.data();const auto *jobs=files.data();
-    dispatch_apply(files.size(),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t n){@autoreleasepool{
+    std::vector<id<MTLTexture>> loaded(jobs.size());
+    auto *results=loaded.data();const auto *work=jobs.data();
+    dispatch_apply(jobs.size(),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t n){@autoreleasepool{
         MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:device];
-        results[n]=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:jobs[n].second]
+        results[n]=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:work[n].file]
             options:@{MTKTextureLoaderOptionSRGB:@NO,MTKTextureLoaderOptionGenerateMipmaps:@YES} error:nil];
     }});
-    for(size_t n=0;n<files.size();n++){
-        id<MTLTexture> original=textures[files[n].first];
-        if(loaded[n] && loaded[n].width==original.width*4 && loaded[n].height==original.height*4)found[files[n].first]=loaded[n];
+    for(size_t n=0;n<jobs.size();n++){
+        id<MTLTexture> original=textures[jobs[n].index],large=loaded[n];
+        if(!large || large.width!=original.width*4 || large.height!=original.height*4)continue;
+        auto &item=found[jobs[n].index];
+        (jobs[n].outline?item.outline:item.colors)=large;
     }
+    for(auto it=found.begin();it!=found.end();)
+        it=it->second.colors && (it->second.outline || !cutouts.count(it->first))?std::next(it):found.erase(it);
     return found;
+}
+
+// Colors and outline of each cutout become one picture with all its mip levels.
+static std::map<NSUInteger,id<MTLTexture>> rallyBases(const std::map<NSUInteger,RallyEnlarged> &enlarged,
+          id<MTLCommandBuffer> command,id<MTLLibrary> library,id<MTLDevice> device) {
+    std::map<NSUInteger,id<MTLTexture>> bases;
+    std::vector<id<MTLTexture>> joined;
+    id<MTLComputeCommandEncoder> encoder=nil;
+    for(const auto &[index,large]:enlarged){
+        if(!large.outline){bases[index]=large.colors;continue;}
+        if(!encoder){
+            id<MTLFunction> function=[library newFunctionWithName:@"rallyCutout"];
+            id<MTLComputePipelineState> pipeline=function?[device newComputePipelineStateWithFunction:function error:nil]:nil;
+            if(!pipeline || !(encoder=[command computeCommandEncoder]))break;
+            [encoder setComputePipelineState:pipeline];
+        }
+        const NSUInteger w=large.colors.width,h=large.colors.height;
+        auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:YES];
+        d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+        d.storageMode=MTLStorageModePrivate;
+        id<MTLTexture> both=[device newTextureWithDescriptor:d];
+        if(!both)continue;
+        [encoder setTexture:large.colors atIndex:0];[encoder setTexture:large.outline atIndex:1];[encoder setTexture:both atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        bases[index]=both;joined.push_back(both);
+    }
+    [encoder endEncoding];
+    if(!joined.empty()){
+        auto blit=[command blitCommandEncoder];
+        for(id<MTLTexture> picture:joined)[blit generateMipmapsForTexture:picture];
+        [blit endEncoding];
+    }
+    return bases;
 }
 
 // The scene loader runs on its own queue. Only publish the replacement
@@ -117,6 +162,7 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
     NSArray *metadata=scene[@"textures"];
     std::map<NSUInteger,ChinaRole> requests;
     std::set<NSUInteger> grained;       // the screen adds the finest detail to these
+    std::set<NSUInteger> cutouts;       // drawn with an outline
     auto visit=[](const Batch &b,const auto &fn){
         fn(b.texture);
         for(NSInteger i:b.animationTextures)fn(i);
@@ -132,6 +178,7 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
             auto role=rallyWorldRole(track,item[@"picture_sha256"],b);
             if(role!=ChinaRole::None)requests.emplace(index,role);
             if(b.grain>=0)grained.insert(index);
+            if(b.alphaTest>0)cutouts.insert(index);
         });
     }
     if(requests.empty())return {};
@@ -168,10 +215,10 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
     auto kernel=[library newFunctionWithName:@"rallyMaterial"];
     if(!kernel)return {};
     auto pipeline=[queue.device newComputePipelineStateWithFunction:kernel error:nil];
-    const auto enlarged=rallyEnlarged(metadata,requests,textures,queue.device);
-    result.enlarged=enlarged.size();
     auto command=[queue commandBuffer];
     if(!pipeline || !command)return {};
+    const auto enlarged=rallyBases(rallyEnlarged(metadata,requests,cutouts,textures,queue.device),command,library,queue.device);
+    result.enlarged=enlarged.size();
     auto encoder=[command computeCommandEncoder];
     if(!encoder)return {};
     [encoder setComputePipelineState:pipeline];

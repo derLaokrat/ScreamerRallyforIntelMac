@@ -448,6 +448,14 @@ fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms 
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,u.conditions),1.f);
 }
 
+// A private pack brings a cutout as two pictures: its colors, which go on below
+// the see-through parts, and its outline.
+kernel void rallyCutout(texture2d<float> colors [[texture(0)]],texture2d<float> outline [[texture(1)]],
+        texture2d<float, access::write> output [[texture(2)]],uint2 gid [[thread_position_in_grid]]) {
+    if(gid.x<output.get_width() && gid.y<output.get_height())
+        output.write(float4(colors.read(gid).rgb,outline.read(gid).r),gid);
+}
+
 // Material roles correspond to ChinaMaterials.inc. Generate in private GPU
 // memory from the player's current bank. No scene data is saved by this pass.
 constexpr sampler atlas(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);

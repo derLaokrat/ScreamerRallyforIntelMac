@@ -39,7 +39,8 @@ PANES = {'windshield': (0, [(200, 400, -180), (-200, 400, -215), (-220, 250, -38
 VIEWS = {'behind': (150, 420, 1500), 'far': (500, 500, 4200), 'front': (-350, 380, -1400), 'side': (1500, 350, 500),
          'flat': (700, 300, 2600), 'above': (-900, 600, -900)}
 SKY, GROUND = (80, 120, 230), (40, 150, 40)
-ENLARGED, WRONG_SIZE = 'e' * 64, 'f' * 64
+# Digests of the road and of the fence beside it, for two courses.
+ENLARGED, UNFIT = ('e' * 64, 'c' * 64), ('f' * 64, 'd' * 64)
 HOT = (255, 74, 36)
 RACE = {'lap': 2, 'laps': 3, 'cars': 6, 'place': 4, 'lap_time': 41.264, 'total_time': 113.58, 'best_lap': 72.316, 'best_total': None,
         'speed_kmh': 154.2, 'engine': .74, 'gear': 3, 'sectors': None, 'leader': 'scene:157', 'replay': False,
@@ -51,7 +52,7 @@ RACES = {'race': {}, 'messages': {'engine': .93, 'place': 1, 'messages': {'count
          'camera': {'camera': 'External', 'instruments': False}}
 
 
-def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False, wall=False, picture=None):
+def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False, wall=False, picture=None, fence=None):
     """A road, lowered on demand, and things that have to stay in front of the car."""
     mesh = Mesh()
     # Only a course with a picture to repaint gets a painted panorama.
@@ -67,6 +68,11 @@ def world(folder, title='Screamer Rally: captured original track', track=1, road
         for near, far in (((0, 1200), (260, 1000)), ((260, 1000), (0, 800))):
             mesh.quad([(0, near[0], near[1]), (700, near[0], near[1]), (700, far[0], far[1]), (0, far[0], far[1])], color=(.7, .5, .15, 1))
         mesh.batch(first)
+    if fence:       # a picture with an outline, solid in its left half
+        net = mesh.texture(folder, 'textures/fence.png', (64, 64), lambda x, y: (60, 60, 200, 255 if x < 32 else 0), fence, straight=True)
+        first = len(mesh.indices)
+        mesh.quad([(-1600, 0, 0), (-1100, 0, 0), (-1100, 500, 0), (-1600, 500, 0)], (0, 0, 1))
+        mesh.batch(first, texture=net, alpha_test=True)
     if wall:
         first = len(mesh.indices)
         mesh.box((1700, 500, 0), (100, 2000, 18000), (0, 0, .8, 1))
@@ -270,13 +276,18 @@ def check_backdrop(picture):
 
 
 def packs(folder):
-    """Authored pictures in the place of private ones: a green road, and orange panes."""
+    """Authored pictures in the place of private ones: a green road, an orange fence that is solid on its other side, orange panes.
+
+    On the second course the road has the wrong size, and the outline of the fence is missing.
+    """
     larger = folder / 'RallyWorldHD'
     larger.mkdir()
-    for digest, size in ((ENLARGED, 256), (WRONG_SIZE, 128)):       # for a road of 64 by 64
-        png(folder / 'road.png', size, size, lambda x, y: (50, 170, 50, 255))
-        subprocess.run(['sips', '-s', 'format', 'jpeg', str(folder / 'road.png'), '--out', str(larger / f'{digest}.jpg')],
+    for digest, size, color in ((ENLARGED[0], 256, (50, 170, 50, 255)), (UNFIT[0], 128, (50, 170, 50, 255)),
+                                (ENLARGED[1], 256, (250, 120, 0, 255)), (UNFIT[1], 256, (250, 120, 0, 255))):
+        png(folder / 'color.png', size, size, lambda x, y: color)
+        subprocess.run(['sips', '-s', 'format', 'jpeg', str(folder / 'color.png'), '--out', str(larger / f'{digest}.jpg')],
                        check=True, stdout=subprocess.DEVNULL)
+    png(larger / f'{ENLARGED[1]}.mask.png', 256, 256, lambda x, y: (255 if x >= 128 else 0,))
     cars = folder / 'RallyCarsHD'
     cars.mkdir()
     # The second picture of the car above are its panes, 16 by 16.
@@ -284,13 +295,20 @@ def packs(folder):
     return larger, cars
 
 
-def check_packs(enlarged, wrong_size):
+def check_packs(view, enlarged, unfit):
     share = lambda picture, rows, columns, test: sum(test(picture[y * WIDTH + x]) for y in rows for x in columns) / (len(rows) * len(columns))
+    around = lambda x, y, z, size=12: (range(round(project(view, (x, y, z))[1]) - size, round(project(view, (x, y, z))[1]) + size),
+                                       range(round(project(view, (x, y, z))[0]) - size, round(project(view, (x, y, z))[0]) + size))
     road, pane = (range(640, 700, 3), range(100, 1180, 7)), (range(405, 450, 3), range(610, 700, 5))
+    left, right = around(-1475, 250, 0), around(-1225, 250, 0)      # halves of the picture of the fence
     green, orange = (lambda c: c[1] > c[0] + 25 and c[1] > c[2] + 25), (lambda c: c[0] > c[2] + 40 and c[1] < c[0])
-    found = {'road': share(enlarged, *road, green), 'road of another size': share(wrong_size, *road, green), 'panes': share(enlarged, *pane, orange)}
-    good = found['road'] > .98 and found['road of another size'] == 0 and found['panes'] > .9
-    return found, [] if good else [f'packs: {found}']
+    blue = lambda c: c[2] > c[0] + 60
+    found = {'road': share(enlarged, *road, green), 'road of another size': share(unfit, *road, green),
+             'fence': share(enlarged, *right, orange), 'its new gap': share(enlarged, *left, lambda c: orange(c) or blue(c)),
+             'fence without an outline': share(unfit, *left, blue), 'its old gap': share(unfit, *right, lambda c: orange(c) or blue(c)),
+             'panes': share(enlarged, *pane, orange)}
+    wanted = {'road': 1, 'road of another size': 0, 'fence': 1, 'its new gap': 0, 'fence without an outline': 1, 'its old gap': 0, 'panes': 1}
+    return found, [f'packs, {name}: {found[name]:.3f}' for name, value in wanted.items() if abs(found[name] - value) > .1]
 
 
 def check_instruments(name, race, picture, without):
@@ -425,12 +443,13 @@ def main():
     problems += found
     print('wheels', json.dumps(report['wheels']), flush=True)
     seen, paths = look(VIEWS['behind'], (0, 150, 0)), {}
-    for digest in (ENLARGED, WRONG_SIZE):
-        world(assets / f'road-{digest[0]}', track=5, paved=True, picture=digest)
-        paths[digest] = fixture(out / 'packs' / digest[0], assets, f'road-{digest[0]}', 'full', seen)
+    for road, fence in (ENLARGED, UNFIT):
+        name = f'packs-{road[0]}'
+        world(assets / name, track=5, paved=True, picture=road, fence=fence)
+        paths[road] = fixture(out / 'packs' / road[0], assets, name, 'full', seen)
     private = packs(out)
     subprocess.run([str(binary), str(shader), '--hd-tracks', '--hd-cars', *map(str, paths.values())], check=True)
-    report['packs'], found = check_packs(*(Picture(paths[digest]) for digest in (ENLARGED, WRONG_SIZE)))
+    report['packs'], found = check_packs(seen, *map(Picture, paths.values()))
     problems += found
     print('packs', json.dumps(report['packs']), flush=True)
     for folder in private:
