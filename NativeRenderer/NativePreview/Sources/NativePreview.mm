@@ -27,6 +27,7 @@ using simd::float2; using simd::float3; using simd::float4; using simd::float4x4
 #include "S1Palette.hpp"
 #include "SpareGraphics.inc"
 #include "RaceHud.hpp"
+#include "MenuHud.hpp"
 #include "RallyShape.hpp"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
@@ -272,6 +273,7 @@ struct LiveFrame {
     std::vector<HudLayer> hudLayers;uint64_t hudSequence=0;
     // Only while the bridge leaves the original overlay out for the app's own.
     std::optional<RaceHud::Values> raceHud;std::string raceLeader;
+    std::optional<MenuHud::Values> menu;    // a page that the app draws instead of the original one
     NSString *skyPath=nil;std::string skyKind="rally";float skyCenterY=260,skyViewLastY=400;bool skyEnabled=false;float3 skyGround={0,0,0},skyFlat={0,0,0};
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
     std::set<std::string> rearHidden;
@@ -303,7 +305,8 @@ static CGSize synchronizeGameDrawable(MTKView *view) {
 
 
 static double nowSeconds() { return CACurrentMediaTime(); }
-static bool nativeMode(const std::string &mode) { return mode=="race"||mode=="attract"; }
+// "stage" is a car on show in a menu.
+static bool nativeMode(const std::string &mode) { return mode=="race"||mode=="attract"||mode=="stage"; }
 static NSString *applicationTitle() {
     id title=NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"];
     return [title isKindOfClass:NSString.class]&&[title length] ? title : @"Screamer Metal";
@@ -550,6 +553,7 @@ static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool squ
 
 #include "RallyScenery.inc"
 #include "RaceHud.inc"
+#include "MenuHud.inc"
 #include "RallyCars.inc"
 
 // The optional private pack stores straight RGBA by original texture digest.
@@ -924,6 +928,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.hudComplete=[hud[@"complete"] boolValue]&&anyOverlay;
         frame.hudPrimaryValidated=[hud[@"primary_hud_validated"] boolValue]&&anyOverlay;
     }
+    if(frame.rally)frame.menu=menuFromJSON(j[@"menu"]);
     NSDictionary *camera=j[@"camera"];
     const bool rally=frame.rally &&
                      [j[@"is_split_screen"] isEqual:@NO] && [j[@"is_attract"] isEqual:@NO] &&
@@ -1073,6 +1078,8 @@ struct State {
     bool hdAAActive=false,hdInterfaceActive=false;
     id<MTLRenderPipelineState> overlayPipeline,skyPipeline,dashboardPipeline;
     RaceInstruments race;
+    MenuPages pages;
+    bool pagesActive=false;
     id<MTLDepthStencilState> depthState;
     id<MTLDepthStencilState> blendDepthState;
     id<MTLDepthStencilState> flatDepthState;
@@ -1215,6 +1222,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
 - (void)updateFramebuffer:(const LiveFrame &)frame;
 - (void)updateOverlays:(const LiveFrame &)frame;
 - (void)requestLiveAssets:(const LiveFrame &)frame;
+- (void)requestPainting:(const MenuHud::Values &)menu;
 - (void)stopSession;
 - (void)renderDrawable:(id<CAMetalDrawable>)drawable inView:(MTKView *)view callbackAt:(double)begin drawableWait:(double)wait;
 - (void)setForeground:(BOOL)active;
@@ -1526,6 +1534,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         MTLRenderPipelineDescriptor *pass=[fp copy];
         pass.vertexFunction=[library newFunctionWithName:@"raceHudVertex"];pass.fragmentFunction=[library newFunctionWithName:@"raceHudFragment"];
         if(pass.vertexFunction && pass.fragmentFunction)s.race.pipeline=[s.device newRenderPipelineStateWithDescriptor:pass error:nil];
+        pass=[fp copy];pass.fragmentFunction=[library newFunctionWithName:@"menuPictureFragment"];
+        if(pass.fragmentFunction)s.pages.picture=[s.device newRenderPipelineStateWithDescriptor:pass error:nil];
+        pass.fragmentFunction=[library newFunctionWithName:@"menuBackdropFragment"];pass.colorAttachments[0].blendingEnabled=NO;
+        if(pass.fragmentFunction)s.pages.backdrop=[s.device newRenderPipelineStateWithDescriptor:pass error:nil];
     }
     fp.fragmentFunction=[library newFunctionWithName:@"dashboardSideFragment"];
     s.dashboardPipeline=[s.device newRenderPipelineStateWithDescriptor:fp error:&error];
@@ -1751,6 +1763,22 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         publish(texture);
     }catch(const std::exception &){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;}
 }
+- (void)requestPainting:(const MenuHud::Values &)menu {
+    // Decoding one takes a while. The last one stays until the next is ready.
+    State &s=*state;
+    const auto next=MenuPages::behind(menu.track,menu.night);
+    NSString *name=[NSString stringWithFormat:@"%d/%d",menu.track,menu.night];
+    if([s.pages.wanted isEqual:name])return;
+    s.pages.wanted=name;
+    id<MTLDevice> device=s.device;__weak PreviewRenderer *weakSelf=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
+        id<MTLTexture> art=rallyTile(next.name,[[MTKTextureLoader alloc] initWithDevice:device],false);
+        dispatch_async(dispatch_get_main_queue(),^{
+            PreviewRenderer *r=weakSelf;
+            if(r && art && [r->state->pages.wanted isEqual:name])r->state->pages.show(art,next);
+        });
+    }});
+}
 - (void)requestLiveAssets:(const LiveFrame &)frame {
     State &s=*state;
     // Record every selection, including a return to the already loaded bank.
@@ -1898,12 +1926,19 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if(![epoch isEqual:s.liveEpoch]){[self releaseInput];s.liveEpoch=epoch;[s.pressCounts removeAllObjects];[self publishInput];}
         [self updateFramebuffer:latest];[self updateOverlays:latest];
         if(latest.rally && !s.originalView)s.race.prepare(s.device,target.width,target.height);
+        if(latest.menu && s.race.ready()){
+            if(s.pages.backdrop && s.pages.picture)s.pages.canvas.prepare(s.device,MenuHud::fonts(),target.width,target.height);
+            [self requestPainting:*latest.menu];
+        }
         s.liveAssetsReady=assetsMatch&&latest.hasCamera&&nativeMode(latest.mode)&&s.liveAge<.5&&s.livePoseAge<.15;
-        s.liveNotice=!latest.rendererNotice.empty()?[NSString stringWithUTF8String:latest.rendererNotice.c_str()]:
+        // A page that is up already says what the game is doing.
+        s.liveNotice=latest.menu && s.race.ready() && s.pages.ready()?nil:!latest.rendererNotice.empty()?[NSString stringWithUTF8String:latest.rendererNotice.c_str()]:
             latest.rally&&s.liveAssetLoading?@"Preparing the HD view…":nil;
         s.livePartialHud=!latest.hudComplete&&latest.hudPrimaryValidated&&s.allowPartialHud;
         s.cullBackFaces=latest.cullBackFaces;s.diagnosticCapture=latest.diagnosticCapture;
-        s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&(latest.hudComplete||s.livePartialHud||s.liveSceneOnly)&&s.hudLayersReady&&s.hudTextures.count==latest.hudLayers.size()&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
+        const bool complete=latest.mode=="stage"?latest.menu && s.race.ready() && s.pages.ready():
+            (latest.hudComplete||s.livePartialHud||s.liveSceneOnly)&&s.hudLayersReady&&s.hudTextures.count==latest.hudLayers.size();
+        s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&complete&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
         if(latest.split && (!hdTracksRequested || liveSamples.empty() || target.height<2))s.liveNative=false;
         s.projection=latest.projection;if(s.liveAge>.75&&s.inputFocused)[self releaseInput];
     }else {s.liveNative=false;s.liveAssetsReady=false;s.requestedAssets=nil;preparedAssets=nil;}
@@ -1926,6 +1961,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                                 !s.livePath || s.liveNative,s.liveSceneOnly,target.width,target.height);
     s.hdInterfaceActive=plan.interface && s.livePath && s.framebufferTexture &&
         (s.liveNative ? s.hdOverlay!=nil : s.hdMenu!=nil);
+    // A page over a race is its pause. A loading page gives way to the race.
+    const bool pages=s.livePath && latest.menu && !s.originalView && s.race.ready() && s.pages.ready();
+    const bool stage=pages && s.liveNative && latest.mode=="stage";
+    s.pagesActive=pages && (stage || !s.liveNative);
+    const bool pausing=pages && s.liveNative && latest.menu->screen=="pause";
     s.hdAAActive=false;
     id<MTLTexture> worldTarget=target;
     if(plan.antialias && s.hdResolve){
@@ -2125,7 +2165,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         id<MTLTexture> reflectionSky=nil;
         float reflectionBank=0.f;
         if(!rear){s.skyActive=false;s.hdSkyActive=false;}
-        if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
+        if(stage){
+            [e setDepthStencilState:s.flatDepthState];
+            s.pages.drawBackdrop(e,s.skySampler,s.whiteTexture,target.width,target.height);
+        }else if((s.liveNative&&latest.hasSky)||s.conditionsApplied){
             [e setRenderPipelineState:s.skyPipeline];[e setDepthStencilState:s.flatDepthState];[e setCullMode:MTLCullModeNone];
             [e setFragmentSamplerState:s.skySampler atIndex:0];
             [e setFragmentTexture:s.skyTexture?:s.whiteTexture atIndex:1];
@@ -2423,11 +2466,16 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 quad(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,(float4){0,0,1,1});
             }
             s.race.parts=0;
-            if(latest.raceHud && s.race.pipeline && s.race.glyphs && !s.splitActive){
+            if(latest.raceHud && s.race.pipeline && s.race.canvas.glyphs && !s.splitActive){
                 auto values=*latest.raceHud;
                 for(const auto &rect:latest.hud)values.mirror|=isRearView(rect);
                 s.race.draw(e,s.device,std::move(values),w,h);
             }
+            if(stage || pausing)s.pages.draw(e,s.device,s.race.pipeline,nil,*latest.menu,stage,w,h);
+        }
+        else if(!s.liveNative && pages){
+            s.pages.drawBackdrop(e,s.skySampler,s.whiteTexture,w,h);
+            s.pages.draw(e,s.device,s.race.pipeline,s.framebufferTexture,*latest.menu,false,w,h);
         }
         else if(!s.liveNative){
             float scale=std::min(w/sourceW,h/sourceH),cw=sourceW*scale,ch=sourceH*scale;
@@ -2550,7 +2598,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if (nowSeconds()-state->lastTitle>1) {
             state->lastTitle=nowSeconds();NSDictionary *m=[self metrics];
             NSString *title=state->livePath?applicationTitle():state->sceneName;
-            if(state->livePath&&!state->liveNative)view.window.title=[NSString stringWithFormat:@"%@ — Original view",title];
+            if(state->livePath&&state->pagesActive)view.window.title=title;
+            else if(state->livePath&&!state->liveNative)view.window.title=[NSString stringWithFormat:@"%@ — Original view",title];
             else view.window.title=[NSString stringWithFormat:@"%@ — Metal • %.1f FPS • %lux%lu%@",title,[m[@"recent_presented_fps"] doubleValue],(unsigned long)state->renderWidth,(unsigned long)state->renderHeight,
                                     spareGraphicsInUse?[@" • " stringByAppendingString:state->device.name]:@""];
             if(state->livePath&&state->reportPath)[self writeMetrics:m];
@@ -2605,7 +2654,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"s1_reflection_triangles"]=@(s.reflectionTriangles);result[@"s1_reflection_batches_drawn"]=@(s.reflectionDraws);
     result[@"weather_mirror_active"]=@(s.mirrorActive);
     result[@"race_instruments"]=@{@"wanted":@(s.race.wanted),@"ready":@(s.race.ready()),@"parts_drawn":@(s.race.parts),
-        @"glyph_sheets":@(s.race.builds),@"scale":@(s.race.sheet.scale)};
+        @"glyph_sheets":@(s.race.canvas.builds),@"scale":@(s.race.canvas.sheet.scale)};
+    result[@"menu_pages"]=@{@"ready":@(s.pages.ready()),@"active":@(s.pagesActive),@"parts_drawn":@(s.pages.parts),@"paintings":@(s.pages.paintings),@"glyph_sheets":@(s.pages.canvas.builds)};
     result[@"sky_active"]=@(s.skyActive);result[@"hud_alpha_layers"]=@(s.hudTextures.count);result[@"backface_culling"]=@(s.cullBackFaces);result[@"game_aspect_ratio"]=s.renderHeight?@((double)s.renderWidth/s.renderHeight):@0;
     result[@"original_game_view_selected"]=@(s.originalView);result[@"partial_hud_opt_in"]=@(s.allowPartialHud);result[@"hud_coverage"]=s.liveNative&&s.livePartialHud?@"primary-instruments-only":@"complete-or-not-active";result[@"gpu_errors"]=@(s.gpuErrors);if(s.lastGpuError)result[@"last_gpu_error"]=s.lastGpuError;result[@"render_width"]=@(s.renderWidth);result[@"render_height"]=@(s.renderHeight);result[@"render_4k_selected"]=@(s.render4K);result[@"widescreen_selected"]=@(s.widescreen);result[@"extended_distance_selected"]=@(s.extendedDistance);result[@"active_far_plane"]=@(s.activeFarPlane);if(s.drawableWidth){result[@"drawable_width"]=@(s.drawableWidth);result[@"drawable_height"]=@(s.drawableHeight);}
     if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}

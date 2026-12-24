@@ -25,12 +25,14 @@ import uuid
 
 sys.dont_write_bytecode=True
 
-from asset_jobs import AssetJobs, live_parts
+from asset_jobs import AssetJobs, ShowJob, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
 from live_mirror import LiveMirror, FOLLOWED, HEIGHT, MODE, MIRROR_SIZE
 from live_display import DISPLAY_MAX_AGE_NS, fresh_display
+import menu_state
 import original_draw_distance
 import race_hud
+import show_stage
 import sky_state
 from hud_layers import HudPublisher, MIRROR
 from overlay_api import paired_display
@@ -52,6 +54,8 @@ MAX_CLOCK_INTERVAL_NS=150_000_000
 # Observed at 0x1436DC in an original two-player China race (two stacked views).
 SPLIT_SCREEN=0x40
 NOTICE_AFTER=3.
+COUNTDOWN_SHOWN=3.      # seconds of a race in which its loading page may still be up
+MENU_LOADS=2.           # a page stays this long while the original changes over or loads
 SPLIT_ROWS=200
 
 
@@ -137,6 +141,7 @@ class PoseFeed:
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
         self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
+        self.menus=menu_state.Menus(layout)
         self.lap_lengths=[]
         self.visibility=ViewVisibility(RAM_SIZE)
         self.mirror=None
@@ -177,6 +182,7 @@ class PoseFeed:
         result += sky_state.ranges(self.layout)
         result += original_draw_distance.ranges(self.layout,'screamerrally')
         result += race_hud.ranges(self.layout)
+        if self.last_phase!="race":result += self.menus.ranges()
         # Two readers may start at the same address. The longer range serves both.
         longest={}
         for address,size in result:longest[address]=max(size,longest.get(address,0))
@@ -256,6 +262,12 @@ class PoseFeed:
         if not all(math.isfinite(value) for value in (real_clock,simulation_clock)):
             raise SnapshotError("Non-finite live game clocks")
         sample_ns=sample_time_ns(info,before,after)
+        menu=None
+        if phase=="menu":
+            if self.last_phase=="race":
+                self.last_phase=None        # its variables come with the next reading
+                raise NotReady("The race has given way to a menu")
+            if "stack" in info:menu=self.menus.read(data,integer(info["stack"]["address"]))
         # Pauses/non-wait phases can yield no accepted reads. Their wall time
         # must not dilute the rate after resuming. Within a contiguous segment
         # retain the entire elapsed interval, including ordinary poll jitter.
@@ -282,7 +294,7 @@ class PoseFeed:
                "guest_tick":pending,"real_clock":real_clock,"simulation_clock":simulation_clock,
                "frame_clock_bits":clocks.hex(),
                "consistency":"atomic-cpu-step-at-frame-wait" if self.api.native_batch else "before-after-wait-and-clock-guard",
-               "camera":None,"mirror_camera":None,"instances":[],"hidden_instance_ids":[]}
+               "menu":menu,"camera":None,"mirror_camera":None,"instances":[],"hidden_instance_ids":[]}
         player=struct.unpack("<I",data[a["player_index"]])[0]
         value["animation_clock"] = struct.unpack("<I", data[self.layout.link(ANIMATION_CLOCK, 4)])[0] & 0xffff
         value["sky"]=sky_state.state(self.layout,data)
@@ -368,6 +380,12 @@ class PoseFeed:
                 value["camera"]=None
         return value
 
+    def idle(self):
+        """Loading and pausing finish no frames, but a few words tell them apart."""
+        if not self.api.native_batch:return None
+        data,_=self.api.batch(menu_state.idle_ranges(self.layout),self.helper,wait=False)
+        return menu_state.idle(self.layout,data)
+
     def capture_race(self,value):
         before=now_ns()
         if self.api.native_batch is not False:
@@ -428,6 +446,8 @@ class Session:
         self.input_error=None;self.input_thread=None
         self.layout=self.feed=None;self.layout_signature=None
         self.jobs=AssetJobs(args.cache_root,args.extractor_dir,getattr(args,"game_root",None))
+        self.show=ShowJob(args.cache_root,getattr(args,"game_root",None))
+        self.shown=(None,0.);self.menu_sample=0;self.page=None
         self.assets=None;self.race_epoch=None;self.scene_key=None;self.previous_phase="loading"
         self.scene_owner=None;self.scene_cache_generation=None;self.capture_pending=False
         self.previous_attract=True
@@ -512,6 +532,43 @@ class Session:
                            or now-self.frame["capture_ns"]>=DISPLAY_MAX_AGE_NS//2):
             self.poll_frame(time.monotonic())
 
+    def note_page(self,pose):
+        """Between two menus the original flies letters around or fades. Keep the last page meanwhile."""
+        menu=pose.get("menu")
+        if pose["status"]!="menu" or not menu:return
+        now=pose["sample_monotonic_ns"]
+        if menu["screen"]!="picture":self.page=(menu,now)
+        elif self.page and now-self.page[1]<MENU_LOADS*1e9:pose["menu"]=self.page[0]
+        else:self.page=None
+
+    def note_idle(self):
+        """Without finished frames: a race that is paused, or one that is loading.
+
+        A paused race stands still. Its last pose therefore stays the current one
+        for as long as the original shows its pause menu, which the app replaces.
+        """
+        pose=self.last_pose
+        if not pose or not self.wait_missed or not self.input.own_instruments:return
+        now=now_ns();status=pose.get("status");menu=pose.get("menu")
+        finished=pose.get("frame_monotonic_ns",pose["sample_monotonic_ns"])
+        changes={}
+        if status=="race":
+            if not pose.get("race_hud") or pose["flags"]&(SPLIT_SCREEN|0x80):return
+            state=self.feed.idle()
+            if isinstance(state,dict):menu=state;finished=now
+            elif not menu:return
+            elif now-finished>150_000_000:
+                # Restart and exit leave the pause for a while without any frames.
+                menu=menu_state.loading(dict(track=pose.get("track_id")))
+                changes=dict(status="menu",camera=None,race_hud=None)
+        elif status=="menu":
+            if self.feed.idle()=="loading":menu=menu_state.loading(menu)
+            elif now-finished>MENU_LOADS*1e9:menu=menu_state.picture()
+            else:return
+        else:return
+        self.last_pose=dict(pose,menu=menu,sample_monotonic_ns=now,frame_monotonic_ns=finished,**changes)
+        self.pose_sequence+=1
+
     def note_error(self,now):
         """Remember how long a problem has kept the scene away, and log it once."""
         if not self.last_error:
@@ -532,6 +589,18 @@ class Session:
         if not self.assets or self.assets["epoch"]!=self.race_epoch:return "Preparing the HD view\u2026"
         return None
 
+    def stage(self,menu,now):
+        """The cars for the menus, and the scene of a page that shows one of them."""
+        assets=self.show.poll()
+        if not assets:return {}
+        car=menu.get("stage")
+        if car is None:
+            self.shown=(None,0.)
+            return dict(assets=assets)
+        if self.shown[0]!=car:self.shown=(car,now)
+        return dict(assets=assets,mode="stage",camera=show_stage.camera(bool(menu.get("across") or menu.get("choices"))),
+                    instances=show_stage.poses(self.show.cars,car,(now-self.shown[1])/1e9),hidden_instance_ids=[],sky=None)
+
     def state(self,pose=None):
         now=now_ns();pose=pose or self.last_pose or {}
         phase=pose.get("status","loading" if self.layout else "offline")
@@ -550,6 +619,17 @@ class Session:
         # The app replaces the original overlay only while it asks for that, and
         # only with values: without them everything stays in the picture.
         own_instruments=bool(self.input.own_instruments and not split and pose.get("race_hud"))
+        # The same for the menus. Films, the demonstration and pages that nobody
+        # has decoded appear as they are, in a frame of their own.
+        menu=None
+        if self.input.own_instruments and not split:
+            if pose.get("status")=="race" and not attract:
+                # The countdown hides that the HD view may still be on its way.
+                # The app leaves this page as soon as it can show the race.
+                menu=pose.get("menu") if phase=="race" else None
+                if not menu and 0<=pose.get("real_clock",-1)<COUNTDOWN_SHOWN and not self.jobs.error:
+                    menu=menu_state.loading(dict(track=pose.get("track_id")))
+            elif phase in ("menu","loading","attract"):menu=pose.get("menu") or menu_state.picture()
         assets=dict(self.assets) if ready else None
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))
@@ -562,7 +642,7 @@ class Session:
                "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"is_split_screen":split,"race_flags":pose.get("flags"),
                "diagnostic_native_attract":self.diagnostic_native_attract,
                "race_state":pose.get("race_state"),"player_telemetry":pose.get("player_telemetry"),
-               "race_hud":pose.get("race_hud") if ready and own_instruments else None,
+               "race_hud":pose.get("race_hud") if ready and own_instruments else None,"menu":menu,
                "camera_mode":pose.get("camera_mode"),"mirror_camera":pose.get("mirror_camera"),
                "second_camera":pose.get("second_camera") if split and ready else None,
                "animation_clock":pose.get("animation_clock", 0),
@@ -581,6 +661,12 @@ class Session:
                           "observed_clock_transitions_hz":self.feed.clock_transitions/(self.feed.active_race_ns/1e9) if self.feed and self.feed.active_race_ns else 0},
                "renderer_notice":self.notice(ready,pose),
                "asset_error":self.jobs.error,"error":self.last_error}
+        if menu and phase in ("menu","loading","attract"):
+            # Menus are always of this moment, and the app wants time to go on
+            # when a race with its slightly older pose follows.
+            value.update(self.stage(menu,now),sample_monotonic_ns=now)
+            self.menu_sample=now
+        elif 0<self.menu_sample-value["sample_monotonic_ns"]<100_000_000:value["sample_monotonic_ns"]=self.menu_sample
         # These flags only allow the renderer to leave its last presentation
         # untouched. Never renew the timestamp, assets or HUD of a stale pose.
         waiting_for_race=(not ready and pose.get("status")=="race" and self.api.frame_sync
@@ -624,7 +710,7 @@ class Session:
         """A heartbeat cannot retimestamp the same completed simulation state."""
         old=self.last_pose or {}
         keys=("frame_clock_bits","status","flags","scene_key","camera_owner","cache_generation",
-              "camera_mode","mirror_enabled","hidden_instance_ids","mirror_camera",
+              "menu","camera_mode","mirror_enabled","hidden_instance_ids","mirror_camera",
               "second_owner","second_camera")
         changed=(any(pose.get(key)!=old.get(key) for key in keys)
                  or bool(pose.get("camera"))!=bool(old.get("camera")))
@@ -650,6 +736,7 @@ class Session:
         return changed
 
     def handle_pose(self,pose,now):
+        self.note_page(pose)
         attract=bool(pose.get("flags",0)&0x80)
         split=bool(pose.get("flags",0)&SPLIT_SCREEN)
         paired=split and bool(pose.get("second_owner")) and not attract
@@ -698,6 +785,10 @@ class Session:
                 except NotReady:
                     if self.feed and self.feed.cache_generation!=self.scene_cache_generation:
                         self.assets=None
+                    try:
+                        if self.feed:self.note_idle()
+                    except (NotReady,OSError,ValueError,KeyError,TypeError):
+                        pass        # only a nicer picture was at stake
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     self.last_error=str(error)
                 self.note_error(now)
@@ -710,7 +801,7 @@ class Session:
         finally:
             self.stop=True
             if self.input_thread:self.input_thread.join(timeout=1)
-            self.jobs.stop();self.seq+=1
+            self.jobs.stop();self.show.stop();self.seq+=1
             atomic_json(self.args.state,self.state())
 
 

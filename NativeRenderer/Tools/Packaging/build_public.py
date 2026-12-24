@@ -272,6 +272,8 @@ def source_proof():
               ROOT / 'NativePreview/Sources/RallyScenery.inc',
               ROOT / 'NativePreview/Sources/RaceHud.hpp',
               ROOT / 'NativePreview/Sources/RaceHud.inc',
+              ROOT / 'NativePreview/Sources/MenuHud.hpp',
+              ROOT / 'NativePreview/Sources/MenuHud.inc',
               ROOT / 'NativePreview/Sources/RallyShape.hpp',
               ROOT / 'NativePreview/Sources/RallyCars.inc',
               ROOT / 'NativePreview/Fonts/Manrope.ttf',

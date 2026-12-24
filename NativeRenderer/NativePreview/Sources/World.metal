@@ -621,6 +621,49 @@ fragment float4 rallyMenuFragment(FramebufferOut v [[stage_in]],texture2d<float>
     return float4(panel,1.f);
 }
 
+// ---- the menus -------------------------------------------------------------
+// The painting of a course fills the screen behind them. It has fewer pixels
+// than the screen, so it is enlarged with a cubic spline, and the page above it
+// gets its contrast from a shade at the left, the top and the bottom.
+struct MenuPainting { float4 part,look; };
+struct MenuBackdrop { float4 view;MenuPainting now,before; };
+static float3 menuSpline(texture2d<float> art,sampler wrap,float2 uv,float lod) {
+    const float2 size=float2(art.get_width(),art.get_height())/exp2(floor(lod));
+    const float2 p=uv*size-.5f,f=fract(p),base=floor(p);
+    const float2 w0=(1.f-f)*(1.f-f)*(1.f-f)/6.f,w1=(4.f-6.f*f*f+3.f*f*f*f)/6.f,w3=f*f*f/6.f,w2=1.f-w0-w1-w3;
+    const float2 a=w0+w1,b=w2+w3,lo=(base-.5f+w1/a)/size,hi=(base+1.5f+w3/b)/size;
+    return a.y*(a.x*art.sample(wrap,lo,level(lod)).rgb+b.x*art.sample(wrap,float2(hi.x,lo.y),level(lod)).rgb)
+          +b.y*(a.x*art.sample(wrap,float2(lo.x,hi.y),level(lod)).rgb+b.x*art.sample(wrap,hi,level(lod)).rgb);
+}
+static float3 menuPainting(texture2d<float> art,sampler wrap,constant MenuPainting &p,float2 at,float aspect) {
+    if(p.look.w<=0.f)return float3(.045f,.053f,.069f);
+    float2 uv;
+    if(p.part.z>=aspect)uv=float2(.5f+(at.x-.5f)*aspect/p.part.z,p.part.x+at.y*p.part.y);
+    else {
+        const float share=p.part.z/aspect;
+        uv=float2(at.x,p.part.x+p.part.y*((1.f-share)*p.part.w+at.y*share));
+    }
+    uv.x+=p.look.z;
+    const float light=p.look.x*(.62f+.38f*smoothstep(0.f,.55f,at.x))*(.70f+.30f*(1.f-smoothstep(.62f,1.02f,at.y)))*(.86f+.14f*smoothstep(-.05f,.35f,at.y));
+    return menuSpline(art,wrap,uv,p.look.y)*light;
+}
+fragment float4 menuBackdropFragment(FramebufferOut v [[stage_in]],constant MenuBackdrop &u [[buffer(0)]],
+                                     texture2d<float> now [[texture(0)]],texture2d<float> before [[texture(1)]],sampler wrap [[sampler(0)]]) {
+    float3 color=menuPainting(now,wrap,u.now,v.uv,u.view.x);
+    if(u.view.y<1.f)color=mix(menuPainting(before,wrap,u.before,v.uv,u.view.x),color,smoothstep(0.f,1.f,u.view.y));
+    // Half a step of noise, or the shades would show bands.
+    color+=(fract(52.9829189f*fract(dot(v.position.xy,float2(.06711056f,.00583715f))))-.5f)/255.f;
+    return float4(color,1.f);
+}
+// A piece of the original picture with round corners.
+struct MenuPicture { float4 rect,part,round; };
+fragment float4 menuPictureFragment(FramebufferOut v [[stage_in]],constant MenuPicture &u [[buffer(0)]],
+                                    texture2d<float> tex [[texture(0)]]) {
+    const float2 middle=.5f*u.rect.zw,q=abs(v.position.xy-u.rect.xy-middle)-middle+u.round.x;
+    const float cover=saturate(.5f-(length(max(q,0.f))+min(max(q.x,q.y),0.f)-u.round.x));
+    return float4(rallyInterface(tex,u.part.xy+v.uv*u.part.zw,false).rgb*cover,cover);
+}
+
 // Seven straight strokes in instrument coordinates. These are fixed scale
 // markings only. RPM, speed, units and gear are always supplied by the game.
 float dialGlyph(float2 p,int digit,float aa) {

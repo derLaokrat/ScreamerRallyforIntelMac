@@ -17,8 +17,11 @@ import sys
 import time
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'bridge'))
+sys.path[:0] = [str(Path(__file__).resolve().parents[2] / name) for name in ('bridge', 'Conditions')]
 from clock_shared import now_ns
+import menu_state
+import show_cars
+import show_stage
 
 IDENTITY = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 SPEED = 3000
@@ -231,6 +234,20 @@ def cars(folder, title, lights=False, large=False):
     mesh.write(folder, title, dynamic_instances=instances, effect_instances=effects, statistics={'car_instances': 6})
 
 
+def show(root):
+    """The authored cars on the stage that the menus show them on."""
+    cars(root / 'cars', 'Screamer Rally: original show cars')
+    path = root / 'cars/scene.json'
+    text = path.read_text()
+    for n in range(6):
+        text = text.replace(f'"scene:{157 + n}"', f'"show:{n}"')
+    scene = json.loads(text)
+    scene.update(effect_instances=[], batches=[batch for batch in scene['batches'] if 'effect' not in batch])
+    show_cars.turntable(scene, root / 'cars')
+    path.write_text(json.dumps(scene))
+    show_cars.empty_world(root / 'world')
+
+
 def china_digest(role):
     """The first original image that the renderer's table gives this role on China's course."""
     table = (Path(__file__).resolve().parents[1] / 'Sources/ChinaMaterials.inc').read_text()
@@ -245,6 +262,7 @@ def write_assets(root, track=2, large=False):
     cars(root / 'night/cars', 'Screamer Rally: original Night cars and light geometry', lights=True, large=large)
     png(root / 'sky.png', 256, 256, lambda x, y: (70 + y // 4, 120 + y // 3, 235, 255) if (x // 32 + y // 32) % 5 else (245, 245, 250, 255))
     png(root / 'night/sky.png', 256, 256, lambda x, y: (255, 255, 230, 255) if (x * 37 + y * 91) % 397 == 0 else (8, 10, 40 + y // 8, 255))
+    show(root / 'show')
 
 
 def hud(folder):
@@ -329,7 +347,42 @@ def poses(t, smoke, marks):
 SCRIPT = [(1.0, 'loading', None, 0, False), (3.0, 'menu', 'framebuffer', 0, False), (7.0, 'race', 'race', 2, False),
           (4.0, 'race', 'race', 2, True), (3.0, 'race', 'race', 1, False), (2.0, 'paused', 'framebuffer', 2, False),
           (1e9, 'race', 'race', 2, True)]
-SCRIPTS = {'whole': SCRIPT, 'race': SCRIPT[-1:], 'split': [(1e9, 'race', 'race', 2, 'split')]}
+
+
+def pages():
+    """One menu of every kind, as the bridge words them, but without a game behind them."""
+    track = lambda n: menu_state.TRACKS[n]
+    rows = lambda names, free=99: [{'text': name, 'locked': n >= free} for n, name in enumerate(names)]
+    keys = [menu_state.CHOOSE, menu_state.SELECT, menu_state.BACK]
+    names, cars_ = [course[0] for course in menu_state.TRACKS], [car[0] for car in menu_state.CARS]
+    facts = [{'label': 'Surface', 'value': track(1)[2]}, {'label': 'Difficulty', 'stars': 2}, {'label': 'Best time, 3 laps', 'value': '3:41.07', 'note': 'ABC'},
+             {'label': 'Best lap', 'value': menu_state.clock(0.)}]
+    parts = [{'label': label, 'value': str(n % 5 + 1), 'level': (n % 5 + 1) / 5} for n, (label, _) in enumerate(menu_state.PARTS)]
+    main = {'screen': 'main', 'title': 'Main menu', 'track': 5, 'night': True, 'selected': 1, 'hints': keys,
+            'cards': [{'icon': icon, 'text': text, 'note': note} for icon, text, note in menu_state.MODES]}
+    return [
+        main,
+        {'screen': 'tracks', 'title': 'Track', 'over': 'Arcade', 'track': 3, 'night': False, 'rows': rows(names, 3), 'selected': 1, 'facts': facts,
+         'picture': menu_state.PHOTO, 'hints': keys},
+        {'screen': 'cars', 'title': 'Car', 'over': 'Arcade', 'track': 4, 'night': False, 'stage': 1, 'rows': rows(cars_, 4), 'selected': 1,
+         'picture': menu_state.CAR, 'facts': menu_state.Menus.car_facts(1), 'hints': keys},
+        {'screen': 'garage', 'title': 'Car', 'over': 'Time attack', 'track': 6, 'night': False, 'stage': 3, 'rows': rows(cars_), 'selected': 3,
+         'across': True, 'facts': parts, 'hints': keys},
+        {'screen': 'settings', 'title': 'Settings', 'track': 1, 'night': True, 'rows': [{'text': label, 'value': values[0]} for label, values in menu_state.SETTINGS],
+         'selected': 2, 'hints': keys},
+        {'screen': 'name', 'title': 'Your name', 'track': 2, 'night': True, 'grid': {'cursor': 9, 'letters': ['A', 'B', 'C'], 'typed': 1}, 'hints': keys,
+         'dialog': {'text': 'Exit Screamer Rally?', 'options': ['Yes', 'No'], 'selected': 1}},
+        {'screen': 'scores', 'title': 'High scores', 'track': 0, 'night': True, 'choices': rows(['Total time', 'Arcade', '3 laps', 'Wales', 'Replay'], 4), 'choice': 3,
+         'table': {'rows': [[str(n + 1), 'ABC', cars_[n % 5], menu_state.clock(200 + n * 1.31)] for n in range(15)], 'selected': 5}, 'hints': keys},
+        menu_state.loading({'track': 5}),
+        menu_state.picture(),
+    ]
+
+
+PAUSE = {'screen': 'pause', 'title': 'Pause', 'rows': [{'text': text} for text in menu_state.PAUSE], 'selected': 1, 'hints': [menu_state.CHOOSE, menu_state.SELECT]}
+MENUS = [(4.0, 'menu', 'framebuffer', 0, False, page) for page in pages()] + [(6.0, 'race', 'race', 2, False), (4.0, 'race', 'race', 2, True, PAUSE),
+                                                                              (1e9, 'race', 'race', 2, True)]
+SCRIPTS = {'whole': SCRIPT, 'race': SCRIPT[-1:], 'split': [(1e9, 'race', 'race', 2, 'split')], 'menus': MENUS}
 
 
 def publish(assets, session, seconds, condition='day', script=SCRIPT):
@@ -339,6 +392,8 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
     pictures = {race: [frame(n, race) for n in range(6)] for race in (False, True)}
     track = json.loads((assets / 'world/scene.json').read_text())['sky']['track_id']
     effects = [pose['effect'] for pose in json.loads((assets / 'cars/scene.json').read_text())['effect_instances']]
+    exhibits = json.loads((assets / 'show/cars/scene.json').read_text())
+    exhibits = exhibits['dynamic_instances'] + exhibits['effect_instances']
     grey = {'enabled': False, 'kind': 'rally', 'ground_rgb': [189, 190, 189], 'flat_rgb': [189, 190, 189]}
     sky = {'enabled': True, 'kind': 'rally', 'ground_rgb': [64, 80, 48], 'flat_rgb': [0, 0, 0]}
     paths = lambda folder, picture: {'world_scene': str(assets / 'world/scene.json'), 'cars_scene': str(assets / folder / 'scene.json'),
@@ -351,7 +406,7 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
     epoch, started, sequence, shown, sample = 'authored-race', time.monotonic(), 0, -1, None
     while (elapsed := time.monotonic() - started) < seconds:
         left = elapsed
-        for length, status, mode, view, mirror in script:
+        for length, status, mode, view, mirror, *page in script:
             if left < length:
                 break
             left -= length
@@ -364,7 +419,7 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
                  'published_monotonic_ns': now, 'sample_monotonic_ns': sample[1] if sample else now, 'physics_period_ms': 30,
                  'status': status, 'mode': mode or 'framebuffer', 'running': True, 'is_attract': False, 'is_split_screen': False,
                  'race_flags': 1, 'camera_mode': view, 'track_id': track, 'scene_epoch': 'authored-scene', 'cull_back_faces': True,
-                 'error': None, 'asset_error': None, 'hidden_instance_ids': []}
+                 'error': None, 'asset_error': None, 'hidden_instance_ids': [], 'menu': page[0] if page else None}
         if mode:
             number = int(elapsed * 30)
             race = status in ('race', 'paused')
@@ -374,6 +429,12 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
                 shown = number
             state['framebuffer'] = {'width': 640, 'height': 480, 'stride': 2560, 'format': 'bgra8', 'sequence': number + 1,
                                     'capture_ns': now, 'path': str(picture)}
+        if status == 'menu' and page:
+            state.update(sample_monotonic_ns=now, assets={'epoch': 'show', 'world_scene': str(assets / 'show/world/scene.json'),
+                                                          'cars_scene': str(assets / 'show/cars/scene.json')})
+            if 'stage' in page[0]:
+                state.update(mode='stage', camera=show_stage.camera(bool(page[0].get('across'))),
+                             instances=show_stage.poses(exhibits, page[0]['stage'], left))
         if mode == 'race':
             t = sample[2]
             z = -(SPEED * t % LENGTH)

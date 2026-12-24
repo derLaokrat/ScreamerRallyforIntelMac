@@ -96,6 +96,40 @@ class AssetJobs:
             terminate_group(process)
 
 
+class ShowJob:
+    """The five cars for the menus, decoded once per session by a child process.
+
+    They come from the owned game files alone, so this can start before the game
+    does. Without them the menus show the original picture of a car.
+    """
+    def __init__(self, root, game_root):
+        self.directory = Path(root) / ("show-" + uuid.uuid4().hex)
+        self.assets = self.cars = None
+        self.process = None
+        if game_root:
+            self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--show", str(self.directory), "--game-root", str(game_root)],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+    def poll(self):
+        """What the app loads, once it is complete."""
+        if self.process and self.process.poll() is not None:
+            done, self.process = self.process.returncode == 0, None
+            try:
+                world, cars = (self.directory / name / "scene.json" for name in ("world", "cars"))
+                scene = json.loads(cars.read_text()) if done else None
+                if scene and world.is_file():
+                    self.cars = scene["dynamic_instances"] + scene["effect_instances"]
+                    self.assets = {"epoch": "show", "world_scene": str(world), "cars_scene": str(cars)}
+            except (OSError, ValueError, KeyError):
+                self.cars = None
+        return self.assets
+
+    def stop(self):
+        if self.process:
+            terminate_group(self.process)
+
+
 def validate_glide_fog(value):
     if not isinstance(value, dict):
         raise ValueError("Original Fog table descriptor is missing")
@@ -211,8 +245,15 @@ def run_job(directory, extractor, game_root=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--job",type=Path,required=True)
-    parser.add_argument("--extractor",type=Path,required=True)
+    parser.add_argument("--job",type=Path)
+    parser.add_argument("--extractor",type=Path)
+    parser.add_argument("--show",type=Path,help="Prepare the cars for the menus here instead")
     parser.add_argument("--game-root",type=Path)
     args = parser.parse_args()
-    run_job(args.job,args.extractor,args.game_root)
+    if args.show:
+        from show_cars import export_show
+        export_show(args.game_root,args.show)
+    elif args.job and args.extractor:
+        run_job(args.job,args.extractor,args.game_root)
+    else:
+        parser.error("Either --job with --extractor, or --show")

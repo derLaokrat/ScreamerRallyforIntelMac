@@ -67,6 +67,13 @@ inline const std::vector<std::string> &tokens(int style){
     return all[style];
 }
 
+// A set of faces with everything that is ever written in them.
+struct Fonts {
+    const Face *faces;const std::vector<std::string> *tokens;int count;
+    const Face &operator[](int style)const{return faces[style];}
+};
+inline const Fonts &fonts(){static const Fonts set={&face(0),&tokens(0),StyleCount};return set;}
+
 // One token as the system draws it: pixels around the pen on the baseline.
 struct Stamp {
     int left=0,top=0,width=0,height=0;
@@ -77,6 +84,7 @@ struct GlyphPlace { int x=0,y=0,width=0,height=0,left=0,top=0; float advance=0; 
 struct Sheet {
     int width=2048,height=0;
     float scale=0;                      // pixels per unit it was drawn for
+    const Fonts *fonts=nullptr;
     std::vector<uint8_t> pixels;        // two bytes each: coverage and its soft shade
     std::map<std::pair<int,std::string>,GlyphPlace> glyphs;
     const GlyphPlace *find(int style,const std::string &token)const{auto it=glyphs.find({style,token});return it==glyphs.end()?nullptr:&it->second;}
@@ -101,14 +109,14 @@ inline void soften(std::vector<uint8_t> &a,int w,int h,float sigma){
     }
 }
 
-// Draw is a function (style, token, scale) -> Stamp.
-template<class Draw> Sheet buildSheet(float scale,Draw draw){
-    Sheet sheet;sheet.scale=scale;
+// Draw is a function (face, token, scale) -> Stamp.
+template<class Draw> Sheet buildSheet(const Fonts &fonts,float scale,Draw draw){
+    Sheet sheet;sheet.scale=scale;sheet.fonts=&fonts;
     constexpr float sigma=5;
     int x=0,y=0,row=0;
-    for(int style=0;style<StyleCount;style++)for(const auto &token:tokens(style)){
-        const Stamp s=draw(style,token,scale);
-        const int pad=face(style).shaded?(int)std::ceil(3*sigma*scale):1,w=s.width+2*pad,h=s.height+2*pad;
+    for(int style=0;style<fonts.count;style++)for(const auto &token:fonts.tokens[style]){
+        const Stamp s=draw(fonts[style],token,scale);
+        const int pad=fonts[style].shaded?(int)std::ceil(3*sigma*scale):1,w=s.width+2*pad,h=s.height+2*pad;
         if(w>sheet.width)continue;
         if(x+w>sheet.width){x=0;y+=row;row=0;}
         row=std::max(row,h);
@@ -116,7 +124,7 @@ template<class Draw> Sheet buildSheet(float scale,Draw draw){
         std::vector<uint8_t> shade((size_t)w*h);
         for(int j=0;j<s.height;j++)for(int i=0;i<s.width;i++)shade[(size_t)(j+pad)*w+i+pad]=s.coverage[(size_t)j*s.width+i];
         for(int j=0;j<h;j++)for(int i=0;i<w;i++)sheet.pixels[((size_t)(y+j)*sheet.width+x+i)*2]=shade[(size_t)j*w+i];
-        if(face(style).shaded){
+        if(fonts[style].shaded){
             soften(shade,w,h,sigma*scale);
             for(int j=0;j<h;j++)for(int i=0;i<w;i++)sheet.pixels[((size_t)(y+j)*sheet.width+x+i)*2+1]=shade[(size_t)j*w+i];
         }
@@ -173,7 +181,7 @@ public:
                 Quad q={{std::round(pen)+g->left*fit,base+g->top*fit,g->width*fit,g->height*fit},
                     {(float)g->x/sheet.width,(float)g->y/sheet.height,(float)g->width/sheet.width,(float)g->height/sheet.height},{c.r,c.g,c.b,c.a},{Glyph,0,0,0}};
                 glyphs.push_back(q);
-                if(face(style).shaded){const Color d=ink(.55f*c.a);q.color[0]=d.r;q.color[1]=d.g;q.color[2]=d.b;q.color[3]=d.a;q.kind[0]=GlyphShade;shades.push_back(q);}
+                if((*sheet.fonts)[style].shaded){const Color d=ink(.55f*c.a);q.color[0]=d.r;q.color[1]=d.g;q.color[2]=d.b;q.color[3]=d.a;q.kind[0]=GlyphShade;shades.push_back(q);}
             }
             pen+=(advance(style,part)+track(style))*k;
         }
@@ -183,7 +191,7 @@ public:
         std::vector<Quad> all=shapes;all.insert(all.end(),shades.begin(),shades.end());all.insert(all.end(),glyphs.begin(),glyphs.end());return all;
     }
 private:
-    float track(int style)const{return face(style).track*face(style).size;}
+    float track(int style)const{return sheet.fonts?(*sheet.fonts)[style].track*(*sheet.fonts)[style].size:0;}
     float advance(int style,const std::string &part)const{const auto *g=sheet.find(style,part);return g && sheet.scale>0?g->advance/sheet.scale:0;}
     // Whole words where the sheet has them, single characters otherwise.
     std::vector<std::string> split(int style,const std::string &text)const{

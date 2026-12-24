@@ -55,8 +55,7 @@ static id raceHudFont() {
     return font;
 }
 
-static RaceHud::Stamp raceHudStamp(id family,int style,const std::string &token,float scale) {
-    const auto &f=RaceHud::face(style);
+static RaceHud::Stamp raceHudStamp(id family,const RaceHud::Face &f,const std::string &token,float scale) {
     const uint32_t weightAxis=0x77676874;     // 'wght'
     NSDictionary *attributes=@{
         (__bridge id)kCTFontVariationAttribute:@{@(weightAxis):@(f.weight)},
@@ -85,27 +84,26 @@ static RaceHud::Stamp raceHudStamp(id family,int style,const std::string &token,
     return stamp;
 }
 
-struct RaceInstruments {
-    bool wanted=true;                       // the choice in the menu
-    id<MTLRenderPipelineState> pipeline=nil;
+// One set of letters in a texture, and shapes on their way to the screen.
+struct RaceHudCanvas {
     RaceHud::Sheet sheet;
     id<MTLTexture> glyphs=nil;
     std::array<id<MTLBuffer>,4> buffers={};  // one more than frames in flight
     unsigned turn=0;
-    double shownSpeed=0,shownEngine=0,last=0;
-    bool leaderSeen=false;float leaderX=0,leaderY=0;
-    uint64_t parts=0,builds=0;
+    uint64_t builds=0;
+    float asked=0;double since=0;
 
-    bool ready()const{return wanted && pipeline && glyphs;}
-
-    // Letters are drawn for the exact size of the picture, once.
-    void prepare(id<MTLDevice> device,float width,float height) {
-        if(!wanted || !pipeline)return;
+    // Letters are drawn for the exact size of the picture, once. While a window
+    // changes its size the old ones stretch, until it has settled for a moment.
+    void prepare(id<MTLDevice> device,const RaceHud::Fonts &fonts,float width,float height) {
         const float scale=std::min(width/1920,height/1080);
         if(scale<=0 || (glyphs && scale==sheet.scale))return;
+        const double now=nowSeconds();
+        if(scale!=asked){asked=scale;since=now;}
+        if(glyphs && now-since<.25)return;
         id family=raceHudFont();
         if(!family)return;
-        RaceHud::Sheet next=RaceHud::buildSheet(scale,[&](int style,const std::string &token,float at){return raceHudStamp(family,style,token,at);});
+        RaceHud::Sheet next=RaceHud::buildSheet(fonts,scale,[&](const RaceHud::Face &face,const std::string &token,float at){return raceHudStamp(family,face,token,at);});
         if(next.height<=0 || next.height>16384)return;
         auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm width:next.width height:next.height mipmapped:NO];
         d.usage=MTLTextureUsageShaderRead;d.storageMode=uploadStorage(device);
@@ -116,15 +114,8 @@ struct RaceInstruments {
         sheet=std::move(next);glyphs=texture;builds++;
     }
 
-    void draw(id<MTLRenderCommandEncoder> e,id<MTLDevice> device,RaceHud::Values v,float width,float height) {
-        // The original's speedometer follows within a twentieth of a second,
-        // too. The state arrives every 30 ms, the screen asks more often.
-        const double now=nowSeconds(),gone=now-last,step=gone>.5?1:1-exp(-gone/.05);last=now;
-        shownSpeed+=(v.speed-shownSpeed)*step;shownEngine+=(v.engine-shownEngine)*step;
-        v.speed=shownSpeed;v.engine=shownEngine;
-        v.leaderSeen=leaderSeen;v.leaderX=leaderX;v.leaderY=leaderY;
-        const auto quads=RaceHud::paint(v,sheet,width,height);
-        parts=quads.size();
+    void draw(id<MTLRenderCommandEncoder> e,id<MTLDevice> device,id<MTLRenderPipelineState> pipeline,
+              const std::vector<RaceHud::Quad> &quads,float width,float height) {
         if(quads.empty())return;
         const size_t bytes=quads.size()*sizeof(RaceHud::Quad);
         id<MTLBuffer> __strong &buffer=buffers[turn++%buffers.size()];
@@ -136,5 +127,31 @@ struct RaceInstruments {
         [e setVertexBuffer:buffer offset:0 atIndex:0];[e setVertexBytes:&size length:sizeof(size) atIndex:1];
         [e setFragmentTexture:glyphs atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:quads.size()];
+    }
+};
+
+struct RaceInstruments {
+    bool wanted=true;                       // the choice in the menu
+    id<MTLRenderPipelineState> pipeline=nil;
+    RaceHudCanvas canvas;
+    double shownSpeed=0,shownEngine=0,last=0;
+    bool leaderSeen=false;float leaderX=0,leaderY=0;
+    uint64_t parts=0;
+
+    bool ready()const{return wanted && pipeline && canvas.glyphs;}
+    void prepare(id<MTLDevice> device,float width,float height) {
+        if(wanted && pipeline)canvas.prepare(device,RaceHud::fonts(),width,height);
+    }
+
+    void draw(id<MTLRenderCommandEncoder> e,id<MTLDevice> device,RaceHud::Values v,float width,float height) {
+        // The original's speedometer follows within a twentieth of a second,
+        // too. The state arrives every 30 ms, the screen asks more often.
+        const double now=nowSeconds(),gone=now-last,step=gone>.5?1:1-exp(-gone/.05);last=now;
+        shownSpeed+=(v.speed-shownSpeed)*step;shownEngine+=(v.engine-shownEngine)*step;
+        v.speed=shownSpeed;v.engine=shownEngine;
+        v.leaderSeen=leaderSeen;v.leaderX=leaderX;v.leaderY=leaderY;
+        const auto quads=RaceHud::paint(v,canvas.sheet,width,height);
+        parts=quads.size();
+        canvas.draw(e,device,pipeline,quads,width,height);
     }
 };

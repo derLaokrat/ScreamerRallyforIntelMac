@@ -313,6 +313,120 @@ class StateRegressionTests(unittest.TestCase):
             self.assertTrue(value["assets_ready"])
             self.assertEqual(value["sample_monotonic_ns"],pose["sample_monotonic_ns"])
 
+    @staticmethod
+    def feed(idle):
+        return SimpleNamespace(idle=idle,attempts=0,not_ready=0,unique_clocks=0,active_race_ns=0,clock_transitions=0)
+
+    def test_a_verified_pause_keeps_the_race_and_brings_its_menu(self):
+        session=self.session
+        pause=dict(screen="pause",rows=[dict(text="Resume")],selected=0)
+        session.last_pose=dict(self.pose,race_hud=dict(replay=False),real_clock=20.)
+        session.wait_missed=session.input.own_instruments=True
+        session.feed=self.feed(lambda:pause)
+        with patch("live_bridge.now_ns",return_value=9_000_000_000):
+            session.frame["capture_ns"]=8_990_000_000
+            session.overlay_metadata=dict(session.frame,complete=True)
+            self.assertEqual(session.state()["status"],"paused")
+            session.note_idle();value=session.state()
+            self.assertEqual((value["status"],value["mode"],value["menu"]),("race","race",pause))
+            self.assertEqual(value["sample_monotonic_ns"],9_000_000_000)
+        # Without the app's own instruments, or without a pause, nothing changes.
+        for change in (lambda:setattr(session.input,"own_instruments",False),lambda:setattr(session,"wait_missed",False),
+                       lambda:setattr(session,"feed",self.feed(lambda:"loading"))):
+            session.input.own_instruments=session.wait_missed=True
+            session.feed=self.feed(lambda:pause)
+            session.last_pose=before=dict(self.pose,race_hud=dict(replay=False));change();session.note_idle()
+            self.assertIs(session.last_pose,before)
+
+    def test_menus_reach_an_app_that_draws_them(self):
+        session=self.session
+        menu=dict(screen="tracks",track=4)
+        pose=dict(self.pose,status="menu",camera=None,menu=menu)
+        with patch("live_bridge.now_ns",return_value=1_010_000_000):
+            self.assertIsNone(session.state(pose)["menu"])
+            session.input.own_instruments=True
+            self.assertEqual(session.state(pose)["menu"],menu)
+            self.assertEqual(session.state(dict(pose,menu=None))["menu"]["screen"],"picture")
+            self.assertEqual(session.state(dict(self.pose,flags=0xA0))["menu"]["screen"],"picture")
+            self.assertIsNone(session.state(dict(pose,flags=0x41))["menu"])
+            # A race that has just begun may still need its HD view.
+            for clock,shown in ((.5,"loading"),(3.1,None),(-1.,None)):
+                page=session.state(dict(self.pose,real_clock=clock,track_id=1))["menu"]
+                self.assertEqual(page and page["screen"],shown)
+
+    def test_leaving_the_pause_without_a_race_shows_that_it_loads(self):
+        session=self.session
+        pause=dict(screen="pause",rows=[dict(text="Exit")],selected=0)
+        state=[pause]
+        session.last_pose=dict(self.pose,race_hud=dict(replay=False),real_clock=20.,track_id=5)
+        session.wait_missed=session.input.own_instruments=True
+        session.feed=self.feed(lambda:state[0])
+        with patch("live_bridge.now_ns") as clock:
+            clock.return_value=5_000_000_000;session.note_idle()
+            state[0]="loading"
+            clock.return_value=5_070_000_000;session.note_idle()    # resuming takes one missed frame at most
+            self.assertEqual((session.last_pose["status"],session.last_pose["menu"]),("race",pause))
+            for clock.return_value in (5_200_000_000,5_300_000_000):session.note_idle()
+            value=session.state()
+            self.assertEqual((value["status"],value["mode"],value["menu"]["title"]),("menu","framebuffer","Arizona"))
+
+    def test_pages_stay_while_the_original_changes_over(self):
+        session=self.session
+        known,unknown=dict(screen="name"),dict(screen="picture")
+        def shown(at,menu,status="menu"):
+            pose=dict(self.pose,status=status,menu=menu,sample_monotonic_ns=at*1_000_000);session.note_page(pose);return pose["menu"]
+        self.assertEqual(shown(100,unknown),unknown)
+        self.assertEqual(shown(200,known),known)
+        self.assertEqual(shown(1800,unknown),known)
+        self.assertEqual(shown(2300,unknown),unknown)
+        self.assertEqual(shown(2400,unknown),unknown)
+        self.assertIsNone(shown(2500,None,"race"))
+
+    def test_a_car_page_brings_its_stage(self):
+        session=self.session
+        session.input.own_instruments=True
+        pose=dict(self.pose,status="menu",camera=None,menu=dict(screen="cars",track=4,stage=1))
+        with patch("live_bridge.now_ns") as clock:
+            clock.return_value=1_010_000_000
+            self.assertEqual(session.state(pose)["mode"],"framebuffer")     # not decoded yet
+            session.show.assets=dict(epoch="show",world_scene="w",cars_scene="c")
+            session.show.cars=[dict(id=name,name=name,model=7+n,position=[0,0,0],rotation=[n]*9,parts=[])
+                               for n,name in enumerate(("show:0","show:1","table:0","shadow:0"))]
+            value=session.state(pose)
+            self.assertEqual((value["mode"],value["assets"],value["sample_monotonic_ns"]),("stage",session.show.assets,1_010_000_000))
+            self.assertEqual([item["id"] for item in value["instances"]],["show:1","table:0","shadow:0"])
+            self.assertEqual(value["instances"][1]["rotation"],[2]*9)
+            first=value["instances"][0]["rotation"]
+            clock.return_value=1_510_000_000
+            self.assertNotEqual(session.state(pose)["instances"][0]["rotation"],first)
+            pose["menu"]=dict(screen="cars",track=4,stage=0)
+            self.assertEqual(session.state(pose)["instances"][0]["rotation"],first)
+            # Every other menu only gets the cars loaded in time.
+            pose["menu"]=dict(screen="main",track=4)
+            value=session.state(pose)
+            self.assertEqual((value["mode"],value["assets"]["epoch"],value["instances"]),("framebuffer","show",[]))
+            # Time goes on when the first pose of a race is a little older.
+            self.assertEqual(session.state(dict(self.pose,sample_monotonic_ns=1_500_000_000))["sample_monotonic_ns"],1_510_000_000)
+            session.menu_sample=0
+            self.assertEqual(session.state(dict(self.pose,sample_monotonic_ns=1_500_000_000))["sample_monotonic_ns"],1_500_000_000)
+
+    def test_loading_and_films_follow_the_last_menu(self):
+        session=self.session
+        session.wait_missed=session.input.own_instruments=True
+        session.last_pose=dict(self.pose,status="menu",menu=dict(screen="cars",track=1))
+        state=[None]
+        session.feed=self.feed(lambda:state[0])
+        with patch("live_bridge.now_ns") as clock:
+            clock.return_value=2_000_000_000;session.note_idle()
+            self.assertEqual(session.last_pose["menu"]["screen"],"cars")
+            clock.return_value=3_100_000_000;session.note_idle()
+            self.assertEqual(session.last_pose["menu"]["screen"],"picture")
+            session.last_pose=dict(self.pose,status="menu",menu=dict(screen="cars",track=1));state[0]="loading"
+            for clock.return_value in (3_200_000_000,3_300_000_000):session.note_idle()
+            page=session.last_pose["menu"]
+            self.assertEqual((page["screen"],page["title"]),("loading","Sweden"))
+            self.assertEqual(session.state()["status"],"menu")
+
     def test_attract_race_preserves_original_framebuffer(self):
         self.pose["flags"]=0xA0
         with patch("live_bridge.now_ns",return_value=1_010_000_000):value=self.session.state(self.pose)

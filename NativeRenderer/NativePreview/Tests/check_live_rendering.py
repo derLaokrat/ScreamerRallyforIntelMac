@@ -3,7 +3,8 @@
 """Run the real renderer in a window through an authored race, without game data.
 
 Every case plays menu, race, rear-view mirror, cockpit and pause from
-live_fixture.py. The strict build aborts when a Metal encoder receives nil,
+live_fixture.py, and one goes through a page of every kind that the app draws
+itself. The strict build aborts when a Metal encoder receives nil,
 which crashes AMD's driver. Needs a Mac with a Metal device and a login
 session. --app tests a finished app's own renderer the same way.
 """
@@ -30,6 +31,7 @@ CASES = {
     'night': (1, 'race', 15, ['--conditions', 'night']),
     'hd-4k': (3, 'race', 15, ['--hd-tracks', '--render-4k']),
     'hd-large': (4, 'race', 25, ['--hd-tracks']),
+    'menus': (3, 'menus', 54, ['--hd-tracks']),
     'original-aspect': (4, 'race', 15, ['--hd-tracks', '--original-aspect', '--standard-distance']),
 }
 
@@ -45,6 +47,7 @@ def build(output):
                     '-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'Metal', '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
     shutil.copyfile(TESTS.parent / 'Sources/World.metal', output / 'World.metal')
     shutil.copytree(NATIVE / 'RallyArtwork/Art', output / 'RallyTracksHD')
+    shutil.copytree(TESTS.parent / 'Fonts', output / 'Fonts')
     bootstrap_scene(output / 'Scene')
     return binary
 
@@ -87,11 +90,12 @@ def main():
         code, report, log = run(binary, name, output, args.validate)
         keys = ('presentation_mode', 'native_split_active', 'native_world_frames', 'original_fallback_frames', 'gpu_errors',
                 'last_gpu_error', 'presented_fps', 'gpu_p95_ms', 'live_parse_errors', 'hd_terrain_batches', 'hd_scenery_textures',
-                'hd_sky_active', 'display_scheduler', 'render_width', 'render_height')
+                'hd_sky_active', 'display_scheduler', 'render_width', 'render_height', 'menu_pages')
         print(f'== {name}: exit {code}', {k: report[k] for k in keys if k in report}, flush=True)
         problem = ('exit code' if code else 'nil argument' if 'STRICT: nil' in log else
                    'GPU error' if report.get('gpu_errors') else 'unreadable state' if report.get('live_parse_errors') else
                    'race never drawn natively' if not report.get('native_world_frames') else
+                   'menus never drawn' if name == 'menus' and not report['menu_pages']['parts_drawn'] else
                    'wrong view' if report['presentation_mode'].startswith('native')
                    and report['native_split_active'] != (CASES[name][1] == 'split') else None)
         if problem:

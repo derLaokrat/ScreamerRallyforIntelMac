@@ -62,7 +62,7 @@ static void takePictures(NSString *folder) {
     [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *){
         PreviewApp *app=(PreviewApp *)NSApp.delegate;if(![app isKindOfClass:PreviewApp.class])return;
         State &s=*app.renderer->state;
-        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:640 height:360 mipmapped:NO];
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1280 height:720 mipmapped:NO];
         d.usage=MTLTextureUsageRenderTarget;d.storageMode=uploadStorage(s.device);
         id<MTLTexture> target=[s.device newTextureWithDescriptor:d];
         id<MTLCommandBuffer> commands=[app.renderer encodeTo:target drawable:nil];
