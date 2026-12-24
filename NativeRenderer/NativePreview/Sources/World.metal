@@ -233,35 +233,34 @@ fragment float4 dashboardSideFragment(FramebufferOut v [[stage_in]],
     trim.rgb *= 1.0 - 0.60 * smoothstep(0.0, 1.0, distance);
     return trim;
 }
-// Blend the two ends over the same longitude in both views. A small
-// vertical inset keeps the horizon and clouds inside the chosen bank.
-float3 courseSky(texture2d<float> tex,float2 uv,float bank,float lod=0.f) {
-    constexpr sampler sky(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
-    float x=fract(uv.x+.5f)-.5f;
-    float y=clamp(uv.y,.002f,.998f);
-    if(bank==3.f || bank==4.f){
-        // The original backdrop is square with the top ~40% off screen
-        // at level pitch. Each new strip is a 2:1 landscape.
-        y=(bank==3.f?0.f:.5f)+.009f+.482f*powr(y,1.7f);
-    }else if(bank==5.f)y=clamp((y-.30f)/.70f,.002f,.998f);
-    float3 left=tex.sample(sky,float2(.966f+.932f*x,y),level(lod)).rgb;
-    float3 right=tex.sample(sky,float2(.034f+.932f*x,y),level(lod)).rgb;
-    return mix(left,right,smoothstep(-.036f,.036f,x));
+// ---- the country around a course -------------------------------------------
+// The painting stands still around the course, a few times side by side, with its
+// horizon at the height of the eye.
+struct RallySky {
+    float4 painting;        // the row of its horizon, rows for one radian (both as shares of its height), 1 if there is one, times around
+    float4 right,up,ahead;  // from the middle of the view to its edges
+};
+static float3 rallySky(texture2d<float> painting,constant RallySky &sky,float3 direction,float pixel) {
+    constexpr sampler around(coord::normalized,filter::linear,mip_filter::linear,s_address::repeat,t_address::clamp_to_edge);
+    const float turns=sky.painting.w/6.2831853f;
+    const float2 at=float2(turns*atan2(direction.x,direction.z),sky.painting.x-sky.painting.y*atan2(direction.y,length(direction.xz)));
+    return painting.sample(around,at,level(max(0.f,log2(pixel*turns*float(painting.get_width())+1e-6f)))).rgb;
 }
-
-fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4 &color [[buffer(0)]],constant Uniforms &u [[buffer(1)]],texture2d<float> tex [[texture(0)]],texture2d<float> original [[texture(1)]],sampler sampling [[sampler(0)]]) {
-    float4 result=color.a>=0 ? color : float4(tex.sample(sampling,v.uv).rgb,1);
-    if(color.a< -1.5f){
-        // The distant terrain has gaps. The original backdrop shows matching
-        // ground there, from its horizon at row 235 down. Take that color and
-        // keep the finer brush strokes of the painting.
-        const float3 luma=float3(.299f,.587f,.114f);
-        float3 painting=courseSky(tex,v.uv,-color.a);
-        float ground=smoothstep(222.f/256.f,235.f/256.f,v.uv.y);
-        float stroke=(dot(painting,luma)+.05f)/(dot(courseSky(tex,v.uv,-color.a,5.f),luma)+.05f);
-        result.rgb=mix(painting,saturate(original.sample(sampling,v.uv).rgb*clamp(stroke,.72f,1.3f)),ground);
-    }
-    return float4(conditionsSkyRGB(result.rgb,u.conditions),result.a);
+struct RallySkyOut { float4 position [[position]];float3 direction; };
+vertex RallySkyOut rallySkyVertex(uint id [[vertex_id]],constant RallySky &sky [[buffer(0)]]) {
+    const float2 corner=float2(id==1?3.f:-1.f,id==2?3.f:-1.f);
+    RallySkyOut out;
+    out.position=float4(corner,0.f,1.f);
+    out.direction=sky.ahead.xyz+corner.x*sky.right.xyz+corner.y*sky.up.xyz;
+    return out;
+}
+fragment float4 rallySkyFragment(RallySkyOut v [[stage_in]],constant RallySky &sky [[buffer(0)]],
+        constant Uniforms &u [[buffer(1)]],texture2d<float> painting [[texture(0)]]) {
+    const float pixel=length(dfdx(v.direction))/length(v.direction);
+    return float4(conditionsSkyRGB(rallySky(painting,sky,v.direction,pixel),u.conditions),1.f);
+}
+fragment float4 backgroundFragment(FramebufferOut v [[stage_in]],constant float4 &color [[buffer(0)]],constant Uniforms &u [[buffer(1)]]) {
+    return float4(conditionsSkyRGB(color.rgb,u.conditions),color.a);
 }
 
 // The private Rally pack supplies straight-alpha glass paint plus a repeating
@@ -323,9 +322,9 @@ vertex RallyPane rallyGlassVertex(VertexIn v [[stage_in]], constant Uniforms &u 
     return out;
 }
 fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms &u [[buffer(1)]],
-        texture2d<float> paint [[texture(0)]],texture2d<float> sky [[texture(1)]],
+        texture2d<float> paint [[texture(0)]],texture2d<float> lamps [[texture(1)]],
         texture2d<float> panorama [[texture(2)]],texture2d<float> scene [[texture(3)]],
-        constant float4 &region [[buffer(2)]],sampler surface [[sampler(0)]], sampler wrap [[sampler(1)]]) {
+        constant float4 &region [[buffer(2)]],constant RallySky &sky [[buffer(3)]],sampler surface [[sampler(0)]], sampler wrap [[sampler(1)]]) {
     float3 v=in.view*rsqrt(max(dot(in.view,in.view),1e-10f));
     float3 n=in.normal*rsqrt(max(dot(in.normal,in.normal),1e-10f));
     float3 ray=2.f*dot(n,v)*n-v;
@@ -335,16 +334,13 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
     stretch=max(float2(.38f),stretch*.82f/max(stretch.x,stretch.y));
     float2 uv=.5f+(in.uv-.5f)*stretch+ray.xz*.16f-u.reflectionScroll.xy;
     float4 tint=paint.sample(surface,in.uv);
-    float3 reflected=sky.sample(wrap,uv).rgb;
+    float3 reflected=lamps.sample(wrap,uv).rgb;
     float grazing=powr(saturate(1.f-abs(dot(v,n))),5.f);
-    if(u.reflectionScroll.w<0.f){
+    if(sky.painting.z>0.f){
         // Take the sky lobe from the active weather bank, in world space.
         // Keep the original scrolling environment and lamp reflections.
         float3 worldRay=(float4(-ray,0.f)*u.reflectionWorldToView).xyz;
-        float2 coord=float2(atan2(worldRay.x,worldRay.z+.00001f)/6.2831853f+.5f,
-                            clamp(.85f-.83f*worldRay.y,.002f,.998f));
-        float bank=-u.reflectionScroll.w;
-        float3 skyTint=bank>1.5f?courseSky(panorama,coord,bank):panorama.sample(wrap,coord,level(0.f)).rgb;
+        const float3 skyTint=rallySky(panorama,sky,worldRay,.004f);
         float coverage=smoothstep(.015f,.38f,worldRay.y);
         reflected=mix(reflected,skyTint,coverage*(.23f+.15f*grazing));
         if(region.z>0.f){
@@ -379,13 +375,14 @@ float tireContact(float3 p,constant Contacts &contacts) {
     return shadow*shadow;
 }
 // ---- walls and grounds -----------------------------------------------------
-// The original pictures have a few pixels for a hand's breadth. Close to the
-// eye a grain of the same material takes over: its slopes catch the light and
-// its pits stay dark. It lies in the world, so nothing stretches it, and it is
-// neutral on average, so every colour stays. Farther away larger tiles follow,
-// one size fading into the next, or the grain would turn to grey.
+// The original pictures have a few pixels for a hand's breadth. A grain of the
+// same material lies over them: its slopes catch the light and its pits stay
+// dark. It has its place in the world, in three sizes that never change, and it
+// is neutral on average, so every color stays. From afar the pictures of the
+// grain fade by themselves, the finest first. Nothing moves over a surface, and
+// nothing in here may depend on where the eye is.
 struct RallySurface {
-    float4 first,second;    // two grains: tiles per unit, relief, contrast, gloss
+    float4 first,second;    // two grains: tiles per unit, relief, contrast, sheen
     float4 sun;             // where the light comes from, and its share
     float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are
     float4 map,heights;     // RallyGround.hpp: its place and size; lowest, range, 1 with a map, a step off a wall
@@ -393,17 +390,20 @@ struct RallySurface {
 static float rallyLight(float3 n,float4 sun) {
     return (1.f-sun.w)*(.60f+.40f*n.y)+sun.w*max(dot(n,sun.xyz),0.f);
 }
+static float3 rallyLayer(texture2d<float> grain,sampler tile,float2 at,float2 dx,float2 dy,float size,float2 turn) {
+    // Turned by its own angle, or the three would show the same rows.
+    #define RALLY_TURNED(p) float2(turn.x*p.x-turn.y*p.y,turn.y*p.x+turn.x*p.y)
+    // A little softer than the screen could show, for a picture that stands still.
+    const float soft=1.3f*size;
+    const float2 place=RALLY_TURNED(at)*size,right=RALLY_TURNED(dx)*soft,below=RALLY_TURNED(dy)*soft;
+    #undef RALLY_TURNED
+    const float3 g=grain.sample(tile,place,gradient2d(right,below)).rgb*2.f-1.f;
+    return float3(turn.x*g.r+turn.y*g.g,turn.x*g.g-turn.y*g.r,g.b);
+}
 static float3 rallyGrain(texture2d<float> grain,sampler tile,float2 at,float2 dx,float2 dy,float size,float uneven) {
-    // As large on the screen as its own pixels, but never smaller than life.
-    const float step=clamp(log2(max(min(length(dx),length(dy))*size*640.f,1.f)),0.f,6.f),whole=floor(step);
-    const float near=size*exp2(-whole),far=.5f*near;
-    const float3 small=grain.sample(tile,at*near,gradient2d(dx*near,dy*near)).rgb;
-    const float3 large=grain.sample(tile,at*far+.37f,gradient2d(dx*far,dy*far)).rgb;
-    const float broad=.23f*near;        // and some unevenness of the next larger kind
-    const float3 rough=grain.sample(tile,float2(at.y,-at.x)*broad+.61f,gradient2d(float2(dx.y,-dx.x)*broad,float2(dy.y,-dy.x)*broad)).rgb;
-    float3 g=mix(small,large,smoothstep(.25f,.75f,step-whole))*2.f-1.f;
-    const float3 r=rough*2.f-1.f;
-    return g+uneven*float3(-r.g,r.r,r.b);
+    return .80f*rallyLayer(grain,tile,at,dx,dy,size,float2(1.f,0.f))
+          +(.30f+.55f*uneven)*rallyLayer(grain,tile,at,dx,dy,size*.2309f,float2(.7986f,.6018f))
+          +(.20f+.45f*uneven)*rallyLayer(grain,tile,at,dx,dy,size*.0571f,float2(.9336f,-.3584f));
 }
 // Less of the sky reaches the foot of a wall, and the ground in front of it.
 static float rallyContact(texture2d<float> above,constant RallySurface &s,float3 place,float3 n) {
@@ -418,14 +418,9 @@ static float rallyContact(texture2d<float> above,constant RallySurface &s,float3
     const float beside=.48f*exp(-max(height,0.f)/140.f)*smoothstep(-300.f,-80.f,height);
     return 1.f-mix(below,beside,steep);
 }
-fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms &u [[buffer(1)]],
-        texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
-        texture2d<float> above [[texture(3)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
-        constant Contacts &contacts [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
-    const float3 albedo=base.sample(picture,v.uv).rgb,place=v.relativeWorld+u.eye.xyz,toward=normalize(v.relativeWorld);
-    const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
-    float3 n=normalize(cross(right,below));
-    if(dot(n,toward)>0.f)n=-n;
+// The color of a solid surface at a place in the world. n is its own direction.
+static float3 rallyRelief(float3 albedo,float3 place,float3 toward,float3 right,float3 below,float3 n,
+        texture2d<float> one,texture2d<float> two,sampler tile,constant RallySurface &s,constant Uniforms &u) {
     // The grain is laid on from above, or along the nearer axis of the map.
     const float3 facing=abs(n);
     const bool ground=facing.y>.62f;
@@ -445,15 +440,40 @@ fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms 
     // At night and in fog the light comes from everywhere.
     const float4 sun=float4(s.sun.xyz,s.sun.w*(1.f-.6f*saturate(u.conditions.weights.x+u.conditions.weights.y)));
     const float lit=clamp(rallyLight(bent,sun)/max(rallyLight(n,sun),.05f),.45f,1.7f);
-    float3 rgb=v.color.rgb*albedo*lit*(1.f+look.z*grain.b);
-    if(look.w>0.f){
-        const float3 facet=normalize(bent),halfway=normalize(sun.xyz-toward);
-        const float shine=sun.w*powr(saturate(dot(facet,halfway)),26.f)+.35f*powr(1.f-saturate(-dot(facet,toward)),5.f);
-        rgb+=look.w*shine*dot(v.color.rgb,float3(.3f,.6f,.1f));
-    }
+    float3 rgb=albedo*lit*(1.f+look.z*grain.b);
+    // Wet or icy ground shines as a whole. A light on each grain would glitter.
+    if(ground && look.w>0.f)rgb+=.35f*look.w*powr(1.f-saturate(-dot(n,toward)),5.f);
+    return rgb;
+}
+fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms &u [[buffer(1)]],
+        texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
+        texture2d<float> above [[texture(3)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
+        constant Contacts &contacts [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
+    const float3 albedo=base.sample(picture,v.uv).rgb,place=v.relativeWorld+u.eye.xyz,toward=normalize(v.relativeWorld);
+    const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
+    float3 n=cross(right,below);
+    n=dot(n,n)>0.f?normalize(n):float3(0.f,1.f,0.f);
+    if(dot(n,toward)>0.f)n=-n;
+    float3 rgb=v.color.rgb*rallyRelief(albedo,place,toward,right,below,n,one,two,tile,s,u);
     rgb*=rallyContact(above,s,place,n);
-    if(ground && contacts.info.x>0.f)rgb*=1.f-.38f*tireContact(place,contacts);
+    if(abs(n.y)>.62f && contacts.info.x>0.f)rgb*=1.f-.38f*tireContact(place,contacts);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,u.conditions),1.f);
+}
+// The land beyond the verges (course_files.py). Its vertices bring their normal
+// as a color, and how much of the land there is: at its rim it becomes the painting.
+fragment float4 rallyLandFragment(VertexOut v [[stage_in]],constant Uniforms &u [[buffer(1)]],
+        texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
+        texture2d<float> painting [[texture(3)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
+        constant RallySky &sky [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
+    const float3 place=v.relativeWorld+u.eye.xyz,toward=normalize(v.relativeWorld);
+    const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
+    const float3 rgb=rallyRelief(base.sample(picture,v.uv).rgb,place,toward,right,below,normalize(v.color.rgb*2.f-1.f),one,two,tile,s,u);
+    float3 color=conditionsWorldRGB(saturate(rgb),v.viewDepth,u.conditions);
+    if(v.color.a<1.f && sky.painting.z>0.f){
+        const float pixel=length(right)/length(v.relativeWorld);
+        color=mix(conditionsSkyRGB(rallySky(painting,sky,toward,pixel),u.conditions),color,smoothstep(0.f,1.f,v.color.a));
+    }
+    return float4(color,1.f);
 }
 
 // A private pack brings a cutout as two pictures: its colors, which go on below

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""The library of the app: all courses and cars, read once from the files of the game.
+
+    library/course-0 to 6       a course as one scene (course_files.py)
+    library/cars, effects, environments     models of everything that moves (car_files.py)
+    library/library.json        written last: which version this is, and of which game
+
+The importer and the installation build it. A session that finds none, or one of
+an older version, builds it itself while its first pages are up.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from car_files import CARS, export_car, export_effects, export_environment
+from course_files import COURSES, export_course
+from original_3dfx import require, sha
+
+VERSION = 1
+GAME = 'STRT3FX.EXE'
+KNOWN_GAMES = {'9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'}
+MODELS = 'models'
+
+
+def stamp(game_root):
+    game = sha((Path(game_root) / GAME).read_bytes())
+    require(game in KNOWN_GAMES, 'Another version of the game')
+    return {'version': VERSION, 'game': game}
+
+
+def current(root, game_root):
+    """Whether this library is complete and belongs to these files."""
+    try:
+        return json.loads((Path(root) / 'library.json').read_text()) == stamp(game_root)
+    except (OSError, ValueError):
+        return False
+
+
+def course_folder(root, track):
+    return Path(root) / f'course-{track}'
+
+
+def export_models(game_root, root):
+    for night in (0, 1):
+        for car in range(CARS):
+            export_car(game_root, car, night, root / f'cars/{car}-{night}')
+        for track in range(COURSES):
+            export_environment(game_root, track, night, root / f'environments/{track}-{night}')
+    for track in range(COURSES):
+        export_effects(game_root, track, root / f'effects/{track}')
+
+
+class Building:
+    """Builds the missing parts, several at a time, in processes of their own.
+
+    A course that somebody is waiting for goes first (wanted). Parts appear under
+    their final name only when they are complete.
+    """
+
+    def __init__(self, game_root, root, workers=None):
+        self.game_root, self.root = Path(game_root), Path(root)
+        self.stamp, self.error, self.running = stamp(game_root), None, {}
+        self.workers = workers or max(1, (os.cpu_count() or 2)//2)
+        if not current(root, game_root):
+            # Parts of another version, or of a visit that ended early.
+            known = self.root / 'building.json'
+            try:
+                same = json.loads(known.read_text()) == self.stamp
+            except (OSError, ValueError):
+                same = False
+            if not same:
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.root.mkdir(parents=True)
+                known.write_text(json.dumps(self.stamp))
+        self.missing = [part for part in (MODELS, *range(COURSES)) if not self.has(part)]
+
+    def has(self, part):
+        return (self.root / 'cars/ready' if part == MODELS else course_folder(self.root, part) / 'scene.json').is_file()
+
+    def done(self):
+        return not self.missing and not self.running
+
+    def step(self, wanted=None):
+        """Look after the processes. Returns whether everything is there."""
+        for part, process in list(self.running.items()):
+            if process.poll() is None:
+                continue
+            del self.running[part]
+            if process.returncode or not self.has(part):
+                self.error = f'{"The cars" if part == MODELS else f"Course {part}"} could not be prepared'
+        if wanted in self.missing:
+            self.missing.remove(wanted)
+            self.missing.insert(0, wanted)
+        while self.missing and len(self.running) < self.workers and not self.error:
+            part = self.missing.pop(0)
+            self.running[part] = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--game-root', str(self.game_root), '--output', str(self.root), '--part', str(part)],
+                                                  start_new_session=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        if self.done() and not self.error and not (self.root / 'library.json').is_file():
+            (self.root / 'library.json').write_text(json.dumps(self.stamp) + '\n')
+            (self.root / 'building.json').unlink(missing_ok=True)
+        return self.done()
+
+    def stop(self):
+        for process in self.running.values():
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+
+def build_part(game_root, root, part):
+    if part == MODELS:
+        for name in ('cars', 'environments', 'effects'):
+            shutil.rmtree(root / name, ignore_errors=True)
+        export_models(game_root, root)
+        (root / 'cars/ready').write_text('')
+    else:
+        shutil.rmtree(course_folder(root, int(part)), ignore_errors=True)
+        export_course(game_root, int(part), course_folder(root, int(part)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--game-root', type=Path, required=True, help='The folder SR of the game')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--part', help='Only this part: "models" or the number of a course')
+    args = parser.parse_args()
+    if args.part:
+        build_part(args.game_root, args.output, args.part)
+        return 0
+    if current(args.output, args.game_root):
+        print('The library is up to date', flush=True)
+        return 0
+    building = Building(args.game_root, args.output)
+    total, left = len(building.missing), None
+    while not building.step() and not building.error:
+        waiting = len(building.missing) + len(building.running)
+        if waiting != left:
+            left = waiting
+            print(f'{total-left} of {total}', flush=True)
+        for process in list(building.running.values())[:1]:
+            process.wait()
+    building.stop()
+    if building.error:
+        raise SystemExit(building.error)
+    print(f'{total} of {total}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
