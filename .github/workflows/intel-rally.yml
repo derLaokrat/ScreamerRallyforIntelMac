@@ -100,6 +100,8 @@ jobs:
           python3 NativeRenderer/NativePreview/Tests/check_live_rendering.py --output "$RUNNER_TEMP/finished" \
             --app "$RUNNER_TEMP/intel-rally/app/Screamer Rally.app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Also when a picture is not as expected. The log says which one.
+        if: ${{ !cancelled() }}
         with:
           name: Screamer-Rally-Intel
           path: ${{ runner.temp }}/intel-rally/Screamer-Rally-Intel.dmg
