@@ -16,6 +16,7 @@ from guest_memory import SnapshotError
 from input_lease import InputLease,KeyboardOutput,canonical
 from live_api import LiveAPI,NotReady
 from live_bridge import Layout,PoseFeed,Session,atomic_json
+from original_view import NOTHING,OriginalView
 from clock_shared import now_ns
 
 
@@ -522,21 +523,75 @@ class StateRegressionTests(unittest.TestCase):
         values=dict(place=2,replay=False,camera=None)
         pose=dict(self.pose,race_hud=values)
         with patch("live_bridge.now_ns",return_value=1_020_000_000),patch.object(s.hud_publisher,'publish') as publish:
-            publish.return_value={"complete":True}
-            def drawn(change=()):
-                state=s.state(dict(pose,**dict(change)));options=publish.call_args.kwargs
-                self.assertEqual(state["race_hud"] is None,options["instruments"])
-                return state["race_hud"],options["replay"]
+            publish.side_effect=lambda *_,**options:dict(complete=True,cut=options)
+            def drawn(**change):
+                """The app's own values, and whether the original's picture is cut into layers for it."""
+                state=s.state(dict(pose,**change));cut=state["hud"].get("cut")
+                self.assertTrue(state["hud"]["complete"])
+                self.assertEqual(state["race_hud"] is None and state["race_huds"] is None,cut is not None and cut["instruments"])
+                return state["race_hud"] or state["race_huds"],None if cut is None else cut["replay"]
             self.assertEqual(drawn(),(None,False))
             s.input.own_instruments=True
-            self.assertEqual(drawn(),(values,False))
+            self.assertEqual(drawn(),(values,None))
             # The original label stays only for a camera without a known name.
-            self.assertEqual(drawn(dict(race_hud=dict(values,replay=True)))[1],True)
-            self.assertEqual(drawn(dict(race_hud=dict(values,replay=True,camera="Back")))[1],False)
+            replay=dict(values,replay=True)
+            self.assertEqual(drawn(race_hud=replay),(replay,True))
+            self.assertEqual(drawn(race_hud=dict(replay,camera="Back"))[1],None)
             # Without values, as after the finish, the original picture has them.
-            self.assertEqual(drawn(dict(race_hud=None)),(None,False))
-            self.assertEqual(drawn(dict(flags=0x41,second_camera={"position":[2,3,4]})),(None,False))
+            self.assertEqual(drawn(race_hud=None),(None,False))
+            split=dict(flags=0x41,second_camera={"position":[2,3,4]})
+            self.assertEqual(drawn(race_hud=None,**split),(None,False))
+            both=[dict(player=1),dict(player=2)]
+            self.assertEqual(drawn(race_hud=None,race_huds=both,**split),(both,None))
             self.assertIsNone(s.state(dict(pose,status="paused"))["race_hud"])
+
+    def test_the_original_stops_drawing_only_behind_a_race_that_the_app_draws(self):
+        s=self.session;calls=[]
+        class API:
+            requests=received_bytes=0;frame_sync=True
+            def replace(self,address,old,new):calls.append((address,old,new));return True
+        s.api,s.view=API(),OriginalView(SimpleNamespace(link=lambda address,size:address))
+        s.input.native_requested,s.input.own_instruments,s.input.original_unseen=True,True,True
+        s.overlay_raw,s.overlay_metadata=b'paired',dict(s.frame,complete=True)
+        pose=dict(self.pose,race_hud=dict(replay=False,camera=None),mirror_enabled=True,camera_mode=0)
+        def go(at,stamp=1_010_000_000,**change):
+            s.input.native_seen=at;s.last_pose=dict(pose,**change)
+            with patch("live_bridge.now_ns",return_value=stamp),patch.object(s.hud_publisher,"publish",return_value=dict(complete=True)):
+                state=s.state();s.direct_view(at)
+            return state,s.view.hidden
+        self.assertFalse(go(10)[1]);self.assertFalse(go(10.4)[1])     # it settles first
+        self.assertTrue(go(10.6)[1])
+        self.assertEqual([(hex(at),new) for at,_,new in calls],[("0x34a81",NOTHING),("0x34a8d",NOTHING)])
+        # From now on nobody fetches pictures, and an old one is no reason to give up.
+        with patch("live_bridge.paired_display",side_effect=AssertionError):s.poll_frame(1e9)
+        state,_=go(12,stamp=5_010_000_000,sample_monotonic_ns=5_000_000_000)
+        self.assertEqual((state["mode"],state["original_hidden"],state["hud"]["complete"],state["hud"]["instruments"]),("race",True,True,False))
+        self.assertEqual(len(state["hud"]["rects"]),1)
+        # Every wish for the original picture brings it back at once: another
+        # view, an app without instruments of its own, a race that is over.
+        for undo in (lambda:setattr(s.input,"original_unseen",False),lambda:setattr(s.input,"own_instruments",False),
+                     lambda:setattr(s.input,"native_requested",False)):
+            s.view.hidden=True;s.whole_since=0;undo()
+            self.assertFalse(go(20)[1]);self.assertEqual(calls[-1][2],bytes.fromhex("e8f2420400"))
+            s.input.native_requested=s.input.own_instruments=s.input.original_unseen=True
+        s.view.hidden=True;s.whole_since=0
+        self.assertFalse(go(30,status="menu",race_hud=None)[1])
+        s.view.hidden=True;s.whole_since=0
+        self.assertFalse(go(31,race_hud=dict(replay=True,camera=None))[1])      # its label is still the original's
+        s.last_pose=pose
+        with patch("live_bridge.now_ns",return_value=s.view.returned+1_000_000):self.assertTrue(s.state()["original_hidden"])
+        with patch("live_bridge.now_ns",return_value=s.view.returned+200_000_000):self.assertFalse(s.state()["original_hidden"])
+
+    def test_another_program_keeps_its_drawing(self):
+        written=[]
+        class API:
+            def replace(self,address,old,new):
+                if address==0x34A8D:return False
+                written.append(new);return True
+        view=OriginalView(SimpleNamespace(link=lambda address,size:address))
+        with patch("sys.stdout",io.StringIO()):view.show(API(),False,1)
+        self.assertEqual((view.hidden,view.unknown,written),(False,True,[NOTHING,bytes.fromhex("e82a440400")]))
+        view.show(None,False,2)         # and it is left alone from now on
 
     def test_two_cameras_need_a_complete_matching_overlay(self):
         s=self.session

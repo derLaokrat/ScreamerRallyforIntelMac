@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the two production launch presets without running a game."""
+"""Validate what the launcher starts, and its window, without running a game."""
 import argparse
 import hashlib
 import json
@@ -54,8 +54,9 @@ def check_dispatch(binary, output):
         assert actual['arguments'] == expected, actual
         assert actual['settings'] == {'mode': mode}, actual
         results.append({'mode': mode, 'arguments': actual['arguments'], 'passed': True})
-    # A pack alone must never enable replacements. Use a private profile so the
-    # user's own launch settings cannot influence the result.
+    # Use a private profile so the user's own launch settings cannot influence
+    # the result. Rally is always upgraded, and uses the packs that are there
+    # until somebody turns them off.
     profile = output / 'test-options'
     profile.mkdir()
     pack = resources / 'RallyCarsHD'
@@ -64,12 +65,12 @@ def check_dispatch(binary, output):
     terrain.mkdir()
     for game, installed, choice, mode, expected in [
             ('screamerrally', False, True, 'upgraded', False),
-            ('screamerrally', True, None, 'upgraded', False),
+            ('screamerrally', True, None, 'upgraded', True),
             ('screamerrally', True, False, 'upgraded', False),
-            ('screamerrally', True, 'true', 'upgraded', False),
-            ('screamerrally', True, 1, 'upgraded', False),
-            ('screamerrally', True, True, 'classic', False),
+            ('screamerrally', True, True, 'classic', True),
+            ('screamerrally', True, None, 'classic', True),
             ('screamer', True, True, 'upgraded', False),
+            ('screamer', True, True, 'classic', False),
             ('screamer2', True, True, 'upgraded', False),
             ('screamerrally', True, True, 'upgraded', True)]:
         (resources / 'SelectionConfig.json').write_text(json.dumps({
@@ -87,14 +88,16 @@ def check_dispatch(binary, output):
             [launcher, '--dry-run', '--support-directory', profile], timeout=10))
         assert ('--hd-cars' in plan['arguments']) == expected, plan
         assert ('--hd-tracks' in plan['arguments']) == expected, plan
-        assert plan['settings']['mode'] == mode, plan
+        assert plan['settings']['mode'] == ('upgraded' if game == 'screamerrally' else mode), plan
+    plan = json.loads(subprocess.check_output([launcher, '--dry-run', '--classic', '--support-directory', profile], timeout=10))
+    assert plan['executable'] == str(classic), plan
     for language, expected in (('de', ['--language', 'de']), ('en', ['--language', 'en']), ('fr', []), (None, [])):
-        (profile / 'LaunchOptions.json').write_text(json.dumps({'mode': 'upgraded', 'language': language}))
+        (profile / 'LaunchOptions.json').write_text(json.dumps({'mode': 'upgraded', 'language': language, 'hd_cars': False, 'hd_tracks': False}))
         plan = json.loads(subprocess.check_output(
             [launcher, '--dry-run', '--support-directory', profile], timeout=10))
         assert plan['arguments'][3:] == expected, plan
-    for flag in ('cars', 'tracks'):
-        (profile / 'LaunchOptions.json').write_text(json.dumps({'mode': 'upgraded', 'hd_' + flag: True}))
+    for flag, other in (('cars', 'tracks'), ('tracks', 'cars')):
+        (profile / 'LaunchOptions.json').write_text(json.dumps({'mode': 'upgraded', 'hd_' + other: False}))
         plan = json.loads(subprocess.check_output(
             [launcher, '--dry-run', '--support-directory', profile], timeout=10))
         assert [s for s in plan['arguments'] if s.startswith('--hd-')] == ['--hd-' + flag], plan
@@ -116,6 +119,8 @@ def main():
     launcher = args.output / 'production-launcher'
     compile_launcher(source, launcher)
     dispatch = check_dispatch(launcher, args.output)
+    # Nobody holds the key on a machine without a keyboard.
+    assert subprocess.run([launcher, '--option-held'], timeout=20).returncode == 1
     games = [('screamer', 'Screamer'), ('screamer2', 'Screamer 2'),
              ('screamerrally', 'Screamer Rally')]
     results = []
@@ -129,7 +134,7 @@ def main():
         subprocess.run([str(binary), str(resources), str(resources / 'chosen.json'),
                         str(resources / 'view.png')], check=True, timeout=15)
         results.append({'game': game, 'passed': True, 'artwork': str(original) if original.exists() else None,
-                        'previews': ['view-classic.png', 'view.png', 'view-german.png']})
+                        'previews': [*(['view-classic.png'] if game != 'screamerrally' else []), 'view.png', 'view-german.png']})
         if game == 'screamerrally':
             pack = resources / 'RallyCarsHD'
             pack.mkdir()
@@ -141,8 +146,9 @@ def main():
                             resources / 'pack.png', '--expect-pack'], check=True, timeout=15)
             results[-1]['previews'] += ['pack.png', 'pack-german.png']
     report = {'passed': True, 'games': results, 'dispatch': dispatch,
-              'checks': ['Exactly two modes with no extra controls in standard builds',
-                         'Car and track textures require separate compatible packs and explicit opt-ins',
+              'checks': ['Screamer Rally starts at once, always upgraded, with every installed pack that nobody turned off',
+                         'Its window opens with the Option key, and says so',
+                         'The other games have exactly two modes and no packs',
                          'Mode descriptions change and wrapping copy fits',
                          'Legacy graphics preferences ignored; saved mode preserved',
                          'Standard builds persist only mode',

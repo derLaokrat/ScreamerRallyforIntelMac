@@ -45,6 +45,12 @@ jobs:
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/GroundMap.cpp -o "$RUNNER_TEMP/ground-map"
           "$RUNNER_TEMP/ground-map"
+      - name: Check the clock between game and display, and the reserve of the graphics card
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/Playback.cpp -o "$RUNNER_TEMP/playback"
+          "$RUNNER_TEMP/playback"
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/SceneScale.cpp -o "$RUNNER_TEMP/scene-scale"
+          "$RUNNER_TEMP/scene-scale"
 
   native-math:
     name: macOS projection, car motion and native geometry

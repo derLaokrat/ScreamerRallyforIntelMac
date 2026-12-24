@@ -71,7 +71,7 @@ static void learnWheelRates(const CameraSample &prev,CameraSample &next) {
 
 static float4x4 partMatrix(const LocalPart &a,const LocalPart &b,float t,float travel) {
     auto q=simd_slerp(a.rotation,b.rotation,t);
-    if(a.wheel&&b.wheel&&t>0&&t<1){
+    if(a.wheel&&b.wheel&&t>0&&t!=1){
         float3 from=wheelAngles(a.rotation),to=wheelAngles(b.rotation);
         if(std::max(fabsf(from.y),fabsf(to.y))<M_PI/3){
             float3 delta=to-from;
@@ -188,11 +188,12 @@ static float4x4 placementAt(const std::vector<float4x4> &frames,uint32_t clock) 
     return frames.at((frames.size()*(clock&0xffffu))>>16);
 }
 
+// Furthest: 1 ends at the newest sample. More carries on behind it, on the same way.
 static double sampleInterval(const std::vector<CameraSample> &samples,double at,
-                             size_t &sampleA,size_t &sampleB,float &replayAlpha) {
+                             size_t &sampleA,size_t &sampleB,float &replayAlpha,float furthest=1.f) {
     auto upper=std::upper_bound(samples.begin(),samples.end(),at,[](double t,const CameraSample &v){return t<v.t;});
     sampleB=std::min((size_t)(upper-samples.begin()),samples.size()-1);sampleA=sampleB?sampleB-1:0;
     double span=samples[sampleB].t-samples[sampleA].t;
-    replayAlpha=span<=0?0:std::clamp((float)((at-samples[sampleA].t)/span),0.f,1.f);
+    replayAlpha=span<=0?0:std::clamp((float)((at-samples[sampleA].t)/span),0.f,furthest);
     return span;
 }

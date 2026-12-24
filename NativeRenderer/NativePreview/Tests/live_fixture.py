@@ -386,9 +386,16 @@ FINISH = {'screen': 'finish', 'title': '1st', 'over': 'Congratulations!', 'facts
 RESULT = {'screen': 'result', 'title': 'Result', 'over': 'Championship, Arizona', 'track': 5, 'night': False, 'choices': [{'text': 'Replay'}, {'text': 'Continue'}], 'choice': 1,
           'table': {'rows': [[str(n + 1), 'ABC', menu_state.CARS[n % 5][0], menu_state.clock(204.81 + 2.3 * n), f'{(10, 6, 3, 1, 0, 0)[n]} pts'] for n in range(6)], 'selected': 0},
           'facts': [{'label': 'Place', 'value': '1st of 6'}, *FINISH['facts']], 'hints': [menu_state.SIDEWAYS, menu_state.SELECT]}
+DUEL = [{'lap': 1, 'laps': 2, 'cars': 2, 'place': n + 1, 'lap_time': 12.3, 'total_time': 12.3, 'speed_kmh': 180. - 9*n, 'engine': .7, 'gear': 4, 'player': n + 1, 'name': name,
+         'finished': None, 'leader': f'scene:{158 - n}', 'course': [{'share': .3, 'own': n == 0, 'player': 1}, {'share': .26, 'own': n == 1, 'player': 2}],
+         'messages': {'countdown': None, 'turn': 1, 'gap': (-1.31, 1.31)[n], 'new_best_lap': False, 'wrong_way': False}} for n, name in enumerate(('ABC', 'XYZ'))]
+WINNER = {'screen': 'result', 'title': 'ABC wins', 'over': 'Two players, Arizona, 2 laps', 'track': 5, 'night': False, 'choices': [{'text': 'Race again'}, {'text': 'Exit'}], 'choice': 0,
+          'table': {'rows': [['1', 'ABC', 'Shield', '3:24.81'], ['2', 'XYZ', 'Shield', '3:29.02']], 'selected': None, 'players': [1, 2]},
+          'facts': [{'label': 'Best lap ABC', 'value': '1:06.40'}, {'label': 'Best lap XYZ', 'value': '1:07.12'}], 'hints': [menu_state.SIDEWAYS, menu_state.SELECT]}
 MENUS = [(4.0, 'menu', 'framebuffer', 0, False, page) for page in pages()] + [(6.0, 'race', 'race', 2, False), (4.0, 'race', 'race', 2, True, PAUSE), (3.0, 'race', 'race', 2, True),
                                                                               (4.0, 'race', 'race', 2, False, FINISH), (1e9, 'race', 'race', 2, False, RESULT)]
-SCRIPTS = {'whole': SCRIPT, 'race': SCRIPT[-1:], 'split': [(1e9, 'race', 'race', 2, 'split')], 'menus': MENUS}
+SCRIPTS = {'whole': SCRIPT, 'race': SCRIPT[-1:], 'split': [(1e9, 'race', 'race', 2, 'split')], 'menus': MENUS,
+           'duel': [(8.0, 'race', 'race', 2, 'split'), (4.0, 'race', 'race', 2, 'split', PAUSE), (1e9, 'race', 'race', 2, 'split', WINNER)]}
 
 
 def in_language(page, session):
@@ -433,7 +440,7 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
         state = {'schema': 'screamer-live/v1', 'profile': 'screamerrally-3dfx-v1', 'epoch': epoch, 'sequence': sequence, 'seq': sequence,
                  'published_monotonic_ns': now, 'sample_monotonic_ns': sample[1] if sample else now, 'physics_period_ms': 30,
                  'status': status, 'mode': mode or 'framebuffer', 'running': True, 'is_attract': False, 'is_split_screen': False,
-                 'race_flags': 1, 'camera_mode': view, 'track_id': track, 'scene_epoch': 'authored-scene', 'cull_back_faces': True,
+                 'race_flags': 1, 'real_clock': sample[2] if sample and status == 'race' else None, 'camera_mode': view, 'track_id': track, 'scene_epoch': 'authored-scene', 'cull_back_faces': True,
                  'error': None, 'asset_error': None, 'hidden_instance_ids': [], 'menu': in_language(page[0], session) if page else None}
         if mode:
             number = int(elapsed * 30)
@@ -470,6 +477,10 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
                 state['hud']['rects'] = []
                 state.update(is_split_screen=True, race_flags=0x41, camera=camera(eye, .05 * math.sin(t * .7), -.12, HALF, source_view='player_one'),
                              second_camera=camera((-900, 520, z + 200), -.05 * math.sin(t * .9), -.12, HALF, source_view='player_two', camera_mode=2))
+                if script is SCRIPTS['duel']:
+                    # As with own instruments: nothing of the original, which rests after a moment.
+                    state['hud'].update(instruments=False, layers=[])
+                    state.update(race_huds=DUEL if not page or page[0] is PAUSE else None, original_hidden=elapsed > 3)
         atomic(session / 'state.json', json.dumps(state).encode())
         time.sleep(max(0, started + sequence * .01 - time.monotonic()))
 

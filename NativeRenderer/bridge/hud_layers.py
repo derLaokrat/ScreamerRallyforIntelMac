@@ -123,6 +123,14 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
             'edges-with-centered-extras' if unknown or conflicts else 'verified-edge-regions')
 
 
+def own_hud(mirror_enabled,camera_mode,sequence=0):
+    """The app writes everything over the race. Only the place of the mirror is left to say."""
+    return dict(schema='screamer-hud/v2',complete=True,source_width=WIDTH,source_height=HEIGHT,
+        format='bgra8-premultiplied',sequence=sequence,layer_revision=0,layers=[],
+        rects=mirror_rectangle(mirror_enabled,camera_mode),verified_empty=True,instruments=False,
+        provenance='values of the race; nothing of the original picture')
+
+
 class HudPublisher:
     """Publish complete ring-buffer files before the state refers to them."""
     def __init__(self,directory):

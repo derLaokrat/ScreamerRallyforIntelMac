@@ -41,7 +41,7 @@ VIEWS = {'behind': (150, 420, 1500), 'far': (500, 500, 4200), 'front': (-350, 38
 SKY, GROUND = (80, 120, 230), (40, 150, 40)
 # Digests of the road and of the fence beside it, for two courses.
 ENLARGED, UNFIT = ('e' * 64, 'c' * 64), ('f' * 64, 'd' * 64)
-HOT = (255, 74, 36)
+HOT, BLUE, LEAF = (255, 74, 36), (92, 150, 255), (126, 205, 112)
 RACE = {'lap': 2, 'laps': 3, 'cars': 6, 'place': 4, 'lap_time': 41.264, 'total_time': 113.58, 'best_lap': 72.316, 'best_total': None,
         'speed_kmh': 154.2, 'engine': .74, 'gear': 3, 'sectors': None, 'leader': 'scene:157', 'replay': False,
         'course': [{'share': share, 'own': own == 2} for own, share in enumerate((.1, .3, .25, .6, .5, .42))],
@@ -50,6 +50,12 @@ RACES = {'race': {}, 'messages': {'engine': .93, 'place': 1, 'messages': {'count
          'clock': {'place': None, 'cars': 1, 'course': [], 'leader': None, 'sectors': [{'time': 12.31, 'best': 12.5}, {'time': None, 'best': 14.98}]*2,
                    'messages': {'countdown': 2, 'turn': 4, 'gap': 1.36, 'new_best_lap': False, 'wrong_way': False}},
          'camera': {'camera': 'External', 'instruments': False}}
+QUIET = {'countdown': None, 'turn': None, 'gap': None, 'new_best_lap': False, 'wrong_way': False}
+DUEL = [RACE | {'cars': 2, 'place': 1, 'player': 1, 'name': 'MIL', 'finished': None, 'leader': None, 'messages': QUIET | {'gap': -2.48},
+                'course': [{'share': .42, 'own': True, 'player': 1}, {'share': .3, 'own': False, 'player': 2}]},
+        RACE | {'cars': 2, 'place': 2, 'player': 2, 'name': 'ABC', 'finished': None, 'leader': 'scene:157', 'messages': QUIET | {'gap': 2.48}, 'engine': .4,
+                'course': [{'share': .42, 'own': False, 'player': 1}, {'share': .3, 'own': True, 'player': 2}]}]
+DUELS = {'race': DUEL, 'arrived': [DUEL[0] | {'finished': 1}, DUEL[1]]}
 
 
 def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False, wall=False, picture=None, fence=None):
@@ -194,8 +200,14 @@ def fixture(folder, assets, world_name, car_name, view, sky=None, shown=True, ra
              'hud': {'schema': 'screamer-hud/v2', 'complete': True, 'layer_revision': 1, 'rects': [], 'layers': [
                  {'x': 0, 'y': 479, 'width': 640, 'height': 1, 'stride': 2560, 'format': 'bgra8', 'anchor': 'stretch',
                   'premultiplied': True, 'path': str(folder / 'hud.bgra')}]}}
-    if race is not None:
-        state['race_hud'] = race
+    if isinstance(race, list):      # two players, one above the other
+        half = {**view['projection'], 'height': 240, 'cy': 153.6}
+        state.update(race_huds=race, is_split_screen=True, race_flags=0x41, test_unseen=True, camera={**view, 'projection': half, 'source_view': 'player_one'},
+                     second_camera={**view, 'projection': half, 'source_view': 'player_two', 'camera_mode': 2})
+        state['hud'].update(instruments=False, layers=[])
+    elif race is not None:
+        # The rear-view mirror is drawn for changed scenery only. Here it would come from the original.
+        state.update(race_hud=race, test_unseen=not race.get('replay'))
         state['hud'].update(instruments=False, layers=[], rects=[{'x': 161, 'y': 34, 'width': 320, 'height': 84, 'anchor': 'center'}] if race.get('replay') else [])
     (folder / 'fixture.json').write_text(json.dumps(state))
     return folder / 'fixture.json'
@@ -318,7 +330,7 @@ def check_instruments(name, race, picture, without):
         return [row * WIDTH + column for row in range(round(y * HEIGHT / 1080), round((y + height) * HEIGHT / 1080))
                 for column in range(round(x * WIDTH / 1920), round((x + width) * WIDTH / 1920))]
     share = lambda places, test: sum(test(picture[place]) for place in places) / max(1, len(places))
-    white, hot = (lambda c: min(c) > 215), (lambda c: not differ(c, HOT, 24))
+    white, hot, leaf = (lambda c: min(c) > 215), (lambda c: not differ(c, HOT, 24)), (lambda c: not differ(c, LEAF, 30))
     found, problems = {}, []
     def expect(what, value, low, high=1.):
         found[what] = round(value, 4)
@@ -338,7 +350,10 @@ def check_instruments(name, race, picture, without):
     expect('gear', share(area(1703, 958, 46, 46), white), .5, .95)
     expect('lap time', share(area(1448, 96, 180, 44), white), .15, .6)
     if race['place']:
-        expect('place', share(area(70, 92, 40, 48), hot if race['place'] == 1 else white), .15, .8)
+        # The digit of a first place stands in a wreath, a little to the right.
+        first = race['place'] == 1
+        expect('place', share(area(104 if first else 70, 92, 24 if first else 40, 48), white), .15, .8)
+        expect('wreath', share(area(72, 82, 92, 72), leaf), *((.05, .5) if first else (0, 0)))
         own = next(car['share'] for car in race['course'] if car['own'])
         marker = 710 + 500 * own
         expect('own marker', share([at(marker + 9 * math.cos(a), 72 + 9 * math.sin(a)) for a in range(6)], hot), .6)
@@ -353,6 +368,35 @@ def check_instruments(name, race, picture, without):
     quiet = [place for place in quiet if not (race['sectors'] and place // WIDTH < 260 and place % WIDTH > 640)]
     expect('untouched', sum(not differ(picture[place], without[place], 2) for place in quiet) / len(quiet), 1)
     return found, [f'{name}: {problem}' for problem in problems]
+
+
+def check_duel(name, both, picture):
+    """Everything twice, a little smaller, and each half in the colors of its player."""
+    unit, found, problems = .84 * HEIGHT / 1080, {}, []
+    share = lambda x0, y0, x1, y1, test: (lambda places: sum(test(picture[at]) for at in places) / max(1, len(places)))(
+        [y * WIDTH + x for y in range(round(y0), round(y1)) for x in range(round(x0), round(x1))])
+    white, near = (lambda c: min(c) > 205), (lambda color: lambda c: not differ(c, color, 34))
+    def expect(what, value, low, high=1.):
+        found[what] = round(value, 4)
+        if not low <= value <= high:
+            problems.append(f'duel {name}: {what} {value:.4f}')
+    for half, race in enumerate(both):
+        top, bottom, who = half * HEIGHT / 2, (half + 1) * HEIGHT / 2, f'player {half + 1}'
+        expect(f'{who}: name', share(100 * unit, bottom - 92 * unit, 150 * unit, bottom - 68 * unit, white), .15, .8)
+        expect(f'{who}: color', share(72 * unit, bottom - 86 * unit, 84 * unit, bottom - 74 * unit, near((HOT, BLUE)[half])), .9)
+        speed = share(WIDTH - 264 * unit, bottom - 234 * unit, WIDTH - 124 * unit, bottom - 174 * unit, white)
+        if race['finished']:
+            expect(f'{who}: no speed any more', speed, 0, 0)
+            middle = WIDTH / 2
+            expect(f'{who}: large wreath', share(middle - 90 * unit, bottom - HEIGHT / 4 - 110 * unit, middle + 90 * unit, bottom - HEIGHT / 4 + 60 * unit, near(LEAF)), .05, .5)
+        else:
+            expect(f'{who}: speed', speed, .12, .6)
+            expect(f'{who}: wreath', share(72 * unit, top + 82 * unit, 164 * unit, top + 154 * unit, near(LEAF)), *((.04, .5) if race['place'] == 1 else (0, 0)))
+            own = next(car['share'] for car in race['course'] if car['own'])
+            x, y = WIDTH / 2 + (500 * own - 250 + 8) * unit, top + 72 * unit
+            expect(f'{who}: marker', share(x - 2, y - 3, x + 2, y + 3, near((HOT, BLUE)[half])), .6)
+    expect('border', share(400, HEIGHT / 2 - 1, 880, HEIGHT / 2 + 1, lambda c: max(c) < 60), 1)
+    return found, problems
 
 
 def check_german(name, race, english, german):
@@ -447,6 +491,21 @@ def main():
         report['instruments'][f'{name}-german'], found = check_german(name, race, Picture(paths[name]), Picture(words[name]))
         problems += found
     print('instruments', json.dumps(report['instruments'], indent=1), flush=True)
+    report['duel'], paths = {}, {name: fixture(out / 'duel' / name, assets, 'road', 'full', seen, race=both) for name, both in DUELS.items()}
+    subprocess.run([str(binary), str(shader), '--hd-tracks', *map(str, paths.values())], check=True)
+    for name, both in DUELS.items():
+        report['duel'][name], found = check_duel(name, both, Picture(paths[name]))
+        problems += found
+    print('duel', json.dumps(report['duel'], indent=1), flush=True)
+    # A course with fewer pixels. The instruments have to stay as they are.
+    small = fixture(out / 'scaled/race', assets, 'road', 'full', seen, race=races['race'])
+    subprocess.run([str(binary), str(shader), '--hd-tracks', '--scene-scale', '.7', str(small)], check=True)
+    whole, scaled = Picture(out / 'instruments/race/fixture.json'), Picture(small)
+    report['scaled'], found = check_instruments('scaled', races['race'], scaled, scaled)
+    places = range(0, WIDTH * HEIGHT, 5)
+    report['scaled']['difference'] = round(sum(abs(a - b) for at in places for a, b in zip(whole[at], scaled[at])) / len(places) / 3, 2)
+    print('scaled', json.dumps(report['scaled']), flush=True)
+    problems += found + ([f'scaled: differs by {report["scaled"]["difference"]}'] if not 0 < report['scaled']['difference'] < 4 else [])
     wheeled_car(assets / 'wheeled')
     views = {'side': look((1500, 160, 10), (0, 160, 10)), 'behind': look((700, 420, 1300), (0, 150, 0))}
     paths = {name: fixture(out / 'wheels' / name, assets, 'void', 'wheeled', view, parts=WHEELED) for name, view in views.items()}

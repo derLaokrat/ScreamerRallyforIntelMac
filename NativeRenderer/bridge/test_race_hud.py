@@ -38,8 +38,14 @@ def race(cars=6, viewed=0, flags=1, **changes):
     """A race in the first lap, as the values that the bridge reads."""
     numbers = {"laps": 3, "viewed": viewed, "ranked": 0, "state": 0, "replay": 0, "turn": 0}
     reals = {"best_lap": 3599.999, "best_total": 3599.999, "clock": 20., "gap_left": 0., "best_left": 0., "turn_left": 0.}
-    data = {hud.LINK[name]: struct.pack("<I", changes.get(name, value)) for name, value in numbers.items()}
-    data |= {hud.LINK[name]: struct.pack("<f", changes.get(name, value)) for name, value in reals.items()}
+    # Where two play, each has an arrow: a tuple here.
+    def words(kind, name, value):
+        value = changes.get(name, value)
+        values = value if isinstance(value, tuple) else (value, 0) if name in ("turn", "turn_left") else (value,)
+        return struct.pack(f"<{len(values)}{kind}", *values)
+    data = {hud.LINK[name]: words("I", name, value) for name, value in numbers.items()}
+    data |= {hud.LINK[name]: words("f", name, value) for name, value in reals.items()}
+    data[hud.DRIVERS] = b"".join(bytes(8) + name.ljust(4, b"\0") + bytes(32) for name in changes.get("names", (b"MAT", b"SAM")))
     data[hud.GAP_TEXT] = changes.get("gap", b"\1").ljust(12, b"\0")
     data[hud.SECTOR_TEXTS] = b"".join(t.ljust(11, b"\0") for t in changes.get("own", [b"\1--:--:--"]*5))
     data[hud.SECTOR_RECORDS] = b"".join(t.ljust(11, b"\0") for t in changes.get("best", [b"\1--:--:--"]*5))
@@ -163,6 +169,75 @@ class Messages(unittest.TestCase):
         self.assertTrue(read(camera=3, replay=1)["instruments"])
         self.assertTrue(read()["instruments"])
         self.assertIsNone(read(camera=1))
+
+
+class TwoPlayers(unittest.TestCase):
+    FLAGS = 1 | hud.SPLIT_SCREEN
+
+    def pair(self, duel=None, lengths=(1_189_700, 1_200_000), **changes):
+        data, records, cars, flags = race(**{"flags": self.FLAGS, "cars": 2, **changes})
+        return hud.pair(Layout, data, records, cars, flags, list(lengths), duel or hud.Duel())
+
+    def test_each_half_has_the_figures_of_its_own_car(self):
+        first, second = self.pair(records=[(1, hud.SPEED, 50., "<f"), (1, hud.GEAR, 2, "<i"), (1, hud.BEST_LAP, 70.5, "<f"), (0, hud.BEST_LAP, 3599.99, "<f")])
+        self.assertEqual([(v["player"], v["name"], v["place"], v["gear"], v["best_lap"], v["finished"]) for v in (first, second)],
+                         [(1, "MAT", 2, 3, None, None), (2, "SAM", 1, 2, 70.5, None)])
+        self.assertAlmostEqual(second["speed_kmh"], 75.65, 3)
+        # Both see both, each its own as the large marker, and the other one in its colour.
+        self.assertEqual([[(c["player"], c["own"]) for c in v["course"]] for v in (first, second)], [[(1, True), (2, False)], [(1, False), (2, True)]])
+        self.assertEqual((first["leader"], second["leader"]), ("scene:159", "scene:157"))
+        self.assertAlmostEqual(first["course"][1]["metres"], 118_970/256, 3)
+
+    def test_opponents_drive_along_without_a_colour(self):
+        first, _ = self.pair(cars=6)
+        self.assertEqual([c.get("player") for c in first["course"]], [1, 2, None, None, None, None])
+        self.assertEqual(first["cars"], 6)
+
+    def test_arrows_and_the_wrong_way_belong_to_one_of_them(self):
+        first, second = self.pair(turn=(0, 3), turn_left=(0., .5), records=[(0, hud.DIRECTION, -1., "<f")])
+        self.assertEqual([(v["messages"]["turn"], v["messages"]["wrong_way"]) for v in (first, second)], [(None, True), (3, False)])
+
+    def test_who_has_arrived_keeps_the_place(self):
+        first, second = self.pair(records=[(1, hud.FLAGS, 0x83, "<i")])
+        self.assertEqual((first["finished"], second["finished"]), (None, 1))
+
+    def test_only_a_split_screen_that_is_no_film(self):
+        for changes in (dict(flags=1), dict(flags=self.FLAGS | hud.ATTRACT), dict(flags=self.FLAGS | 0x10), dict(cars=1),
+                        dict(records=[(1, hud.PLACE, 0, "<i")]), dict(clock=float("nan"))):
+            self.assertIsNone(self.pair(**changes))
+        self.assertIsNone(read(flags=self.FLAGS))
+
+    def test_equal_names_are_told_apart(self):
+        layout = lambda names: hud.names(Layout, race(names=names)[0])
+        self.assertEqual(layout((b"MAT", b"SAM")), ["MAT", "SAM"])
+        self.assertEqual(layout((b"MIL", b"MIL")), ["MIL 1", "MIL 2"])
+        self.assertEqual(layout((b"", b"")), ["P 1", "P 2"])
+        self.assertEqual(layout((b"A\x01<", b"B C")), ["A", "BC"])
+
+    def test_the_gap_is_the_time_since_the_leader_was_here(self):
+        duel, shown = hud.Duel(), []
+        for step in range(400):                 # 30 ms each; the second car follows 1.2 seconds later
+            clock = 4+step*.03
+            duel.note(clock, [clock/70, (clock-1.2)/70])
+            shown.append(duel.shown)
+        self.assertAlmostEqual(shown[-1], -1.2, 6)          # negative: the first player is ahead
+        self.assertIsNone(shown[0])
+        self.assertLess(len(set(shown[60:])), 25)           # renewed twice a second, not with every step
+        first, second = self.pair(duel, clock=20.)
+        self.assertIsNotNone(first["messages"]["gap"])
+        self.assertEqual(first["messages"]["gap"], -second["messages"]["gap"])
+
+    def test_the_gap_changes_sides_and_starts_again(self):
+        duel = hud.Duel()
+        for step in range(300):
+            clock = 4+step*.03
+            duel.note(clock, [clock/80, clock/70])          # the second player pulls away
+        self.assertGreater(duel.shown, 0)
+        duel.note(1., [.01, .02])                           # another race, still counting down
+        self.assertIsNone(duel.shown)
+        self.assertEqual(len(duel.trails[0][0]), 1)
+        duel.note(5., [None, .3])
+        self.assertIsNone(duel.shown)
 
 
 if __name__ == "__main__":

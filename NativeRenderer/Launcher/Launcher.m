@@ -22,6 +22,27 @@ static NSMutableDictionary *options(NSDictionary *saved) {
     if([@[@"de",@"en"] containsObject:saved[@"language"]])result[@"language"]=saved[@"language"];
     return result;
 }
+// Screamer Rally starts at once and always upgraded, with everything that the app
+// brings. Its window is for whoever holds Option while the app opens. Only an
+// explicit no in there turns a pack off.
+static BOOL startsAtOnce(NSDictionary *profile) {return [profile[@"game"] isEqual:@"screamerrally"];}
+static NSMutableDictionary *gameOptions(NSDictionary *profile,NSDictionary *saved) {
+    NSMutableDictionary *result=options(saved);
+    if(!startsAtOnce(profile))return result;
+    result[@"mode"]=@"upgraded";
+    for(NSString *pack in @[@"hd_cars",@"hd_tracks"])result[pack]=saved[pack]==(__bridge id)kCFBooleanFalse?@NO:@YES;
+    return result;
+}
+static NSURL *helperProgram(void) {
+    return [NSURL fileURLWithPath:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/Game Selection.app/Contents/MacOS/GameSelection"]];
+}
+// Another process asks for the key. This one becomes the game, and has to meet
+// the window server as a stranger.
+static BOOL optionHeld(void) {
+    NSTask *helper=[NSTask new];helper.executableURL=helperProgram();helper.arguments=@[@"--option-held"];
+    if(![helper launchAndReturnError:nil])return NO;
+    [helper waitUntilExit];return helper.terminationReason==NSTaskTerminationReasonExit&&helper.terminationStatus==0;
+}
 static BOOL hasRallyCarPack(NSDictionary *profile,NSString *resources) {
     if(![profile[@"game"] isEqual:@"screamerrally"])return NO;
     NSDictionary *pack=readJSON([resources stringByAppendingPathComponent:@"RallyCarsHD/manifest.json"]);
@@ -73,9 +94,11 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     [self.window.contentView addSubview:label];return label;
 }
 - (void)modeChanged:(id)sender {
-    (void)sender;BOOL upgraded=self.mode.selectedSegment==1;
+    // Without the choice there is only the one.
+    (void)sender;BOOL upgraded=!self.mode||self.mode.selectedSegment==1;
     self.hdCars.hidden=!upgraded;self.hdTracks.hidden=!upgraded;
-    self.explanation.stringValue=upgraded?say(@"High resolution at your window or display’s pixel size.",@"Volle Auflösung, passend zu Fenster oder Bildschirm."):
+    self.explanation.stringValue=!self.mode?say(@"The game starts without this window. To see it again, hold ⌥ while you open the app.",
+            @"Das Spiel startet sonst direkt. Dieses Fenster kommt wieder, wenn du beim Öffnen ⌥ gedrückt hältst."):upgraded?say(@"High resolution at your window or display’s pixel size.",@"Volle Auflösung, passend zu Fenster oder Bildschirm."):
         say(@"The original graphics and presentation.",@"Grafik und Darstellung wie im Original.");
     NSString *features=upgraded?say(@"High-resolution graphics\n16:9 widescreen — a wider view\nFull-track draw distance",@"Hochauflösende Grafik\nBreitbild in 16:9\nSicht über die ganze Strecke"):
         say(@"Original graphics\nOriginal 4:3 view\nOriginal draw distance",@"Grafik des Originals\nBild in 4:3\nSichtweite des Originals");
@@ -83,9 +106,9 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     self.featureSummary.attributedStringValue=[[NSAttributedString alloc] initWithString:features attributes:@{NSFontAttributeName:self.featureSummary.font,NSForegroundColorAttributeName:self.featureSummary.textColor,NSParagraphStyleAttributeName:paragraph}];
 }
 - (NSMutableDictionary *)choices {
-    NSMutableDictionary *result=[@{@"mode":self.mode.selectedSegment==1?@"upgraded":@"classic"} mutableCopy];
-    if(self.hdCars.state==NSControlStateValueOn)result[@"hd_cars"]=@YES;
-    if(self.hdTracks.state==NSControlStateValueOn)result[@"hd_tracks"]=@YES;
+    NSMutableDictionary *result=[@{@"mode":!self.mode||self.mode.selectedSegment==1?@"upgraded":@"classic"} mutableCopy];
+    if(self.hdCars)result[@"hd_cars"]=self.hdCars.state==NSControlStateValueOn?@YES:@NO;
+    if(self.hdTracks)result[@"hd_tracks"]=self.hdTracks.state==NSControlStateValueOn?@YES:@NO;
     if(chosenLanguage)result[@"language"]=chosenLanguage;
     return result;
 }
@@ -115,7 +138,8 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     NSString *title=profile[@"title"]?:@"Screamer";
     NSMenu *menu=[NSMenu new],*appMenu=[NSMenu new];NSMenuItem *root=[NSMenuItem new];root.submenu=appMenu;[menu addItem:root];
     NSMenuItem *quit=[appMenu addItemWithTitle:[NSString stringWithFormat:say(@"Quit %@",@"%@ beenden"),title] action:@selector(cancel:) keyEquivalent:@"q"];quit.target=self;NSApp.mainMenu=menu;
-    self.window.title=[title stringByAppendingString:say(@" — Choose your experience",@" — Auswahl")];
+    const BOOL direct=startsAtOnce(profile);
+    self.window.title=[title stringByAppendingString:direct?say(@" — Settings",@" — Einstellungen"):say(@" — Choose your experience",@" — Auswahl")];
     SelectionBackground *background=[[SelectionBackground alloc] initWithFrame:NSMakeRect(0,0,900,570)];
     NSString *content=NSProcessInfo.processInfo.environment[@"SCREAMER_CONTENT_ROOT"];
     NSString *artwork=[self.resources stringByAppendingPathComponent:@"SelectionBackground.png"];
@@ -123,20 +147,22 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     background.image=[[NSImage alloc] initWithContentsOfFile:artwork];
     background.panelOnRight=[profile[@"game"] isEqual:@"screamerrally"];self.window.contentView=background;
     CGFloat x=background.panelOnRight?456:56;
-    [self label:say(@"CHOOSE YOUR EXPERIENCE",@"WIE MÖCHTEST DU SPIELEN?") frame:NSMakeRect(x,484,290,18) size:11 weight:NSFontWeightSemibold alpha:.67];
+    [self label:direct?say(@"SETTINGS",@"EINSTELLUNGEN"):say(@"CHOOSE YOUR EXPERIENCE",@"WIE MÖCHTEST DU SPIELEN?") frame:NSMakeRect(x,484,290,18) size:11 weight:NSFontWeightSemibold alpha:.67];
     self.language=[NSSegmentedControl segmentedControlWithLabels:@[@"DE",@"EN"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(languageChanged:)];
     self.language.frame=NSMakeRect(x+300,480,88,24);self.language.selectedSegment=speaksGerman()?0:1;[background addSubview:self.language];
     [self label:title frame:NSMakeRect(x-2,432,392,44) size:32 weight:NSFontWeightBold alpha:1];
-    self.mode=[NSSegmentedControl segmentedControlWithLabels:@[say(@"Classic",@"Klassisch"),say(@"Upgraded",@"Modern")] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(modeChanged:)];
-    self.mode.frame=NSMakeRect(x,382,388,32);self.mode.selectedSegment=[self.settings[@"mode"] isEqual:@"classic"]?0:1;[background addSubview:self.mode];
-    self.explanation=[self label:@"" frame:NSMakeRect(x,327,388,44) size:14 weight:NSFontWeightRegular alpha:.78];
+    if(!direct){
+        self.mode=[NSSegmentedControl segmentedControlWithLabels:@[say(@"Classic",@"Klassisch"),say(@"Upgraded",@"Modern")] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(modeChanged:)];
+        self.mode.frame=NSMakeRect(x,382,388,32);self.mode.selectedSegment=[self.settings[@"mode"] isEqual:@"classic"]?0:1;[background addSubview:self.mode];
+    }
+    self.explanation=[self label:@"" frame:direct?NSMakeRect(x,342,388,66):NSMakeRect(x,327,388,44) size:14 weight:NSFontWeightRegular alpha:.78];
     self.featureSummary=[self label:@"" frame:NSMakeRect(x,195,388,112) size:16 weight:NSFontWeightMedium alpha:.95];
     BOOL cars=hasRallyCarPack(profile,self.resources),tracks=hasRallyTrackPack(profile,self.resources);
     if(cars || tracks)self.featureSummary.frame=NSMakeRect(x,219,388,98);
     if(cars){
         self.hdCars=[NSButton checkboxWithTitle:say(@"High-resolution car textures",@"Autos in HD") target:nil action:nil];
         self.hdCars.frame=NSMakeRect(x,189,388,26);
-        self.hdCars.state=self.settings[@"hd_cars"]?NSControlStateValueOn:NSControlStateValueOff;
+        self.hdCars.state=[self.settings[@"hd_cars"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
         self.hdCars.toolTip=say(@"Use the experimental artwork for your car and opponents. Turn off to use the original textures.",
             @"Neue Bilder und Formen für alle Autos. Ausgeschaltet sind es die des Originals.");
         [background addSubview:self.hdCars];
@@ -144,12 +170,12 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     if(tracks){
         self.hdTracks=[NSButton checkboxWithTitle:say(@"HD scenery, interface and anti-aliasing",@"Strecken in HD, mit Kantenglättung") target:nil action:nil];
         self.hdTracks.frame=NSMakeRect(x,cars?162:189,388,26);
-        self.hdTracks.state=self.settings[@"hd_tracks"]?NSControlStateValueOn:NSControlStateValueOff;
+        self.hdTracks.state=[self.settings[@"hd_tracks"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
         self.hdTracks.toolTip=say(@"Enhance all seven tracks, road filtering, cockpit, HUD and menu graphics.",
             @"Neue Böden, Wände und Landschaften für alle sieben Strecken, dazu ein scharfes Cockpit.");
         [background addSubview:self.hdTracks];
     }
-    [self label:say(@"Original game physics in both modes.",@"Das Fahrverhalten ist immer das des Originals.") frame:NSMakeRect(x,tracks&&cars?119:129,388,35) size:12 weight:NSFontWeightRegular alpha:.65];
+    [self label:say(direct?@"The driving is always the original’s.":@"Original game physics in both modes.",@"Das Fahrverhalten ist immer das des Originals.") frame:NSMakeRect(x,tracks&&cars?119:129,388,35) size:12 weight:NSFontWeightRegular alpha:.65];
     NSButton *start=[NSButton buttonWithTitle:say(@"Start game",@"Spiel starten") target:self action:@selector(start:)];start.frame=NSMakeRect(x+218,61,170,38);start.bezelStyle=NSBezelStyleRounded;start.keyEquivalent=@"\r";[background addSubview:start];
     NSButton *cancel=[NSButton buttonWithTitle:say(@"Cancel",@"Abbrechen") target:self action:@selector(cancel:)];cancel.frame=NSMakeRect(x,61,106,38);cancel.bezelStyle=NSBezelStyleRounded;cancel.keyEquivalent=@"\033";[background addSubview:cancel];
     [self modeChanged:nil];
@@ -163,6 +189,8 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
 static int failure(NSString *message) {fprintf(stderr,"Game launcher: %s\n",message.UTF8String);return 1;}
 int main(int argc,const char **argv) {
     @autoreleasepool {
+        if(argc==2&&!strcmp(argv[1],"--option-held"))
+            return CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)&kCGEventFlagMaskAlternate?0:1;
         if(argc==4&&!strcmp(argv[1],"--import-helper")){
             [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyRegular;
             FirstLaunchImport *importer=[FirstLaunchImport new];importer.resources=[NSString stringWithUTF8String:argv[2]];
@@ -173,7 +201,8 @@ int main(int argc,const char **argv) {
         }
         if(argc==4&&!strcmp(argv[1],"--settings-helper")){
             [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyRegular;
-            GameSelection *selection=[GameSelection new];selection.resources=[NSString stringWithUTF8String:argv[2]];selection.output=[NSString stringWithUTF8String:argv[3]];selection.settings=options(readJSON(selection.output));
+            GameSelection *selection=[GameSelection new];selection.resources=[NSString stringWithUTF8String:argv[2]];selection.output=[NSString stringWithUTF8String:argv[3]];
+            selection.settings=gameOptions(readJSON([selection.resources stringByAppendingPathComponent:@"SelectionConfig.json"]),readJSON(selection.output));
             chosenLanguage=selection.settings[@"language"];
             NSApp.delegate=selection;[NSApp run];return selection.accepted?0:2;
         }
@@ -184,10 +213,11 @@ int main(int argc,const char **argv) {
         NSString *defaultSupport=[supportBase stringByAppendingPathComponent:profile[@"support_name"]];
         NSString *support=defaultSupport;
         NSString *settingsPath=[support stringByAppendingPathComponent:@"LaunchOptions.json"];
-        NSMutableDictionary *settings=options(readJSON(settingsPath));BOOL show=YES,dryRun=NO,validateImport=NO;
+        NSMutableDictionary *settings;BOOL show=YES,asked=NO,dryRun=NO,validateImport=NO;
         NSString *importSource=nil,*glide=nil,*explicitMode=nil;
         for(int i=1;i<argc;i++){
             if(!strcmp(argv[i],"--no-settings"))show=NO;
+            else if(!strcmp(argv[i],"--settings"))asked=YES;
             else if(!strcmp(argv[i],"--classic")){explicitMode=@"classic";show=NO;}
             else if(!strcmp(argv[i],"--upgraded")){explicitMode=@"upgraded";show=NO;}
             else if(!strcmp(argv[i],"--dry-run")){dryRun=YES;show=NO;}
@@ -202,7 +232,10 @@ int main(int argc,const char **argv) {
             else return failure(@"Unknown launcher argument.");
         }
         if((dryRun&&(importSource||validateImport))||(validateImport&&(importSource||glide)))return failure(@"Choose one import or dry-run operation at a time.");
-        settings=options(readJSON(settingsPath));if(explicitMode)settings[@"mode"]=explicitMode;
+        // Look at the key at once. The game files take a moment to check.
+        if(asked)show=YES;
+        else if(show&&startsAtOnce(profile)&&!importSource)show=optionHeld();
+        settings=gameOptions(profile,readJSON(settingsPath));if(explicitMode)settings[@"mode"]=explicitMode;
         if(!hasRallyCarPack(profile,resources))[settings removeObjectForKey:@"hd_cars"];
         if(!hasRallyTrackPack(profile,resources))[settings removeObjectForKey:@"hd_tracks"];
         BOOL requiresImport=[profile[@"requires_import"] boolValue];
@@ -221,7 +254,7 @@ int main(int argc,const char **argv) {
             if(bundled&&!ready)return failure(@"The bundled game files are missing or damaged. Copy the complete app again.");
             if(!ready&&dryRun){NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"import_required":@YES,@"game":profile[@"game"],@"content_root":content} options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);return 0;}
             if(!ready){
-                NSTask *helper=[NSTask new];helper.executableURL=[NSURL fileURLWithPath:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/Game Selection.app/Contents/MacOS/GameSelection"]];
+                NSTask *helper=[NSTask new];helper.executableURL=helperProgram();
                 helper.arguments=@[@"--import-helper",resources,content];NSError *error=nil;
                 if(![helper launchAndReturnError:&error])return failure(error.localizedDescription);
                 [helper waitUntilExit];if(helper.terminationStatus==2)return 0;
@@ -243,12 +276,12 @@ int main(int argc,const char **argv) {
             NSString *pending=[NSTemporaryDirectory() stringByAppendingPathComponent:[@"screamer-selection-" stringByAppendingString:NSUUID.UUID.UUIDString]];
             NSData *initial=[NSJSONSerialization dataWithJSONObject:settings options:0 error:nil];
             if(![initial writeToFile:pending atomically:YES])return failure(@"Cannot create temporary game options.");
-            NSTask *helper=[NSTask new];helper.executableURL=[NSURL fileURLWithPath:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/Game Selection.app/Contents/MacOS/GameSelection"]];helper.arguments=@[@"--settings-helper",resources,pending];
+            NSTask *helper=[NSTask new];helper.executableURL=helperProgram();helper.arguments=@[@"--settings-helper",resources,pending];
             if(![helper launchAndReturnError:&error]){[fm removeItemAtPath:pending error:nil];return failure(error.localizedDescription);}
             [helper waitUntilExit];NSDictionary *chosen=readJSON(pending);[fm removeItemAtPath:pending error:nil];
             if(helper.terminationStatus==2)return 0;
             if(helper.terminationStatus||![chosen[@"selection_accepted"] boolValue])return failure(@"The game selection window could not complete.");
-            settings=options(chosen);NSData *data=[NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
+            settings=gameOptions(profile,chosen);NSData *data=[NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
             if(![data writeToFile:settingsPath atomically:YES])return failure(@"Cannot save game options.");
         }
         NSString *executable;NSArray<NSString *> *arguments;
@@ -258,9 +291,9 @@ int main(int argc,const char **argv) {
         }else{
             executable=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/MacOS/RallyMetalPreview"];
             arguments=@[@"--window-resolution",@"--widescreen",@"--extended-distance"];
-            if(settings[@"hd_cars"]&&hasRallyCarPack(profile,resources))
+            if([settings[@"hd_cars"] boolValue]&&hasRallyCarPack(profile,resources))
                 arguments=[arguments arrayByAddingObject:@"--hd-cars"];
-            if(settings[@"hd_tracks"]&&hasRallyTrackPack(profile,resources))
+            if([settings[@"hd_tracks"] boolValue]&&hasRallyTrackPack(profile,resources))
                 arguments=[arguments arrayByAddingObject:@"--hd-tracks"];
             if(settings[@"language"])arguments=[arguments arrayByAddingObjectsFromArray:@[@"--language",settings[@"language"]]];
         }

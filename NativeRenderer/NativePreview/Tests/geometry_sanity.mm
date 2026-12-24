@@ -430,6 +430,39 @@ static void checkLiveReader() {
     assert([NSFileManager.defaultManager removeItemAtPath:path error:nil]);
 }
 
+// Copies of a state share its cars until one of them changes.
+static void checkSharedCars() {
+    CameraSample first{};
+    first.cars={{"a",Pose{1,{0,0,0},wheelOrientation((float3){0,0,0})}},{"b",Pose{2,{5,0,0},wheelOrientation((float3){0,0,0})}}};
+    CameraSample next=first;const CameraSample &seen=next;
+    assert(&seen.cars.at("a")==&std::as_const(first).cars.at("a"));
+    next.cars.at("a").position.x=7;
+    assert(first.cars.at("a").position.x==0 && seen.cars.at("a").position.x==7 && seen.cars.size()==2);
+    CameraSample empty{};
+    assert(empty.cars.empty() && !empty.cars.count("a") && std::as_const(empty).cars.find("a")==std::as_const(empty).cars.end());
+    assert(empty.cars.emplace("c",Pose{3,{0,0,0},wheelOrientation((float3){0,0,0})}).second && empty.cars.size()==1);
+}
+
+// A picture for a time behind the newest state carries on along the same way.
+static void checkOverdueSteps() {
+    auto near=[](float a,float b,float limit=.002f){assert(std::fabs(a-b)<limit);};
+    std::vector<CameraSample> samples(2);
+    samples[0].t=1;samples[1].t=1.03;
+    size_t a=9,b=9;float share=0;
+    sampleInterval(samples,1.045,a,b,share);
+    assert(a==0 && b==1);near(share,1);
+    sampleInterval(samples,1.045,a,b,share,2);near(share,1.5f);
+    sampleInterval(samples,1.2,a,b,share,2);near(share,2);
+    const auto spin=[](float angle){return wheelOrientation((float3){.1f,0,angle});};
+    LocalPart from{{0,0,0},spin(.2f),true},to{{10,0,0},spin(.5f),true};
+    const auto late=partMatrix(from,to,1.5f,0);
+    near(late.columns[3].x,15);
+    near(simd_distance(late.columns[1].xyz,simd_matrix3x3(spin(.65f)).columns[1]),0);
+    Pose one{1,{0,0,0},simd_quaternion(0.f,(float3){0,1,0})},two{1,{4,0,0},simd_quaternion(.2f,(float3){0,1,0})};
+    const auto turned=poseMatrix(one,two,1.5f),expected=simd_matrix4x4(simd_quaternion(.3f,(float3){0,1,0}));
+    near(turned.columns[3].x,6);near(simd_distance(turned.columns[0].xyz,expected.columns[0].xyz),0);
+}
+
 static void checkRallyPanes() {
     Vertex v[6]={};
     v[1].x=v[4].x=1;v[2].y=v[5].y=1;
@@ -640,6 +673,30 @@ int main() {
     assert(splitFrame.pose.rear.eye.x==4 && splitFrame.rearHidden.count("scene:2"));
     two[@"projection"]=rearCamera[@"projection"];assert(!players().hasCamera);
     two[@"projection"]=grid;
+    // With our own instruments, nothing of the original's overlay is needed.
+    NSDictionary *shown=stacked[@"hud"];
+    NSDictionary *(^player)(int,int)=^NSDictionary *(int number,int place){
+        return @{@"player":@(number),@"name":@"ABC",@"lap":@1,@"laps":@3,@"cars":@2,@"place":@(place),@"gear":@2,@"finished":place==1?@1:NSNull.null,
+                 @"lap_time":@1.5,@"total_time":@1.5,@"speed_kmh":@90,@"engine":@.5,@"leader":@"scene:9",
+                 @"course":@[@{@"share":@.2,@"own":@(number==1),@"player":@1},@{@"share":@.1,@"own":@(number==2),@"player":@2}]};};
+    stacked[@"hud"]=@{@"complete":@YES,@"layers":@[],@"rects":@[],@"instruments":@NO};
+    assert(!players().hasCamera);                               // not without values
+    stacked[@"race_huds"]=@[player(1,2),player(2,1)];
+    auto duel=players();
+    assert(duel.split && duel.hudComplete && duel.raceHuds.size()==2);
+    assert(duel.raceHuds[0].player==1 && duel.raceHuds[1].name=="ABC" && duel.raceHuds[1].finished==1 && !duel.raceHuds[0].finished);
+    assert(duel.raceHuds[1].course[0].player==1 && duel.raceHuds[1].course[1].own && duel.raceLeaders[1]=="scene:9");
+    stacked[@"race_huds"]=@[player(1,2),NSNull.null];assert(!players().hasCamera);
+    [stacked removeObjectForKey:@"race_huds"];
+    stacked[@"menu"]=@{@"screen":@"result",@"title":@"ABC wins",@"table":@{@"rows":@[@[@"1"]],@"players":@[@2]}};
+    assert(players().split && players().menu->table->players==std::vector<int>{2});    // the results lie over both halves
+    [stacked removeObjectForKey:@"menu"];
+    assert(players().gameClock<0 && !players().originalHidden);
+    stacked[@"real_clock"]=@12.5;stacked[@"original_hidden"]=@YES;
+    assert(players().gameClock==12.5 && players().originalHidden);
+    stacked[@"hud"]=shown;
+    checkSharedCars();
+    checkOverdueSteps();
     [stacked removeObjectForKey:@"hud"];assert(!players().hasCamera);
     [stacked removeObjectForKey:@"second_camera"];assert(!players().hasCamera);
     HudRect dash{0,0,640,480,"center"};

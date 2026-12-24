@@ -28,6 +28,8 @@ CASES = {
     'hd-night': (0, 'race', 15, ['--hd-tracks', '--conditions', 'night']),
     'hd-fog': (6, 'race', 15, ['--hd-tracks', '--conditions', 'fog']),
     'hd-split': (5, 'split', 15, ['--hd-tracks']),
+    'hd-duel': (5, 'duel', 24, ['--hd-tracks', '--language', 'de']),
+    'hd-scaled': (1, 'race', 15, ['--hd-tracks', '--scene-scale', '.7']),
     'night': (1, 'race', 15, ['--conditions', 'night']),
     'hd-4k': (3, 'race', 15, ['--hd-tracks', '--render-4k']),
     'hd-large': (4, 'race', 25, ['--hd-tracks']),
@@ -85,14 +87,15 @@ def check(binary, name, output, validate, again=False):
     keys = ('presentation_mode', 'native_split_active', 'native_world_frames', 'original_fallback_frames', 'gpu_errors',
             'last_gpu_error', 'presented_fps', 'gpu_p95_ms', 'live_parse_errors', 'last_live_parse_error', 'hd_terrain_batches', 'hd_scenery_textures',
             'hd_grains', 'hd_ground_map', 'hd_scene_load_ms',
-            'hd_sky_active', 'display_scheduler', 'render_width', 'render_height', 'menu_pages')
+            'hd_sky_active', 'display_scheduler', 'render_width', 'render_height', 'menu_pages', 'scene_scale', 'playback', 'race_pictures', 'original_unseen')
     print(f'== {name}: exit {code}', {k: report[k] for k in keys if k in report}, flush=True)
     problem = ('exit code' if code else 'nil argument' if 'STRICT: nil' in log else
                'GPU error' if report.get('gpu_errors') else 'unreadable state' if report.get('live_parse_errors') else
                NEVER_DRAWN if not report.get('native_world_frames') else
                'menus never drawn' if name == 'menus' and not report['menu_pages']['parts_drawn'] else
                'wrong view' if report['presentation_mode'].startswith('native')
-               and report['native_split_active'] != (CASES[name][1] == 'split') else None)
+               and report['native_split_active'] != (CASES[name][1] in ('split', 'duel')) else
+               'the original is still wanted' if name == 'hd-duel' and not report['original_unseen'] else None)
     if problem:
         print(log[-6000:])
     return problem

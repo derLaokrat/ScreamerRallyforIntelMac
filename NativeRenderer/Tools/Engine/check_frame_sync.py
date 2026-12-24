@@ -4,8 +4,9 @@
 
 Runs a tiny authored DOS program (check_frame_sync.asm.txt) that waits for ticks the
 way the games do. The pair of values it publishes only agrees during that wait,
-so a read taken at any other moment is recognizably torn. The times the engine
-stamps on its data must come from the clock of the app. On a Mac the check runs a
+so a read taken at any other moment is recognizably torn. A read that knows the
+last step has to bring the next one. The times the engine stamps on its data must
+come from the clock of the app. On a Mac the check runs a
 second time as if the computer had slept for hours since it was started.
 """
 import argparse
@@ -85,9 +86,9 @@ def slept_mac():
         yield environment
 
 
-def read_pair(api, wait):
+def read_pair(api, wait, known=None):
     before = now_ns()
-    data, info = api.batch([(PAIR, 8)], HELPER, wait=wait)
+    data, info = api.batch([(PAIR, 8)], HELPER, wait=wait, after=None if known is None else (PAIR, struct.pack('<I', known)))
     if wait:
         # Raises an error when the engine reads another clock than the app.
         sample_time_ns(info, before, now_ns())
@@ -146,6 +147,14 @@ def check(engine, reads, extra_environment=()):
                 result['consistent' if read_pair(api, True)[1] else 'torn'] += 1
             except NotReady:
                 result['not_ready'] += 1
+        known, result['next'], result['again'] = None, 0, 0
+        for _ in range(reads):
+            try:
+                value = read_pair(api, True, known)[0]
+            except NotReady:
+                continue
+            result['again' if value == known else 'next'] += 1
+            known = value
         result['frame_sync'] = api.frame_sync
         # The picture has to come from the same clock.
         age = now_ns() - api.frame()[1]['capture_ns']
@@ -156,7 +165,7 @@ def check(engine, reads, extra_environment=()):
 def reliable(result, reads):
     # A busy build machine may miss a frame now and then, but never tear one.
     return (not result['torn'] and result['frame_sync'] and result['consistent'] >= .9 * reads
-            and 0 <= result['picture_age_ms'] < 60_000)
+            and result['next'] >= .85 * reads and result['again'] <= .05 * reads and 0 <= result['picture_age_ms'] < 60_000)
 
 
 def main():

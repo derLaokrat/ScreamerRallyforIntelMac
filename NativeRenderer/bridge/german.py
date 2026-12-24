@@ -47,7 +47,8 @@ NOTICES = {"No HD view: this race could not be prepared": "Keine HD-Ansicht: Die
 PATTERNS = tuple((re.compile(pattern), result) for pattern, result in (
     (r"Player (\d)", r"Name \1"), (r"1 lap", "1 Runde"), (r"(\d+) laps", r"\1 Runden"), (r"Custom (\d)", r"Eigene \1"),
     (r"League (\d)", r"Liga \1"), (r"Race (\d)", r"Rennen \1"), (r"race (\d) of (\d)", r"Rennen \1 von \2"), (r"(\d) of (\d) races", r"\1 von \2 Rennen"),
-    (r"(\d)(?:st|nd|rd|th)", r"Platz \1"), (r"(\d)(?:st|nd|rd|th) of (\d)", r"\1. von \2"), (r"(\d+) pts?", r"\1 Pkt.")))
+    (r"(\d)(?:st|nd|rd|th)", r"Platz \1"), (r"(\d)(?:st|nd|rd|th) of (\d)", r"\1. von \2"), (r"(\d+) pts?", r"\1 Pkt."),
+    (r"(.+) wins", r"\1 gewinnt"), (r"(.+) ahead of (.+)", r"\1 vor \2"), (r"Best lap (.+)", r"Beste Runde \1")))
 
 
 @lru_cache(1024)

@@ -23,7 +23,8 @@ class German(unittest.TestCase):
     def test_numbers_and_lists(self):
         for english, translated in (("1 lap", "1 Runde"), ("10 laps", "10 Runden"), ("Dirt, gravel, stone", "Erde, Schotter, Stein"), ("League 2, race 1 of 4", "Liga 2, Rennen 1 von 4"),
                                     ("Best time, 3 laps", "Bestzeit, 3 Runden"), ("2nd", "Platz 2"), ("2nd of 6", "2. von 6"), ("10 pts", "10 Pkt."), ("1 pt", "1 Pkt."),
-                                    ("Skendell, Custom 1", "Skendell, Eigene 1"), ("Arcade, China, 3 laps", "Arcade, China, 3 Runden"), ("Player 2", "Name 2")):
+                                    ("Skendell, Custom 1", "Skendell, Eigene 1"), ("Arcade, China, 3 laps", "Arcade, China, 3 Runden"), ("Player 2", "Name 2"),
+                                    ("MAT wins", "MAT gewinnt"), ("SAM ahead of MAT", "SAM vor MAT"), ("Best lap SAM", "Beste Runde SAM"), ("Two players, Sweden, 3 laps", "Zu zweit, Schweden, 3 Runden")):
             self.assertEqual(german.say(english), translated)
 
     def test_a_page_keeps_names_figures_and_its_original(self):
@@ -36,6 +37,8 @@ class German(unittest.TestCase):
         self.assertEqual((result["title"], result["over"], result["selected"]), ("Ergebnis", "Arcade, Kanada, 3 Runden", None))
         self.assertEqual(result["rows"], [{"text": "Musik", "value": "An", "locked": True}])
         self.assertEqual(result["table"], {"selected": 0, "rows": [["1", "LAP", "Kino", "3:21.60", "10 Pkt."]]})
+        self.assertEqual(german.page({"table": {"selected": None, "players": [1], "rows": [["1", "Off", "Kino", "3:21.60"]]}})["table"],
+                         {"selected": None, "players": [1], "rows": [["1", "Off", "Kino", "3:21.60"]]})
         self.assertEqual(result["facts"], [{"label": "Beste Runde", "value": "1:06.44", "note": "Neuer Rekord"}, {"label": "Schwierigkeit", "stars": 3}])
         self.assertEqual(result["dialog"], {"text": "Liga verlassen?", "options": ["Ja", "Nein"], "selected": 1})
         self.assertEqual(result["hints"], [["left", "right", "Wählen"], ["enter", "Bestätigen"]])

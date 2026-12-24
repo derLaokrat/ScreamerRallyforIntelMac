@@ -11,7 +11,7 @@ import struct
 from guest_memory import SnapshotError
 from menu_state import (CARS, LAPS, NO_TIME, RECORD_SIZE, SCORES, SELECT, SIDEWAYS, TOTAL_TIMES, TRACKS,
                         Unknown, check, clock, name)
-from race_hud import ATTRACT, CAR_SIZE, FLAGS, NETWORK, OUT_OF_RACE, PLACE, SPLIT_SCREEN, TOTAL_TIME
+from race_hud import ATTRACT, BEST_LAP, CAR_SIZE, FLAGS, NETWORK, OUT_OF_RACE, PLACE, SPLIT_SCREEN, TOTAL_TIME, names
 
 # Observed in the original's code (4C5B4 and the three pages at 4C8E4, 4D0BC and
 # 4D908) and compared with its pictures.
@@ -26,7 +26,7 @@ ALWAYS = ((OWN, 4), (TIMER, 0x30))
 FINISHED = ALWAYS + ((RECORDED, 0x20), (STATE, 4), (TARGET, 4), (DISTANCE, 4), (COURSE, 4),
                      (DRIVERS, 6*DRIVER_SIZE), (AGAIN, AGAIN_SIZE), (POINTS, 28))
 FIRST_PAGE, SKIP, SHOWN_AGAIN = 4., 8, 0x100    # seconds, a bit of the state, a bit of the race's flags
-CROSSINGS, BEST_LAP = 0x4A8, 0xC44
+CROSSINGS = 0x4A8
 ARCADE, LEAGUE, CLOCK = 1, 2, 4                 # kinds of races in the flags
 MODES = {ARCADE: ("Arcade", 1), LEAGUE: ("Championship", None), CLOCK: ("Time attack", 2)}
 ORDINALS = ("1st", "2nd", "3rd", "4th", "5th", "6th")
@@ -57,10 +57,12 @@ class Results:
     def read(self, data, cars, car_count, flags):
         """The page over the race, or None: no result yet, or none that is known here."""
         self.data, self.cars, self.count, kind = data, cars, car_count, flags & 7
+        if flags & SPLIT_SCREEN:
+            return self.both(flags)
         try:
             self.own = check(self.word(OWN), min(car_count, len(ORDINALS)))
             if (not self.car(self.own, FLAGS) & OUT_OF_RACE or kind not in MODES
-                    or flags & (SPLIT_SCREEN | ATTRACT | NETWORK)):
+                    or flags & (ATTRACT | NETWORK)):
                 self.known, self.unknown = ALWAYS, False
                 return None
             if self.unknown:
@@ -88,6 +90,36 @@ class Results:
             return dict(screen="result", title="Result", over=", ".join(over), track=course, night=False,
                         table=dict(rows=rows, selected=selected), facts=facts, choices=[dict(text=text) for text in options],
                         choice=check(self.word(CHOICE), len(options)), hints=[SIDEWAYS, SELECT] if len(options) > 1 else [SELECT])
+        except (Unknown, SnapshotError, struct.error, KeyError, IndexError):
+            self.unknown = True
+            return None
+
+    def both(self, flags):
+        """After a race of two (4C654): there is a choice as soon as both have arrived."""
+        try:
+            if (flags & (ATTRACT | NETWORK) or not 2 <= self.count <= len(ORDINALS)
+                    or not all(self.car(n, FLAGS) & OUT_OF_RACE for n in range(2))):
+                self.known, self.unknown = ALWAYS, False
+                return None
+            if self.unknown:
+                return None
+            if self.known == ALWAYS:
+                self.known = FINISHED
+                return None
+            course, laps = check(self.word(COURSE), len(TRACKS)), check(self.word(DISTANCE), len(LAPS))
+            arrived = sorted((self.place(n)+1, n) for n in range(self.count) if n < 2 or self.car(n, CROSSINGS) >= self.word(TARGET))
+            called, rows, players = names(self.layout, self.data), [], []
+            for place, n in arrived:
+                car, letters = check(self.word(DRIVERS+n*DRIVER_SIZE+4), len(CARS)), self.word(DRIVERS+n*DRIVER_SIZE+8)
+                rows.append([str(place), called[n] if n < 2 else name(struct.pack("<i", letters)) if letters else f"CP{n-1}",
+                             CARS[car][0], clock(self.car(n, TOTAL_TIME, "<f"))])
+                players.append(n+1 if n < 2 else 0)
+            first = 0 if self.place(0) < self.place(1) else 1
+            title = f"{called[first]} wins" if self.place(first) == 0 else f"{called[first]} ahead of {called[1-first]}"
+            return dict(screen="result", title=title, over=", ".join(["Two players", next(item[0] for item in TRACKS if item[1] == course), LAPS[laps]]),
+                        track=course, night=False, table=dict(rows=rows, selected=None, players=players),
+                        facts=[dict(label=f"Best lap {called[n]}", value=clock(self.car(n, BEST_LAP, "<f"))) for n in range(2)],
+                        choices=[dict(text="Race again"), dict(text="Exit")], choice=check(self.word(CHOICE), 2), hints=[SIDEWAYS, SELECT])
         except (Unknown, SnapshotError, struct.error, KeyError, IndexError):
             self.unknown = True
             return None

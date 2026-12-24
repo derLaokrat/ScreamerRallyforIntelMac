@@ -31,6 +31,9 @@ using simd::float2; using simd::float3; using simd::float4; using simd::float4x4
 #include "MenuHud.hpp"
 #include "RallyShape.hpp"
 #include "RallyGround.hpp"
+#include "Playback.hpp"
+#include "SceneScale.hpp"
+#include "LiveChannel.inc"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
@@ -182,7 +185,36 @@ struct ViewCamera {
     Projection projection;
 };
 using AnimationClock=std::optional<uint16_t>;
-struct CameraSample { double t; float3 eye; simd::float3x3 rotation; std::map<std::string,Pose> cars; AnimationClock animationClock={}; ViewCamera rear={}; };
+// Each picture looks at the last few states of the game. They share their cars
+// instead of copying them. Whoever changes some gets a set of their own.
+class Actors {
+    using Map=std::map<std::string,Pose>;
+    std::shared_ptr<Map> cars;
+    const Map &seen()const{static const Map none;return cars?*cars:none;}
+    Map &own(){
+        if(!cars)cars=std::make_shared<Map>();
+        else if(cars.use_count()>1)cars=std::make_shared<Map>(*cars);
+        return *cars;
+    }
+public:
+    Actors()=default;
+    Actors(std::initializer_list<Map::value_type> items):cars(std::make_shared<Map>(items)){}
+    Map::const_iterator begin()const{return seen().begin();}
+    Map::const_iterator end()const{return seen().end();}
+    Map::iterator begin(){return own().begin();}
+    Map::iterator end(){return own().end();}
+    Map::const_iterator find(const std::string &id)const{return seen().find(id);}
+    Map::iterator find(const std::string &id){return own().find(id);}
+    const Pose &at(const std::string &id)const{return seen().at(id);}
+    Pose &at(const std::string &id){return own().at(id);}
+    Pose &operator[](const std::string &id){return own()[id];}
+    size_t count(const std::string &id)const{return seen().count(id);}
+    size_t size()const{return seen().size();}
+    bool empty()const{return seen().empty();}
+    void clear(){cars=nullptr;}
+    template<class... A> auto emplace(A &&...item){return own().emplace(std::forward<A>(item)...);}
+};
+struct CameraSample { double t; float3 eye; simd::float3x3 rotation; Actors cars; AnimationClock animationClock={}; ViewCamera rear={}; double gameClock=-1; };
 struct HudRect {float x,y,width,height;std::string anchor;};
 struct HudLayer { HudRect rect;NSString *path=nil,*format=nil;NSUInteger stride=0; };
 static bool sameHudLayout(const std::vector<HudLayer> &a,const std::vector<HudLayer> &b) {
@@ -275,7 +307,10 @@ struct LiveFrame {
     bool hudComplete=false,hudPrimaryValidated=false;std::vector<HudRect> hud;
     std::vector<HudLayer> hudLayers;uint64_t hudSequence=0;
     // Only while the bridge leaves the original overlay out for the app's own.
-    std::optional<RaceHud::Values> raceHud;std::string raceLeader;
+    // Two views where two share the screen, each with the car it looks out for.
+    std::vector<RaceHud::Values> raceHuds;std::array<std::string,2> raceLeaders;
+    double gameClock=-1;            // seconds of the race, below zero without one
+    bool originalHidden=false;      // the original draws nothing, and its last picture is an old one
     std::optional<MenuHud::Values> menu;    // a page that the app draws instead of the original one
     NSString *skyPath=nil;std::string skyKind="rally";float skyCenterY=260,skyViewLastY=400;bool skyEnabled=false;float3 skyGround={0,0,0},skyFlat={0,0,0};
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
@@ -382,12 +417,12 @@ static Pose poseFromJSON(NSDictionary *j) {
 }
 #include "Motion.inc"
 static float4x4 poseMatrix(const Pose &a,const Pose &b,float alpha) {
-    if(a.wheel&&b.wheel&&alpha>0&&alpha<1){
+    if(a.wheel&&b.wheel&&alpha>0&&alpha!=1){
         const auto &from=*a.wheel,&to=*b.wheel;
         return partMatrix(from.chassis,to.chassis,alpha,0)*
                partMatrix(from.axle,to.axle,alpha,forwardTravel(from.chassis,to.chassis));
     }
-    auto rotation=simd_slerp(a.rotation,b.rotation,std::clamp(alpha,0.f,1.f));
+    auto rotation=simd_slerp(a.rotation,b.rotation,std::max(alpha,0.f));
     float4x4 matrix=simd_matrix4x4(rotation);float3 p=simd_mix(a.position,b.position,alpha);
     matrix.columns[3]=(float4){p.x,p.y,p.z,1};return matrix;
 }
@@ -887,6 +922,9 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         }
     }
     frame.rally=[j[@"profile"] isEqual:@"screamerrally-3dfx-v1"];
+    if(id clock=j[@"real_clock"];frame.rally && [clock isKindOfClass:NSNumber.class] && std::isfinite([clock doubleValue]))
+        frame.gameClock=[clock doubleValue];
+    frame.originalHidden=frame.rally && [j[@"original_hidden"] isEqual:@YES];
     frame.screamer2=[j[@"profile"] isEqual:@"screamer2-3dfx-v1"];
     if([j[@"camera_mode"] isKindOfClass:NSNumber.class])frame.cameraMode=[j[@"camera_mode"] intValue];
     // S1 publishes its view as a HUD mode. The S2/Rally camera numbers
@@ -935,8 +973,14 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.hudSequence=revision?[revision unsignedLongLongValue]:frame.frameSequence;
         // Then the app writes over the race: its instruments, or the results after the finish.
         const bool own=[hud[@"instruments"] isEqual:@NO];
-        if(own)frame.raceHud=raceHudFromJSON(j[@"race_hud"],frame.raceLeader);
-        bool anyOverlay=!frame.hud.empty()||!frame.hudLayers.empty()||frame.raceHud||(own&&frame.menu);
+        if(own){
+            NSArray *pair=j[@"race_huds"];
+            const bool two=[pair isKindOfClass:NSArray.class] && pair.count==2;
+            for(id one in two?pair:@[j[@"race_hud"]?:NSNull.null])
+                if(auto values=raceHudFromJSON(one,frame.raceLeaders[frame.raceHuds.size()]))frame.raceHuds.push_back(std::move(*values));
+            if(two && frame.raceHuds.size()!=2)frame.raceHuds.clear();
+        }
+        bool anyOverlay=!frame.hud.empty()||!frame.hudLayers.empty()||!frame.raceHuds.empty()||(own&&frame.menu);
         frame.hudComplete=[hud[@"complete"] boolValue]&&anyOverlay;
         frame.hudPrimaryValidated=[hud[@"primary_hud_validated"] boolValue]&&anyOverlay;
     }
@@ -992,7 +1036,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         };
         auto main=readCamera(camera);
         frame.pose={frame.sampleAt,main.eye,main.rotation,{}};
-        frame.projection=main.projection;frame.hasCamera=true;
+        frame.projection=main.projection;frame.hasCamera=true;frame.pose.gameClock=frame.gameClock;
         if(j[@"animation_clock"])frame.pose.animationClock=integerField(j[@"animation_clock"],0,65535);
         NSDictionary *mirror=j[@"mirror_camera"];
         // A car on show in the menus is no race, whatever the last one was.
@@ -1004,7 +1048,8 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
                 return p.width==640 && p.height==240 && p.fx==256 && fabsf(p.fy-307.2f)<.001f &&
                        p.cx==319 && fabsf(p.cy-153.6f)<.001f && p.nearZ==128;
             };
-            bool upper=false,lower=false;
+            // Instruments for both halves, from the original or our own. A page of ours covers both.
+            bool upper=frame.raceHuds.size()==2 || (frame.menu && frame.hudLayers.empty()),lower=upper;
             for(const auto &layer:frame.hudLayers){
                 if(layer.rect.anchor!="center")continue;
                 upper|=layer.rect.y<240;
@@ -1136,6 +1181,18 @@ struct State {
     NSData *lastLiveData=nil; // owned by the serial poller
     std::mutex liveLock;
     std::deque<LiveFrame> liveFrames;
+    LiveChannel *channel=nil;                   // to the bridge; its files are the second choice
+    dispatch_queue_t files=nil;                 // writes them, so that nobody has to wait for a disk
+    double inputFiled=0,heldSince=0;
+    // The game's time, between its steps and the pictures of the display. Under the lock.
+    Playback::Line timeLine;Playback::Clock playback;
+    double placedAt=0,place=0;
+    double presentAt=0;                         // when the picture in work will be seen
+    bool originalUnseen=false;                  // nothing of the original picture is on the screen
+    uint64_t waitingPictures=0,staleHolds=0;
+    SceneScale sceneScale;double shownScale=1;  // fewer pixels for a course that asks too much of the card
+    FrameMetrics::Hitches hitches;double callbackGap=0;bool racing=false;
+    int frameLatency=0;
     std::string liveParseProblem;
     uint64_t liveParseErrors=0,liveStates=0,inputSeq=0,framebufferSeq=UINT64_MAX;
     NSMutableSet<NSString *> *pressedKeys;
@@ -1229,13 +1286,16 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
 - (void)writeMetrics:(NSDictionary *)metrics;
 - (void)startLive:(NSString *)path input:(NSString *)input;
 - (void)publishInput;
+- (void)noteOriginalUnseen:(bool)unseen;
 - (void)releaseInput;
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down;
 - (void)pollLive;
+- (void)takeState:(NSDictionary *)j;
 - (void)updateFramebuffer:(const LiveFrame &)frame;
 - (void)updateOverlays:(const LiveFrame &)frame;
 - (void)requestLiveAssets:(const LiveFrame &)frame;
 - (void)requestPainting:(const MenuHud::Values &)menu;
+- (void)warmUp;
 - (void)stopSession;
 - (void)renderDrawable:(id<CAMetalDrawable>)drawable inView:(MTKView *)view callbackAt:(double)begin drawableWait:(double)wait;
 - (void)setForeground:(BOOL)active;
@@ -1679,22 +1739,43 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     s.livePoller=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
     dispatch_source_set_timer(s.livePoller,DISPATCH_TIME_NOW,10*NSEC_PER_MSEC,2*NSEC_PER_MSEC);
     dispatch_source_set_event_handler(s.livePoller,^{@autoreleasepool{PreviewRenderer *r=weakSelf;if(r)[r pollLive];}});dispatch_resume(s.livePoller);
+    s.files=dispatch_queue_create("local.screamer.files",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
+    s.channel=[[LiveChannel alloc] initOnQueue:queue received:^(NSData *message){
+        PreviewRenderer *r=weakSelf;
+        id j=r?[NSJSONSerialization JSONObjectWithData:message options:0 error:nil]:nil;
+        if([j isKindOfClass:NSDictionary.class])[r takeState:j];
+    }];
     s.inputHeartbeat=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
     dispatch_source_set_timer(s.inputHeartbeat,DISPATCH_TIME_NOW,100*NSEC_PER_MSEC,10*NSEC_PER_MSEC);
     dispatch_source_set_event_handler(s.inputHeartbeat,^{PreviewRenderer *r=weakSelf;if(r)[r publishInput];});dispatch_resume(s.inputHeartbeat);
 }
 - (void)pollLive {
-    State &s=*state;
+    // Everything comes through the socket once the bridge has found it.
+    State &s=*state;if(s.channel.connected)return;
     try{
         if(![NSFileManager.defaultManager fileExistsAtPath:s.livePath])return;
         NSDictionary *j=jsonFile(s.livePath,&s.lastLiveData);
-        if(!j)return;
+        if(j)[self takeState:j];
+    }catch(const std::exception &error){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;s.liveParseProblem=error.what();}
+}
+- (void)takeState:(NSDictionary *)j {
+    State &s=*state;
+    try{
         LiveFrame frame=liveFrameFromJSON(j,s.livePath.stringByDeletingLastPathComponent);
         std::lock_guard<std::mutex> guard(s.liveLock);
         if(!s.liveFrames.empty()&&s.liveFrames.back().epoch==frame.epoch&&s.liveFrames.back().seq>=frame.seq)return;
         if(s.liveFrames.empty()||s.liveFrames.back().epoch!=frame.epoch){s.liveFrames.clear();s.liveClockInitialized=false;}
         if(!s.liveClockInitialized){double difference=nowSeconds()-frame.publishedAt;s.liveClockOffset=fabs(difference)<5?0:difference;s.liveClockInitialized=true;}
         if(!s.liveFrames.empty()&&frame.sampleAt<s.liveFrames.back().sampleAt)throw std::runtime_error("Live sample time moved backwards");
+        if(frame.rally){
+            // The same step can come several times, with something else that is new.
+            if(frame.sampleAt!=s.placedAt){
+                s.place=s.timeLine.place(frame.status=="race"?frame.gameClock:-1,frame.sampleAt);
+                s.playback.step(s.place,nowSeconds());
+                s.placedAt=frame.sampleAt;
+            }
+            frame.pose.t=s.place;
+        }
         // Never blend a bumper camera with a frame where its car was visible.
         if(!s.liveFrames.empty()&&(frame.hiddenInstanceIds!=s.liveFrames.back().hiddenInstanceIds||
                 frame.rearHidden!=s.liveFrames.back().rearHidden||frame.cameraMode!=s.liveFrames.back().cameraMode||
@@ -1710,13 +1791,28 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
 }
 - (void)publishInput {
     State &s=*state;if(!s.livePath||!s.inputPath||!s.liveEpoch.length)return;
+    const bool seen=s.liveNative&&!s.originalView&&!s.sessionStopping;
     NSDictionary *j=@{@"schema":@"screamer-input/v1",@"epoch":s.liveEpoch,@"seq":@(++s.inputSeq),
         @"published_monotonic_ns":@((uint64_t)(nowSeconds()*1e9)),@"focused":@(s.inputFocused),
-        @"native_renderer_ready":@(s.liveNative&&!s.originalView&&!s.sessionStopping),@"native_assets_ready":@(s.liveAssetsReady&&!s.sessionStopping),@"native_assets_epoch":s.loadedAssetsEpoch?:@"",@"native_render_requested":@(!s.originalView),
+        @"native_renderer_ready":@(seen),@"original_unseen":@(seen&&s.originalUnseen),@"native_assets_ready":@(s.liveAssetsReady&&!s.sessionStopping),@"native_assets_epoch":s.loadedAssetsEpoch?:@"",@"native_render_requested":@(!s.originalView),
         @"own_instruments":@(s.race.ready()&&!s.originalView&&!s.sessionStopping),@"language":RaceHud::german?@"de":@"en",
         @"pressed_keys":s.inputFocused?[[s.pressedKeys allObjects] sortedArrayUsingSelector:@selector(compare:)]:@[],@"press_counts":[s.pressCounts copy]};
     NSData *data=[NSJSONSerialization dataWithJSONObject:j options:0 error:nil];
-    if(data)[data writeToFile:s.inputPath options:NSDataWritingAtomic error:nil];
+    if(!data)return;
+    // A disk can take its time. Neither a key nor a picture waits for it.
+    const bool sent=s.channel.connected;const double now=nowSeconds();
+    if(sent)[s.channel send:data];
+    if(sent && now-s.inputFiled<1 && !s.sessionStopping)return;
+    s.inputFiled=now;
+    NSString *path=s.inputPath;
+    if(!s.files){[data writeToFile:path options:NSDataWritingAtomic error:nil];return;}
+    dispatch_async(s.files,^{[data writeToFile:path options:NSDataWritingAtomic error:nil];});
+}
+// Nobody has to draw what nobody sees. The bridge has to know at once, though,
+// when the original picture is needed again.
+- (void)noteOriginalUnseen:(bool)unseen {
+    if(state->originalUnseen==unseen)return;
+    state->originalUnseen=unseen;[self publishInput];
 }
 - (void)releaseInput {
     State &s=*state;[s.pressedKeys removeAllObjects];[s.pressedCodes removeAllObjects];s.inputFocused=false;[self publishInput];
@@ -1725,6 +1821,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     State &s=*state;s.sessionStopping=true;[self releaseInput];
     if(s.inputHeartbeat){dispatch_source_cancel(s.inputHeartbeat);s.inputHeartbeat=nil;}
     if(s.livePoller){dispatch_source_cancel(s.livePoller);s.livePoller=nil;}
+    if(s.files)dispatch_sync(s.files,^{});
+    [s.channel close];
     if(s.sessionTask.running)[s.sessionTask terminate];
     if(s.sessionLog){[s.sessionLog closeFile];s.sessionLog=nil;}
 }
@@ -1813,6 +1911,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     // A menu event can supersede a finished worker between display callbacks.
     if(preparedAssets){
         State &source=*preparedAssets->state;
+        __block PreviewRenderer *finished=preparedAssets;
+        __block NSArray *before=s.textures;
         s.vertexBuffer=source.vertexBuffer;s.indexBuffer=source.indexBuffer;s.normalBuffer=source.normalBuffer;s.reflectionTriangles=source.reflectionTriangles;s.textures=source.textures;s.batches=source.batches;s.cars=source.cars;
         s.paletteTables=source.paletteTables;s.palettePipeline=source.palettePipeline;
         s.scenery=source.scenery;
@@ -1825,6 +1925,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.loadedWorldScene=world;s.loadedCarsScene=cars;s.loadedAssetsEpoch=assetsEpoch;s.scenePath=world;s.carsPath=cars;
         if(sky){s.loadedSkyPath=sky;s.skyTexture=source.skyTexture;}
         preparedAssets=nil;
+        // Giving back everything of the last course takes a moment, too.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{finished=nil;before=nil;});
     }
     if(matchesLiveAssets(s,frame))return;
     if(![NSFileManager.defaultManager fileExistsAtPath:world])return;
@@ -1838,6 +1940,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 replacement->state->skyTexture=loadSky(*replacement->state,sky);
                 if(!replacement->state->skyTexture)throw std::runtime_error("Cannot load weather sky");
             }
+            [replacement warmUp];
             const double took=(nowSeconds()-began)*1000;
             dispatch_async(dispatch_get_main_queue(),^{
                 PreviewRenderer *r=weakSelf;if(!r)return;
@@ -1857,9 +1960,21 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         }
     }});
 }
+// The first picture of a course makes the card fetch all of its textures. Do
+// that behind the scenes, before anybody waits for a picture.
+- (void)warmUp {
+    auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:320 height:180 mipmapped:NO];
+    d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;
+    id<MTLTexture> picture=[state->device newTextureWithDescriptor:d];
+    if(picture)[[self encodeTo:picture drawable:nil] waitUntilCompleted];
+    // Nobody may give up this renderer before the last handler is through.
+    for(int n=0;n<3;n++)dispatch_semaphore_wait(state->inFlight,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+    for(int n=0;n<3;n++)dispatch_semaphore_signal(state->inFlight);
+}
 - (void)updateOverlays:(const LiveFrame &)frame {
     State &s=*state;NSString *epoch=[NSString stringWithUTF8String:frame.epoch.c_str()];
-    if(frame.skyPath&&![frame.skyPath isEqual:s.loadedSkyPath]){
+    // Usually the sky comes with its course. This is for one that changes alone.
+    if(frame.skyPath&&![frame.skyPath isEqual:s.loadedSkyPath]&&matchesLiveAssets(s,frame)){
         id<MTLTexture> texture=loadSky(s,frame.skyPath);
         if(texture){s.skyTexture=texture;s.loadedSkyPath=frame.skyPath;}
     }
@@ -1896,7 +2011,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.depthTexture=[s.device newTextureWithDescriptor:d];
     }
     float aspect=(float)target.width/(float)target.height;
-    LiveFrame latest,source;double liveOffset=0;
+    LiveFrame latest,source;double liveOffset=0,playAt=0;
+    bool waiting=false;
     std::vector<CameraSample> liveSamples;
     if(s.livePath){
         std::lock_guard<std::mutex> guard(s.liveLock);
@@ -1920,6 +2036,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 return nil;
             }
             source=head;
+            if(head.rally){
+                playAt=s.playback.show(cpu,s.presentAt>cpu?s.presentAt:cpu);
+                waiting=s.playback.waits();
+                s.liveDelay=s.playback.behind();
+            }
             // Weather variants share the original track's actor identities.
             // Copy the pose history once and leave old HUDs and assets behind.
             liveSamples.reserve(s.liveFrames.size());
@@ -1940,9 +2061,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         NSString *epoch=@(latest.epoch.c_str());
         if(![epoch isEqual:s.liveEpoch]){[self releaseInput];s.liveEpoch=epoch;[s.pressCounts removeAllObjects];[self publishInput];}
         [self updateFramebuffer:latest];[self updateOverlays:latest];
-        if(latest.rally && !s.originalView)s.race.prepare(s.device,target.width,target.height);
+        if(latest.rally && !s.originalView)s.race.prepare(s.device,target.width,target.height,latest.raceHuds.empty()?latest.split:latest.raceHuds.size()==2);
         if(latest.menu && s.race.ready()){
-            if(s.pages.backdrop && s.pages.picture)s.pages.canvas.prepare(s.device,MenuHud::fonts(),target.width,target.height);
+            if(s.pages.backdrop && s.pages.picture)s.pages.canvas.prepare(s.device,MenuHud::fonts(),RaceHud::unitsFor(target.width,target.height,false));
             [self requestPainting:*latest.menu];
         }
         s.liveAssetsReady=assetsMatch&&latest.hasCamera&&nativeMode(latest.mode)&&s.liveAge<.5&&s.livePoseAge<.15;
@@ -1956,14 +2077,24 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.liveNative=!s.originalView&&nativeMode(latest.mode)&&latest.hasCamera&&complete&&s.framebufferTexture&&assetsMatch&&s.liveAge<.5&&s.livePoseAge<.15;
         if(latest.split && (!hdTracksRequested || liveSamples.empty() || target.height<2))s.liveNative=false;
         s.projection=latest.projection;if(s.liveAge>.75&&s.inputFocused)[self releaseInput];
+        // While the original draws nothing, its last picture is from long ago.
+        // Leave ours on the screen for the moment that the next one takes.
+        const bool page=latest.menu && s.race.ready() && s.pages.ready();
+        if(!s.liveNative && latest.originalHidden && !page){
+            [self noteOriginalUnseen:false];
+            if(s.heldSince==0)s.heldSince=cpu;
+            if(cpu-s.heldSince<1.5){s.staleHolds++;dispatch_semaphore_signal(s.inFlight);return nil;}
+        }else s.heldSince=0;
     }else {s.liveNative=false;s.liveAssetsReady=false;s.requestedAssets=nil;preparedAssets=nil;}
+    const bool counted=s.livePath && latest.rally;
+    if(waiting && s.liveNative && latest.mode=="race" && !latest.menu)s.waitingPictures++;
     const auto &samples=s.livePath?liveSamples:s.replay;
     double elapsed=s.fixedTime>=0 ? s.fixedTime : nowSeconds()-s.started;
     size_t sampleA=0,sampleB=0;float replayAlpha=0;double at=0;
     if(!samples.empty()){
         double total=samples.back().t-samples.front().t;
-        at=s.livePath?nowSeconds()-liveOffset-s.liveDelay:samples.front().t+(total>0?fmod(std::max(elapsed,0.0),total):0);
-        double span=sampleInterval(samples,at,sampleA,sampleB,replayAlpha);
+        at=counted?playAt:s.livePath?nowSeconds()-liveOffset-s.liveDelay:samples.front().t+(total>0?fmod(std::max(elapsed,0.0),total):0);
+        double span=sampleInterval(samples,at,sampleA,sampleB,replayAlpha,counted?1+(float)Playback::Clock::reach:1.f);
         if(s.livePath&&(span>.1||simd_distance(samples[sampleA].eye,samples[sampleB].eye)>3000.f))replayAlpha=1;
     }
     bool replaying=!samples.empty() && (s.livePath||s.followReplay);
@@ -1995,6 +2126,14 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     }else if(!plan.antialias && !s.holdingCamera){
         s.hdTarget=nil;
     }
+    // The course takes a part of its picture when the card is short of time.
+    // The last pass brings it to full size, below the letters.
+    const bool adaptive=s.hdAAActive && (s.livePath?s.liveNative && latest.mode=="race":true);
+    double zoom=1;
+    if(adaptive){std::lock_guard<std::mutex> guard(s.metricsLock);zoom=s.sceneScale.scale();}
+    s.shownScale=zoom;
+    const double sceneWidth=round(target.width*zoom),sceneHeight=round(target.height*zoom);
+    const float2 sceneShare={(float)(sceneWidth/target.width),(float)(sceneHeight/target.height)};
     s.reflectedScene=false;s.contactWheels=0;
     // The color+linear depth snapshot has one quarter as many pixels as the
     // world target. Use only this frame, never the previous HUD or menu.
@@ -2127,16 +2266,19 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 else s.visibleCars++;
             }
         }
-        if(!rear){
-            // The label of the first car stands on its roof.
-            s.race.leaderSeen=false;
-            if(latest.raceHud && !latest.raceLeader.empty())for(size_t i=0;i<s.cars.size();i++){
-                if(s.cars[i].id!=latest.raceLeader || !carVisible[i])continue;
+        if(!mirror){
+            // The label of the first car, or of the other player's, stands on its roof.
+            auto &view=s.race.views[rear?1:0];
+            const auto &wanted=latest.raceLeaders[rear?1:0];
+            view.leaderSeen=false;
+            if(!latest.raceHuds.empty() && !wanted.empty())for(size_t i=0;i<s.cars.size();i++){
+                if(s.cars[i].id!=wanted || !carVisible[i])continue;
                 float4 at=carMatrices[i].columns[3]+(float4){-eye.x,300.f-eye.y,-eye.z,0};
                 float4 clip=uniforms.matrix*(float4){at.x,at.y,at.z,1};
                 if(clip.w<=128)continue;
-                s.race.leaderX=(clip.x/clip.w*.5f+.5f)*target.width;s.race.leaderY=(.5f-clip.y/clip.w*.5f)*target.height;
-                s.race.leaderSeen=fabsf(clip.x)<clip.w && fabsf(clip.y)<clip.w;
+                view.leaderX=(float)(viewport.originX+(clip.x/clip.w*.5f+.5f)*viewport.width)/sceneShare.x;
+                view.leaderY=(float)(viewport.originY+(.5f-clip.y/clip.w*.5f)*viewport.height)/sceneShare.y;
+                view.leaderSeen=fabsf(clip.x)<clip.w && fabsf(clip.y)<clip.w;
             }
         }
         // The existing suspension pose is the only source of tire placement.
@@ -2171,7 +2313,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         }
         e=[cb renderCommandEncoderWithDescriptor:pass];
         [e setViewport:viewport];
-        if(rear || s.splitActive){
+        if(rear || s.splitActive || zoom<1){
             NSUInteger x=floor(viewport.originX),y=floor(viewport.originY);
             [e setScissorRect:(MTLScissorRect){x,y,(NSUInteger)ceil(viewport.originX+viewport.width)-x,
                                                    (NSUInteger)ceil(viewport.originY+viewport.height)-y}];
@@ -2351,7 +2493,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 uint32_t row=(uint32_t)viewport.originY/2;
                 NSUInteger rows=((NSUInteger)(viewport.originY+viewport.height)+1)/2-row;
                 [compute setBytes:&row length:sizeof(row) atIndex:1];
-                [compute dispatchThreads:MTLSizeMake(s.reflectionMap.width,rows,1)
+                [compute dispatchThreads:MTLSizeMake(((NSUInteger)sceneWidth+1)/2,rows,1)
                    threadsPerThreadgroup:MTLSizeMake(8,8,1)];
                 [compute endEncoding];
                 sceneRegion=(float4){(float)viewport.originX,(float)viewport.originY,(float)viewport.width,(float)viewport.height};
@@ -2362,7 +2504,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionDontCare;
             e=[cb renderCommandEncoderWithDescriptor:pass];
             [e setViewport:viewport];
-            if(s.splitActive)[e setScissorRect:(MTLScissorRect){0,(NSUInteger)viewport.originY,target.width,(NSUInteger)viewport.height}];
+            if(s.splitActive || zoom<1)[e setScissorRect:(MTLScissorRect){0,(NSUInteger)viewport.originY,(NSUInteger)sceneWidth,(NSUInteger)viewport.height}];
             [e setFrontFacingWinding:worldWinding(mirror)];
             [e setVertexBuffer:s.normalBuffer offset:0 atIndex:2];
             [e setVertexBuffer:s.vertexBuffer offset:0 atIndex:0];
@@ -2397,11 +2539,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     };
     double divider=s.splitActive?(double)(target.height/2):0;
     if(s.splitActive){
-        renderView(false,{0,0,(double)target.width,divider,0,1});
-        renderView(true,{0,divider,(double)target.width,(double)target.height-divider,0,1});
+        const double half=round(divider*sceneShare.y);
+        renderView(false,{0,0,sceneWidth,half,0,1});
+        renderView(true,{0,half,sceneWidth,sceneHeight-half,0,1});
         [e setViewport:(MTLViewport){0,0,(double)target.width,(double)target.height,0,1}];
         [e setScissorRect:(MTLScissorRect){0,0,target.width,target.height}];
-    }else renderView(false,{0,0,(double)target.width,(double)target.height,0,1});
+    }else renderView(false,{0,0,sceneWidth,sceneHeight,0,1});
     s.mirrorActive=false;
     // A selected weather bank or replacement pack also applies to the rear
     // camera. Leave the original HUD crop intact without a valid rear pose.
@@ -2413,7 +2556,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             double x=hudLeft(rect,scale,s.framebufferTexture.width,target.width),y=rect.y*scale;
             double w=rect.width*scale,h=rect.height*scale;
             if(x>=0&&y>=0&&x+w<=target.width&&y+h<=target.height){
-                renderView(true,{x,y,w,h,0,1});
+                renderView(true,{x*sceneShare.x,y*sceneShare.y,w*sceneShare.x,h*sceneShare.y,0,1});
                 s.mirrorActive=true;
                 [e setViewport:(MTLViewport){0,0,(double)target.width,(double)target.height,0,1}];
                 [e setScissorRect:(MTLScissorRect){0,0,target.width,target.height}];
@@ -2437,9 +2580,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         [e setRenderPipelineState:s.hdResolve];[e setDepthStencilState:s.flatDepthState];
         [e setFragmentTexture:worldTarget atIndex:0];
         float night=(s.nightActive || s.originalNight) && !s.fogActive && !s.originalFog ? 1.f:0.f;
-        float2 resolveOptions={night,(float)divider};
+        // The last pixel of the scene is the last one that may be read. A scene
+        // that has to grow gets back some of the crispness that this costs.
+        const float4 resolveOptions[2]={{night,(float)divider,(float)(3/zoom),zoom<1?(float)std::min((1-zoom)*1.6,.45):0.f},
+            {(float)((sceneWidth-.5)/target.width),(float)((sceneHeight-.5)/target.height),0,0}};
         [e setFragmentBytes:&resolveOptions length:sizeof(resolveOptions) atIndex:0];
-        FramebufferUniforms quad{(float4){0,0,1,1},(float4){0,0,1,1}};
+        FramebufferUniforms quad{(float4){0,0,1,1},(float4){0,0,sceneShare.x,sceneShare.y}};
         [e setVertexBytes:&quad length:sizeof(quad) atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
     }
@@ -2489,9 +2635,15 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 quad(x,rect.y*scale,rect.anchor=="stretch"?w:rect.width*scale,rect.height*scale,(float4){0,0,1,1});
             }
             s.race.parts=0;
-            if(latest.raceHud && s.race.pipeline && s.race.canvas.glyphs && !s.splitActive){
-                auto values=*latest.raceHud;
-                for(const auto &rect:latest.hud)values.mirror|=isRearView(rect);
+            if(!latest.raceHuds.empty() && s.race.pipeline && s.race.canvas.glyphs && (latest.raceHuds.size()==2)==s.splitActive){
+                auto values=latest.raceHuds;
+                if(!s.splitActive)for(const auto &rect:latest.hud)values[0].mirror|=isRearView(rect);
+                // The clocks run with the picture, not in steps of the game.
+                const double from=samples[sampleA].gameClock,to=samples[sampleB].gameClock;
+                if(counted && from>=0 && to>=0 && latest.gameClock>=0){
+                    const double behind=std::clamp(from+(to-from)*replayAlpha-latest.gameClock,-.12,.06);
+                    for(auto &v:values)if(!v.finished)for(double *time:{&v.lapTime,&v.totalTime})if(*time>0)*time=std::max(*time+behind,0.);
+                }
                 s.race.draw(e,s.device,std::move(values),w,h);
             }
             if(stage || pausing)s.pages.draw(e,s.device,s.race.pipeline,nil,*latest.menu,stage,w,h);
@@ -2524,6 +2676,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         [presentation setVertexBytes:&destination length:sizeof(destination) atIndex:0];
         [presentation drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];[presentation endEncoding];
     }
+    // One picture after another of the same race counts.
+    const bool inRace=s.liveNative && counted && latest.mode=="race" && latest.status=="race" && !latest.menu;
+    const bool raced=inRace && s.racing;s.racing=inRace;
+    auto figures=std::make_shared<FrameMetrics::Hitches::Figures>();figures->gap=s.callbackGap;
     if (drawable) {
         __weak PreviewRenderer *weakSelf=self;
         const uint64_t generation=s.foregroundGeneration.load();const bool wasForeground=s.foreground.load();
@@ -2535,20 +2691,36 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             if(wasForeground&&present.foreground.load()&&generation==present.foregroundGeneration.load()&&d.presentedTime>0){
                 if(generation!=present.lastForegroundGeneration){present.lastForegroundGeneration=generation;present.lastForegroundPresent=0;}
                 if(d.presentedTime>present.lastForegroundPresent){
-                    if(present.lastForegroundPresent>0)present.foregroundIntervals.add((d.presentedTime-present.lastForegroundPresent)*1000);
+                    const double interval=(d.presentedTime-present.lastForegroundPresent)*1000;
+                    if(present.lastForegroundPresent>0){
+                        present.foregroundIntervals.add(interval);
+                        if(raced)present.hitches.add(interval,*figures,d.presentedTime);
+                    }
                     present.lastForegroundPresent=d.presentedTime;present.foregroundPresented++;
                 }
             }
         }];
         [cb presentDrawable:drawable];
     }
+    if(counted){
+        const bool page=pausing && latest.hudComplete;
+        const bool own=s.liveNative && latest.mode=="race" && !s.liveSceneOnly && latest.hudComplete && latest.hudLayers.empty() &&
+            (!latest.raceHuds.empty() || page) && std::all_of(latest.hud.begin(),latest.hud.end(),isRearView) && (latest.hud.empty() || s.mirrorActive);
+        [self noteOriginalUnseen:own];
+    }
     double encoded=(nowSeconds()-cpu)*1000;
+    const bool adapting=adaptive && drawable;
     __weak PreviewRenderer *weakSelf=self;
     [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         PreviewRenderer *strongSelf=weakSelf;
         if (strongSelf) {
             State &ss=*strongSelf->state;std::lock_guard<std::mutex> guard(ss.metricsLock);
-            if (completed.status==MTLCommandBufferStatusCompleted && completed.GPUEndTime>=completed.GPUStartTime) ss.gpuMs.add((completed.GPUEndTime-completed.GPUStartTime)*1000);
+            if (completed.status==MTLCommandBufferStatusCompleted && completed.GPUEndTime>=completed.GPUStartTime){
+                const double took=(completed.GPUEndTime-completed.GPUStartTime)*1000;
+                ss.gpuMs.add(took);figures->card=took;
+                if(adapting)ss.sceneScale.took(took,zoom,completed.GPUEndTime);
+            }
+            figures->encode=encoded;
             if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors==1)fprintf(stderr,"Metal frame failed: %s\n",ss.lastGpuError.UTF8String);
                 // After repeated faults macOS ignores everything this process asks of the card.
                 if(++ss.gpuErrorsInARow==60){leaveDriverNote();dispatch_async(dispatch_get_main_queue(),^{
@@ -2566,6 +2738,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
 - (void)drawInMTKView:(MTKView *)view {
     @autoreleasepool {
         double begin=nowSeconds();id<CAMetalDrawable> d=view.currentDrawable;
+        state->presentAt=begin+1.0/std::max<NSInteger>(view.preferredFramesPerSecond,30);
         [self renderDrawable:d inView:view callbackAt:begin drawableWait:(nowSeconds()-begin)*1000];
     }
 }
@@ -2574,7 +2747,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
 }
 - (void)renderDrawable:(id<CAMetalDrawable>)d inView:(MTKView *)view callbackAt:(double)begin drawableWait:(double)wait {
     @autoreleasepool {
-        {std::lock_guard<std::mutex> guard(state->metricsLock);state->drawTimes.add(begin);state->drawableWaitMs.add(wait);}
+        {std::lock_guard<std::mutex> guard(state->metricsLock);
+            state->callbackGap=state->drawTimes.count?(begin-state->drawTimes.last)*1000:0;
+            state->drawTimes.add(begin);state->drawableWaitMs.add(wait);}
         CGSize expected=synchronizeGameDrawable(view);
         NSSize points=[view convertRect:view.bounds toView:nil].size;
         state->windowContentWidth=points.width;state->windowContentHeight=points.height;
@@ -2613,11 +2788,16 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             else if(!state->framebufferTexture&&!state->liveNative)message=[NSString stringWithFormat:say(@"Starting %@…",@"%@ startet …"),applicationTitle()];
             else if(state->liveAge>.75)message=[NSString stringWithFormat:say(@"Reconnecting to %@…",@"Neue Verbindung zu %@ …"),applicationTitle()];
             if(!message&&state->liveNative&&state->liveSceneOnly)message=@"Diagnostic view: original overlays hidden";
-            label.hidden=!message.length;if(message)label.stringValue=message;
+            // Unchanged labels would still be drawn anew with every picture.
+            auto write=[](NSTextField *field,BOOL hidden,NSString *text){
+                if(field.isHidden!=hidden)field.hidden=hidden;
+                if(!hidden && ![field.stringValue isEqual:text])field.stringValue=text;
+            };
+            write(label,!message.length,message);
             NSTextField *partial=(NSTextField *)[view viewWithTag:702];
             BOOL partialActive=state->liveNative&&state->livePartialHud&&!state->liveSceneOnly;
-            partial.hidden=!(partialActive||(!state->liveNative&&!state->originalView&&state->liveNotice.length));
-            partial.stringValue=partialActive?say(@"Experimental Metal view · some overlays unavailable",@"Neue Ansicht im Versuch · einige Anzeigen fehlen"):state->liveNotice?:@"";
+            write(partial,!(partialActive||(!state->liveNative&&!state->originalView&&state->liveNotice.length)),
+                  partialActive?say(@"Experimental Metal view · some overlays unavailable",@"Neue Ansicht im Versuch · einige Anzeigen fehlen"):state->liveNotice?:@"");
         }
         if (nowSeconds()-state->lastTitle>1) {
             state->lastTitle=nowSeconds();NSDictionary *m=[self metrics];
@@ -2626,7 +2806,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             else if(state->livePath&&!state->liveNative)view.window.title=[NSString stringWithFormat:say(@"%@ — Original view",@"%@ — Originalansicht"),title];
             else view.window.title=[NSString stringWithFormat:@"%@ — Metal • %.1f FPS • %lux%lu%@",title,[m[@"recent_presented_fps"] doubleValue],(unsigned long)state->renderWidth,(unsigned long)state->renderHeight,
                                     spareGraphicsInUse?[@" • " stringByAppendingString:state->device.name]:@""];
-            if(state->livePath&&state->reportPath)[self writeMetrics:m];
+            // A disk can take its time. The next picture does not wait for it.
+            if(state->livePath&&state->reportPath)dispatch_async(state->files,^{@autoreleasepool{[self writeMetrics:m];}});
         }
     }
 }
@@ -2691,6 +2872,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"feed_hold_callbacks"]=@(s.feedHolds);
     if(s.holdingCamera)result[@"presentation_mode"]=s.feedGap.active?@"waiting-for-race-feed":
         (s.lastRacePresentation.game==RaceGame::Rally?@"waiting-for-rally-camera":@"waiting-for-s2-camera");
+    result[@"scene_scale"]=@{@"now":@(s.shownScale),@"lowest":@(s.sceneScale.lowest()),@"changes":@(s.sceneScale.changes())};
+    result[@"playback"]=@{@"behind_ms":@(s.liveDelay*1000),@"waiting_pictures":@(s.waitingPictures),@"stale_holds":@(s.staleHolds)};
+    result[@"race_pictures"]=@{@"count":@(s.hitches.pictures),@"late":@(s.hitches.late()),@"longest_ms":@(s.hitches.longest),
+        @"late_system":@(s.hitches.called),@"late_app":@(s.hitches.described),@"late_card":@(s.hitches.drawn),@"late_other":@(s.hitches.other)};
+    result[@"frame_latency"]=@(s.frameLatency);
+    result[@"socket"]=@(s.channel.connected);result[@"original_unseen"]=@(s.originalUnseen);
     result[@"draw_callbacks"]=@(s.drawTimes.count);
     result[@"draw_callback_hz"]=@(s.drawTimes.hz());
     result[@"drawable_wait_p95_ms"]=@(percentile(s.drawableWaitMs.values(),.95));
@@ -2732,10 +2919,15 @@ API_AVAILABLE(macos(14.0))
     return self;
 }
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
-    (void)link;@autoreleasepool{
+    @autoreleasepool{
         double begin=nowSeconds();PreviewRenderer *renderer=self.renderer;MTKView *view=self.view;if(!renderer||!view)return;
         {std::lock_guard<std::mutex> guard(renderer->state->metricsLock);auto &times=renderer->state->displayTargetTimes;
-            if(update.targetPresentationTimestamp>0&&update.targetPresentationTimestamp>times.last)times.add(update.targetPresentationTimestamp);}
+            if(update.targetPresentationTimestamp>0&&update.targetPresentationTimestamp>times.last)times.add(update.targetPresentationTimestamp);
+            // Several pictures lately were not ready in time. From now on each
+            // one is begun a refresh earlier: a little more delay, no hitches.
+            if(link.preferredFrameLatency<2&&renderer->state->hitches.often())link.preferredFrameLatency=2;
+            renderer->state->frameLatency=(int)link.preferredFrameLatency;}
+        renderer->state->presentAt=update.targetPresentationTimestamp;
         // The display link supplies the drawable. Never ask MTKView/currentDrawable
         // or CAMetalLayer/nextDrawable from this path.
         [renderer renderDrawable:update.drawable inView:view callbackAt:begin drawableWait:0];
@@ -2996,13 +3188,14 @@ int main(int argc,const char **argv) {
     @autoreleasepool {try {
         RaceHud::german=[NSLocale.preferredLanguages.firstObject hasPrefix:@"de"];
         if(argc==2 && std::string(argv[1])=="--check-math") {checkProjectionMath();fprintf(stdout,"Projection reference checks passed\n");return 0;}
-        NSString *scene=nil,*shader=nil,*replay=nil,*cars=nil,*live=nil,*input=nil,*report=nil,*offscreen=nil;bool noCars=false,liveSceneOnly=false,allowPartialHud=false,widescreen=true,extendedDistance=true;Conditions::Preset requestedConditions=Conditions::Preset::Day;int render4K=-1;int width=3840,height=2160,frames=120;double duration=0,fixedTime=-1;
+        NSString *scene=nil,*shader=nil,*replay=nil,*cars=nil,*live=nil,*input=nil,*report=nil,*offscreen=nil;bool noCars=false,liveSceneOnly=false,allowPartialHud=false,widescreen=true,extendedDistance=true;Conditions::Preset requestedConditions=Conditions::Preset::Day;int render4K=-1;int width=3840,height=2160,frames=120;double duration=0,fixedTime=-1,sceneScale=0;
         for(int i=1;i<argc;i++){
             std::string a=argv[i];
             auto next=[&](){if(i+1>=argc)throw std::runtime_error("Missing command argument");return [NSString stringWithUTF8String:argv[++i]];};
             if(a=="--scene")scene=next();else if(a=="--shader")shader=next();else if(a=="--replay")replay=next();else if(a=="--cars")cars=next();else if(a=="--live")live=next();else if(a=="--input")input=next();else if(a=="--no-cars")noCars=true;else if(a=="--live-scene-only")liveSceneOnly=true;else if(a=="--render-4k")render4K=1;else if(a=="--window-resolution")render4K=0;else if(a=="--widescreen")widescreen=true;else if(a=="--original-aspect")widescreen=false;else if(a=="--extended-distance")extendedDistance=true;else if(a=="--standard-distance")extendedDistance=false;else if(a=="--allow-partial-hud")allowPartialHud=true;else if(a=="--report")report=next();else if(a=="--offscreen")offscreen=next();
             else if(a=="--hd-tracks")hdTracksRequested=true;
             else if(a=="--hd-cars")hdCarsRequested=true;
+            else if(a=="--scene-scale")sceneScale=std::stod(next().UTF8String);
             else if(a=="--language")RaceHud::german=[next() isEqual:@"de"];
             else if(a=="--conditions"){if(!Conditions::fromString(next().UTF8String,requestedConditions))throw std::runtime_error("Conditions must be day, night or fog");}
             else if(a=="--width")width=std::stoi(next().UTF8String);else if(a=="--height")height=std::stoi(next().UTF8String);else if(a=="--frames")frames=std::stoi(next().UTF8String);else if(a=="--duration")duration=std::stod(next().UTF8String);else if(a=="--time")fixedTime=std::stod(next().UTF8String);else throw std::runtime_error("Unknown command argument");
@@ -3024,8 +3217,15 @@ int main(int argc,const char **argv) {
         if(live){replay=nil;if(!input)input=[live.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"input.json"];}
         if(width<64||height<64||width>8192||height>8192||frames<1||frames>10000||!std::isfinite(duration)||duration<0||!std::isfinite(fixedTime)||fixedTime< -1)throw std::runtime_error("Invalid preview dimensions or duration");
         PreviewRenderer *renderer=[[PreviewRenderer alloc] initWithScene:scene shader:shader replay:replay cars:cars report:report];renderer->state->conditionsTransition.setImmediate(requestedConditions);renderer->state->widescreen=widescreen;renderer->state->extendedDistance=extendedDistance;renderer->state->render4K=render4K>=0?render4K:([NSFileManager.defaultManager fileExistsAtPath:config]&&[jsonFile(config)[@"render_4k"] boolValue]);renderer->state->allowPartialHud=allowPartialHud||([NSFileManager.defaultManager fileExistsAtPath:config]&&[jsonFile(config)[@"allow_partial_hud"] boolValue]);renderer->state->duration=duration;renderer->state->fixedTime=fixedTime;
+        if(sceneScale>0)renderer->state->sceneScale.fix(sceneScale);
         if(live){renderer->state->liveSceneOnly=liveSceneOnly;[renderer startLive:live input:input];}
         if(session){
+            // The bridge learns where the socket is.
+            NSTask *bridge=session[@"task"];
+            if(renderer->state->channel.path)bridge.arguments=[bridge.arguments arrayByAddingObjectsFromArray:@[@"--channel",renderer->state->channel.path]];
+            // Exact timers while the game runs, instead of saving energy.
+            static id playing=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"A race"];
+            (void)playing;
             renderer->state->bundledGameUI=true;
             renderer->state->sessionTask=session[@"task"];renderer->state->sessionLog=session[@"log"];renderer->state->sessionDirectory=session[@"directory"];
             __weak PreviewRenderer *weakRenderer=renderer;

@@ -33,6 +33,7 @@ def main():
     parser.add_argument('--data-dir',type=Path,required=True)
     parser.add_argument('--parent-pid',type=int,required=True)
     parser.add_argument('--hd-split',action='store_true')
+    parser.add_argument('--channel',help='A socket on which the app takes states and sends keys')
     args=parser.parse_args()
     resources=args.resources.resolve(strict=True);session=args.session_dir.resolve()
     content=Path(os.environ.get('SCREAMER_CONTENT_ROOT',str(resources))).resolve(strict=True)
@@ -68,6 +69,7 @@ def main():
                      '--extractor-dir',live/'extractor','--parent-pid',args.parent_pid,
                      '--poll-hz','100','--frame-hz','30','--game-root',content/'game/SR']
         if args.hd_split:bridge_args.append('--hd-split')
+        if args.channel:bridge_args+=['--channel',args.channel]
         profile=live/'hud-profile.json'
         if profile.is_file():bridge_args+=['--hud-profile',profile]
         bridge_process=spawn(live/'bridge/live_bridge.py',bridge_args,'bridge')
@@ -92,8 +94,9 @@ def main():
         for log in logs:log.close()
         try:status=json.loads(state.read_text())
         except (OSError,ValueError):pass
+        # The app may know newer states than this file, straight from the bridge.
         status.update(running=False,status='error' if error else 'stopped',error=error,
-                      sequence=status.get('sequence',0)+1,seq=status.get('seq',0)+1,
+                      sequence=status.get('sequence',0)+1000,seq=status.get('seq',0)+1000,
                       published_monotonic_ns=now_ns())
         publish(state,status)
     if error:print(error,file=sys.stderr)

@@ -3,6 +3,7 @@ import base64
 import json
 from pathlib import Path
 import struct
+import threading
 import time
 import urllib.error
 
@@ -42,7 +43,11 @@ class InputLease:
         self.error = None
         self.native_requested, self.native_seen = False, float("-inf")
         self.own_instruments = False
+        # The app draws all of a race, its mirror included. Nobody sees the original.
+        self.original_unseen = False
         self.language = "en"
+        self.lock = threading.Lock()
+        self.direct = float("-inf")     # when the app last spoke without a file
 
     def draws_scenery(self, now):
         """True while the app shows its own scenery instead of the original one.
@@ -54,54 +59,76 @@ class InputLease:
 
     def desired(self, now=None):
         now = time.monotonic() if now is None else now
-        try:
-            stat = self.path.stat()
-            signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-            if stat.st_size > 65536:
-                raise SnapshotError("Input state exceeds64KiB")
-            if signature != self.signature:
-                value = json.loads(self.path.read_bytes())
-                if (not isinstance(value, dict) or value.get("schema") != "screamer-input/v1"
-                        or value.get("epoch") != self.epoch or not isinstance(value.get("focused"), bool)):
-                    raise SnapshotError("Input schema/epoch/focus does not match the current bridge")
-                seq = value.get("seq", value.get("sequence"))
-                if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
-                    raise SnapshotError("Input sequence must be a nonnegative integer")
-                keys = value.get("pressed_keys", [])
-                counts = value.get("press_counts", {})
-                if not isinstance(keys, list) or len(keys)>128 or not isinstance(counts, dict) or len(counts)>128:
-                    raise SnapshotError("Invalid bounded input table")
-                keys = {canonical(key) for key in keys}
-                parsed_counts = {}
-                for key, count in counts.items():
-                    if not isinstance(count, int) or isinstance(count, bool) or not 0 <= count < (1<<53):
-                        raise SnapshotError("Invalid tap counter")
-                    parsed_counts[canonical(key)] = count
-                if seq < self.sequence:
-                    self.counts, self.pulses = {}, {}  # A restarted frontend starts a new tap history.
-                for key, count in parsed_counts.items():
-                    if count > self.counts.get(key, 0):
-                        self.pulses[key] = now + self.tap_seconds
-                self.signature, self.sequence = signature, seq
-                self.counts, self.focused = parsed_counts, value["focused"]
-                self.held = keys if self.focused else set()
-                self.native_requested = value.get("native_render_requested") is True
-                self.own_instruments = value.get("own_instruments") is True
-                self.language = "de" if value.get("language") == "de" else "en"
-                if value.get("native_renderer_ready") is True:
-                    self.native_seen = now
-                if not self.focused:
-                    self.pulses.clear()
-                self.last_seen, self.error = now, None
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            self.error = str(error)
-            self.held, self.pulses, self.focused = set(), {}, False
-        if now - self.last_seen > self.stale_seconds:
-            self.held, self.pulses, self.focused = set(), {}, False
-        self.pulses = {key: expiry for key, expiry in self.pulses.items() if expiry > now}
-        return self.held | set(self.pulses)
+        with self.lock:
+            try:
+                if now - self.direct > self.stale_seconds:
+                    self.look(now)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                self.refuse(error)
+            if now - self.last_seen > self.stale_seconds:
+                self.held, self.pulses, self.focused = set(), {}, False
+            self.pulses = {key: expiry for key, expiry in self.pulses.items() if expiry > now}
+            return self.held | set(self.pulses)
+
+    def look(self, now):
+        stat = self.path.stat()
+        signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        if stat.st_size > 65536:
+            raise SnapshotError("Input state exceeds64KiB")
+        if signature != self.signature:
+            self.take(json.loads(self.path.read_bytes()), now)
+            self.signature = signature
+
+    def accept(self, value, now=None):
+        """The same, straight from the app."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            try:
+                self.take(value, now)
+                self.direct = now
+            except (ValueError, TypeError, KeyError) as error:
+                self.refuse(error)
+
+    def refuse(self, error):
+        self.error = str(error)
+        self.held, self.pulses, self.focused = set(), {}, False
+
+    def take(self, value, now):
+        if (not isinstance(value, dict) or value.get("schema") != "screamer-input/v1"
+                or value.get("epoch") != self.epoch or not isinstance(value.get("focused"), bool)):
+            raise SnapshotError("Input schema/epoch/focus does not match the current bridge")
+        seq = value.get("seq", value.get("sequence"))
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+            raise SnapshotError("Input sequence must be a nonnegative integer")
+        keys = value.get("pressed_keys", [])
+        counts = value.get("press_counts", {})
+        if not isinstance(keys, list) or len(keys)>128 or not isinstance(counts, dict) or len(counts)>128:
+            raise SnapshotError("Invalid bounded input table")
+        keys = {canonical(key) for key in keys}
+        parsed_counts = {}
+        for key, count in counts.items():
+            if not isinstance(count, int) or isinstance(count, bool) or not 0 <= count < (1<<53):
+                raise SnapshotError("Invalid tap counter")
+            parsed_counts[canonical(key)] = count
+        if seq < self.sequence:
+            self.counts, self.pulses = {}, {}  # A restarted frontend starts a new tap history.
+        for key, count in parsed_counts.items():
+            if count > self.counts.get(key, 0):
+                self.pulses[key] = now + self.tap_seconds
+        self.sequence = seq
+        self.counts, self.focused = parsed_counts, value["focused"]
+        self.held = keys if self.focused else set()
+        self.native_requested = value.get("native_render_requested") is True
+        self.own_instruments = value.get("own_instruments") is True
+        self.original_unseen = value.get("original_unseen") is True
+        self.language = "de" if value.get("language") == "de" else "en"
+        if value.get("native_renderer_ready") is True:
+            self.native_seen = now
+        if not self.focused:
+            self.pulses.clear()
+        self.last_seen, self.error = now, None
 
 
 class KeyboardOutput:

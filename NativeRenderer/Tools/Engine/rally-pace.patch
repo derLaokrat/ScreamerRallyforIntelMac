@@ -1,0 +1,199 @@
+--- a/src/webserver/frame_sync.h
++++ b/src/webserver/frame_sync.h
+@@ -5,7 +5,8 @@
+ 
+ namespace Webserver {
+ bool RallyEnabled();
+-// Called on the emulation thread before a possible frame-counter CMP.
++// Called on the emulation thread before a possible frame-counter CMP. In the
++// wait of Screamer Rally it also ends the current slice of emulated time.
+ // Dynrec keeps EIP at the start of the block until it exits.
+ void ObserveFrameWait(uint32_t block_offset) noexcept;
+ }
+--- a/src/webserver/rally.cpp
++++ b/src/webserver/rally.cpp
+@@ -9,6 +9,7 @@
+ #include "bridge.h"
+ #include "cpu.h"
+ #include "webserver.h"
++#include "cpu/cpu.h"
+ #include "cpu/registers.h"
+ #include "gui/render/render.h"
+ #include "hardware/input/keyboard.h"
+@@ -27,6 +28,10 @@
+ #include <mutex>
+ #include <set>
+ #include <stdexcept>
++#ifdef __APPLE__
++#include <pthread.h>
++#include <sys/qos.h>
++#endif
+ 
+ using json=nlohmann::json;
+ namespace Webserver {
+@@ -37,6 +42,7 @@
+ }
+ 
+ static uint32_t rally_helper=0;
++static std::atomic<uint32_t> idle_pc{0};    // the comparison in Rally's wait, once it is known
+ static uint64_t needle_primitives=0;
+ static std::array<uint32_t,3> needle_returns{};
+ static uint32_t helper_link=0,needle_line_return=0,needle_line_target=0,app_code_end=0;
+@@ -68,6 +74,7 @@
+     for(const auto ret:returns)if(!guarded_call(ret,line))return;
+     if(!guarded_call(line_return,line_target))return;
+     rally_helper=address;helper_link=original_helper;
++    if(rally)idle_pc.store(address+6,std::memory_order_relaxed);
+     for(size_t i=0;i<returns.size();++i)needle_returns[i]=bias+returns[i];
+     needle_line_return=bias+line_return;needle_line_target=bias+line_target;
+     app_code_end=bias+(rally?0xeedc0:0xf0ae0);
+@@ -108,6 +115,10 @@
+ static std::mutex display_mutex;
+ static std::set<KBD_KEYS> held_keys;
+ static uint64_t input_lease=0;
++// In a race that the app draws itself nobody asks for this picture. Then there
++// is no need to convert it, up to 60 times a second.
++static std::atomic<uint64_t> frame_wanted_until{0};
++static void want_frames() { frame_wanted_until.store(monotonic_ns()+1000000000,std::memory_order_relaxed); }
+ 
+ // This runs up to 60 times a second on the thread that also runs the game, so
+ // the 16-bit formats of the 3dfx card convert in a loop the compiler can turn
+@@ -136,6 +147,7 @@
+     if(!RallyEnabled())return;
+     const auto width=source.src.width,height=source.src.height;
+     if(width<=0||height<=0||width>2048||height>1536||source.scale.cache_pitch<=0)return;
++    if(idle_pc.load(std::memory_order_relaxed)&&latest.sequence&&monotonic_ns()>frame_wanted_until.load(std::memory_order_relaxed))return;
+     static DisplayFrame frame;static std::string coverage; // keep their memory from frame to frame
+     frame.swap_sequence=0;frame.coverage_pixels=0;frame.hud_complete=false;
+     frame.width=static_cast<uint32_t>(width);frame.height=static_cast<uint32_t>(height);frame.capture_ns=monotonic_ns();
+@@ -189,6 +201,7 @@
+ }
+ void RallyFrame(const httplib::Request& request,httplib::Response& response) {
+     if(!RallyEnabled()){response.status=404;return;}
++    want_frames();
+     if(request.has_param("include_overlay"))rally_scenery_request(request);
+     DisplayFrame frame;
+     {std::lock_guard<std::mutex> lock(display_mutex);frame=latest;}
+@@ -212,6 +225,7 @@
+ 
+ void RallyOverlay(const httplib::Request&,httplib::Response& response) {
+     if(!RallyEnabled()){response.status=404;return;}
++    want_frames();
+     DisplayFrame frame;{std::lock_guard<std::mutex> lock(display_mutex);frame=latest;}
+     if(frame.overlay.empty()){response.status=503;response.set_content("Voodoo LFB coverage not ready","text/plain");return;}
+     response.set_header("X-Rally-Width",std::to_string(frame.width));response.set_header("X-Rally-Height",std::to_string(frame.height));
+@@ -257,6 +271,11 @@
+     return mapping;
+ }
+ void RallyInputWatchdog() {
++#ifdef __APPLE__
++    // This thread runs the game. Its window is hidden, but somebody is playing.
++    static const int priority=RallyEnabled()?pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0):0;
++    (void)priority;
++#endif
+     if(!RallyEnabled()||held_keys.empty()||monotonic_ns()<=input_lease)return;
+     for(const auto key:held_keys)KEYBOARD_AddKey(key,false);
+     held_keys.clear();input_lease=0;
+@@ -291,6 +310,17 @@
+     uint32_t linear_eip=0,linear_esp=0;
+     std::string stack;
+     bool ready=true;
++    // Wait for the step after the one the app has already: for other bytes at
++    // this address, but not beyond the end of its patience.
++    uint32_t known_address=0,known_size=0;
++    std::array<uint8_t,8> known{};
++    uint64_t patience=0;
++    bool same_step() const {
++        if(!known_size||monotonic_ns()>=patience)return false;
++        std::array<uint8_t,8> now{};
++        MEM_BlockRead(known_address,now.data(),known_size);
++        return now==known;
++    }
+     void Execute() override {
+         capture(reg_eip);
+     }
+@@ -372,12 +402,42 @@
+     }
+ }
+ 
++// Between two steps the game reads its tick counter again and again. What is
++// left of this slice of emulated time can be skipped, as for HLT: the interrupt
++// that counts comes when it always did, and until then the computer may rest.
++static void skip_waiting(const uint32_t pc) noexcept
++{
++    const auto helper = pc - 6;
++    if (CPU_Cycles <= 0 || !valid_frame_helper(helper, false))
++        return;
++
++    int32_t ticks = 0;
++    MEM_BlockRead(helper + 0x36, &ticks, sizeof(ticks));
++    if (ticks < 0 || ticks >= 3)
++        return;
++
++    CPU_IODelayRemoved += CPU_Cycles;
++    CPU_Cycles = 0;
++}
++
++static void answer_frame_request(uint32_t pc, uint32_t block_offset) noexcept;
++
+ void ObserveFrameWait(const uint32_t block_offset) noexcept
+ {
+     const auto pc = watched_pc.load(std::memory_order_relaxed);
+-    if (!pc || SegPhys(SegNames::cs) + reg_eip + block_offset != pc)
++    const auto idle = idle_pc.load(std::memory_order_relaxed);
++    if (!pc && !idle)
+         return;
+ 
++    const auto at = SegPhys(SegNames::cs) + reg_eip + block_offset;
++    if (pc && at == pc)
++        answer_frame_request(pc, block_offset);
++    if (idle && at == idle)
++        skip_waiting(idle);
++}
++
++static void answer_frame_request(const uint32_t pc, const uint32_t block_offset) noexcept
++{
+     std::unique_lock lock(frame_mutex, std::try_to_lock);
+     if (!lock || !frame_request || watched_pc.load(std::memory_order_relaxed) != pc)
+         return;
+@@ -385,6 +445,8 @@
+     auto& cmd = *frame_request;
+     const auto helper = pc - 6;
+     if (valid_frame_helper(helper, cmd.wait_ranges[0].address == helper)) {
++        if (cmd.same_step())
++            return;
+         // No exceptions may escape through a translated block.
+         try {
+             cmd.capture(reg_eip + block_offset);
+@@ -416,6 +478,19 @@
+         send_json(response, {{"error", "Invalid frame sync request"}});
+         return;
+     }
++    if (sync && input.contains("after")) {
++        const auto& after = input["after"];
++        const auto address = after.at("address").get<uint64_t>();
++        const auto bytes = base64::from_base64(after.at("data").get<std::string>());
++        const auto limit = static_cast<uint64_t>(MEM_TotalPages()) * MemPageSize;
++        if (bytes.empty() || bytes.size() > cmd.known.size() || address + bytes.size() > limit)
++            throw std::invalid_argument("Invalid known step");
++        cmd.known_address = static_cast<uint32_t>(address);
++        cmd.known_size = static_cast<uint32_t>(bytes.size());
++        std::memcpy(cmd.known.data(), bytes.data(), bytes.size());
++        // A step and a half. A race that stands still answers with the same one.
++        cmd.patience = monotonic_ns() + 45000000;
++    }
+     if (sync) {
+         wait_for_frame(cmd);
+         if (!cmd.ready) {
+--- a/src/webserver/webserver.cpp
++++ b/src/webserver/webserver.cpp
+@@ -58,6 +58,9 @@
+ static void setup_api_handlers()
+ {
+     if(RallyEnabled()) {
++        // One connection for everything, and no waiting for full packets.
++        server.set_tcp_nodelay(true);
++        server.set_keep_alive_max_count(1000000);
+         server.Post("/api/v1/rally/read",RallyRead);
+         server.Post("/api/v1/rally/keys",RallyKeys);
+         server.Get("/api/v1/rally/frame",RallyFrame);

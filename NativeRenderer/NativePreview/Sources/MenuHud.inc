@@ -60,6 +60,7 @@ static std::optional<MenuHud::Values> menuFromJSON(id value) {
             for(NSUInteger n=0;n<items.count;n++)cells[n]=text(items[n]);
             t.rows.push_back(cells);
         }
+        for(id player in list(table[@"players"],32,NSNumber.class))t.players.push_back((int)number(player,0,2,0));
         v.table=t;
     }
     if(NSDictionary *dialog=j[@"dialog"];[dialog isKindOfClass:NSDictionary.class]){
@@ -84,8 +85,8 @@ struct MenuPages {
     id<MTLRenderPipelineState> backdrop=nil,picture=nil;
     RaceHudCanvas canvas;
     struct Behind { id<MTLTexture> art=nil;MenuPainting painting={};NSString *name=nil; } now,before;
-    double changed=0,last=0,marker=-1,started=0;
-    std::string marked;
+    double changed=0,last=0,marker=-1,started=0,opened=0,drawn=0;
+    std::string marked,open;
     NSString *wanted=nil;
     uint64_t parts=0,paintings=0;
 
@@ -141,7 +142,11 @@ struct MenuPages {
     void draw(id<MTLRenderCommandEncoder> e,id<MTLDevice> device,id<MTLRenderPipelineState> shapes,id<MTLTexture> original,
               MenuHud::Values v,bool stage,float width,float height) {
         if(!started)started=nowSeconds();
-        v.time=nowSeconds()-started;v.at=follow(v);
+        const double time=nowSeconds();
+        v.time=time-started;v.at=follow(v);
+        // The wreath of a first place grows when its page opens.
+        if(v.screen+v.title!=open || time-drawn>.5){open=v.screen+v.title;opened=time;}
+        drawn=time;v.laurel=std::clamp((time-opened-.2)/.9,0.,1.);
         if(stage)v.picture={0,0,0,0};
         const auto page=MenuHud::paint(v,canvas.sheet,width,height);
         parts=page.quads.size();

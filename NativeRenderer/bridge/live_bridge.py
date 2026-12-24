@@ -29,6 +29,7 @@ from asset_jobs import AssetJobs, ShowJob, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
 from live_mirror import LiveMirror, FOLLOWED, HEIGHT, MODE, MIRROR_SIZE
 from live_display import DISPLAY_MAX_AGE_NS, fresh_display
+from channel import Channel
 import german
 import menu_cleanup
 import menu_state
@@ -37,7 +38,8 @@ import race_hud
 import race_result
 import show_stage
 import sky_state
-from hud_layers import HudPublisher, MIRROR
+from hud_layers import HudPublisher, MIRROR, own_hud
+from original_view import OriginalView
 from overlay_api import paired_display
 from view_visibility import ViewVisibility, VisibilitySceneChanged
 from clock_shared import now_ns
@@ -62,6 +64,9 @@ MENU_LOADS=2.           # a page stays this long while the original changes over
 STILL_AFTER_NS=80_000_000    # a race takes a step every 30 ms
 CAPTURE_TRIES=60        # four a second, because reading all of the memory slows the game down
 TIDY_TRIES=20
+SETTLED=.5              # seconds the app draws a race before the original stops doing so
+HEARTBEAT=.05           # seconds between two states without anything new
+FILE_EVERY=1.           # seconds between two states in the file, once the app gets them directly
 # 2379B: a view with this option has half of its 400 rows, less two for the line between them.
 OPTIONS,HALF,VIEW_ROWS=0xAE0,0x20,400
 SPLIT_ROWS=VIEW_ROWS//2-2
@@ -150,7 +155,8 @@ class PoseFeed:
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
         self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
         self.menus=menu_state.Menus(layout);self.results=race_result.Results(layout)
-        self.lap_lengths=[]
+        self.lap_lengths=[];self.duel=race_hud.Duel()
+        self.next_step=False        # wait for a new step instead of asking for the same one again
         self.visibility=ViewVisibility(RAM_SIZE)
         self.mirror=None
         self.epoch_key=None
@@ -235,7 +241,8 @@ class PoseFeed:
         try:
             if self.api.native_batch is not False:
                 try:
-                    data,info=self.api.batch(ranges,self.helper)
+                    after=dict(after=(self.address["clocks"],self.last_clocks)) if self.next_step and racing and self.last_clocks else {}
+                    data,info=self.api.batch(ranges,self.helper,**after)
                 except urllib.error.HTTPError as error:
                     if error.code not in (404,405):raise
                     data,info=self._legacy(ranges)
@@ -308,7 +315,7 @@ class PoseFeed:
         value["animation_clock"] = struct.unpack("<I", data[self.layout.link(ANIMATION_CLOCK, 4)])[0] & 0xffff
         value["sky"]=sky_state.state(self.layout,data)
         value["original_draw_distance"]=original_draw_distance.distance(self.layout,data,'screamerrally')
-        value["player_telemetry"]=value["race_hud"]=None
+        value["player_telemetry"]=value["race_hud"]=value["race_huds"]=None
         split=bool(flags_value&SPLIT_SCREEN)
         second=None
         if split and self.allow_split and self.api.native_batch and phase=="race" and not flags_value&0x80:
@@ -348,7 +355,9 @@ class PoseFeed:
         # After the finish the results take the place of the instruments.
         if racing:value["menu"]=self.results.read(data,data[a["cars"]],car_count,flags_value)
         if not value["menu"]:
-            value["race_hud"]=race_hud.read(self.layout,data,data[a["cars"]],car_count,flags_value,value["camera_mode"],self.lap_lengths)
+            race=self.layout,data,data[a["cars"]],car_count,flags_value
+            if second:value["race_huds"]=race_hud.pair(*race,self.lap_lengths,self.duel)
+            else:value["race_hud"]=race_hud.read(*race,value["camera_mode"],self.lap_lengths)
         camera_data=data[self.camera_address]
         angles=struct.unpack_from("<3i",camera_data);position=struct.unpack_from("<3i",camera_data,12)
         if any(abs(angle)>2048*1024 for angle in angles):raise NotReady("Camera state is changing")
@@ -481,7 +490,13 @@ class Session:
         self.frame_directory=args.state.parent/"frames"
         self.hud_publisher=HudPublisher(args.state.parent/"hud")
         self.overlay_raw=None;self.overlay_metadata=None;self.overlay_supported=None
-        self.presenting=False;self.full_picture_until=0
+        self.presenting=self.drawn=False;self.full_picture_until=0
+        # Once the app draws a race by itself, the original need not (original_view.py).
+        self.view=None;self.whole_since=None
+        self.pressed=threading.Event()
+        path=getattr(args,"channel",None)
+        self.channel=Channel(path,self.receive) if path else None
+        self.published=self.filed=float("-inf");self.published_as=None
         self.hud=json.loads(args.hud_profile.read_text()) if args.hud_profile else None
 
     def load_layout(self,now):
@@ -493,6 +508,7 @@ class Session:
             if stat.st_size>1024*1024:raise SnapshotError("Live layout exceeds1MiB")
             layout=Layout(json.loads(self.args.layout.read_text()))
             self.layout,self.feed=layout,PoseFeed(self.api,layout,allow_split=getattr(self.args,"hd_split",False))
+            self.feed.next_step=True;self.view=OriginalView(layout)
             self.keyboard.memory=layout;self.tidy_tries=0
             self.layout_signature=signature;self.scene_key=self.race_epoch=None;self.assets=None
             self.scene_owner=self.scene_cache_generation=None;self.capture_pending=False
@@ -522,7 +538,25 @@ class Session:
         x,y,width,height=MIRROR
         return x-2,y-2,x+width+2,y+height+2
 
+    def receive(self,message):
+        """The app's keys and wishes, the moment they change."""
+        self.input.accept(message);self.pressed.set()
+
+    def direct_view(self,now):
+        """Let the original draw a race only while somebody could see it."""
+        if not self.view:return
+        pose=self.last_pose or {}
+        # The label below a replay from an unknown camera is still the original's.
+        named=not (pose.get("race_hud") or {}).get("replay") or pose["race_hud"]["camera"]
+        whole=(self.drawn and self.input.original_unseen and self.input.own_instruments and self.input.draws_scenery(now)
+               and pose.get("status")=="race" and bool(pose.get("race_hud") or pose.get("race_huds") or pose.get("menu")) and named)
+        if not whole:self.whole_since=None
+        elif self.whole_since is None:self.whole_since=now
+        hide=whole and now-self.whole_since>=SETTLED
+        if hide or self.view.hidden:self.view.show(self.api,not hide,now_ns())
+
     def poll_frame(self,now):
+        if self.view and self.view.hidden:return    # nobody asks for a picture that is not drawn
         if now-self.last_frame_poll<1/self.args.frame_hz:return
         self.last_frame_poll=now
         try:
@@ -586,7 +620,7 @@ class Session:
         now=now_ns();status=pose.get("status");menu=pose.get("menu")
         changes={}
         if status=="race":
-            if not (pose.get("race_hud") or menu) or pose["flags"]&(SPLIT_SCREEN|0x80):return
+            if not (pose.get("race_hud") or pose.get("race_huds") or menu) or pose["flags"]&0x80:return
             state=self.feed.idle()
             if isinstance(state,dict):menu=state;self.finished=now
             elif not menu:return
@@ -594,7 +628,7 @@ class Session:
                 # Restart and exit leave the pause for a while without any frames,
                 # and so does what follows the results.
                 menu=menu_state.loading(dict(track=pose.get("track_id")))
-                changes=dict(status="menu",camera=None,race_hud=None)
+                changes=dict(status="menu",camera=None,race_hud=None,race_huds=None)
         elif status=="menu":
             if self.feed.idle()=="loading":menu=menu_state.loading(menu)
             elif now-self.finished>MENU_LOADS*1e9:menu=menu_state.picture()
@@ -644,25 +678,27 @@ class Session:
         if phase=="race" and age>.15:phase="paused"
         # The menus after such a race still have its flag.
         split=pose.get("status")=="race" and bool(pose["flags"]&SPLIT_SCREEN)
-        pair_ready=(split and phase=="race" and pose.get("second_camera") and self.overlay_raw is not None
-                    and self.overlay_metadata and self.overlay_metadata.get("complete") is True
-                    and not self.last_error and not self.jobs.error)
-        native_phase=pair_ready if split else (phase=="race" or (self.diagnostic_native_attract and phase=="attract"))
-        ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
-                   and fresh_display(self.frame,self.overlay_metadata,now))
-        self.presenting=ready and not split
+        figures=pose.get("race_hud") or pose.get("race_huds")
+        hidden=bool(self.view and self.view.hidden)
+        complete=bool(self.overlay_metadata and self.overlay_metadata.get("complete") is True)
         # The app replaces the original overlay only while it asks for that, and
         # only with values: without them everything stays in the picture.
         # The results after the finish count as such values, too.
-        own_instruments=bool(self.input.own_instruments and not split and (pose.get("race_hud") or pose.get("menu")))
+        own_instruments=bool(self.input.own_instruments and (figures or pose.get("menu")))
+        pair_ready=(split and phase=="race" and pose.get("second_camera") and (own_instruments or complete and self.overlay_raw is not None)
+                    and not self.last_error and not self.jobs.error)
+        native_phase=pair_ready if split else (phase=="race" or (self.diagnostic_native_attract and phase=="attract"))
+        ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
+                   and (hidden or fresh_display(self.frame,self.overlay_metadata,now)))
+        self.presenting,self.drawn=ready and not split,ready
         # The same for the menus. Films, the demonstration and pages that nobody
         # has decoded appear as they are, in a frame of their own.
         menu=None
-        if self.input.own_instruments and not split:
+        if self.input.own_instruments and (figures or pose.get("menu") or not split):
             if pose.get("status")=="race" and not attract:
                 # The countdown hides that the HD view may still be on its way.
                 # The app leaves this page as soon as it can show the race.
-                menu=pose.get("menu") if phase=="race" and (ready or pose.get("race_hud")) else None
+                menu=pose.get("menu") if phase=="race" and (ready or figures) else None
                 clock=pose.get("real_clock",-1)
                 if not menu and 0<=clock and clock+age<COUNTDOWN_SHOWN and not self.jobs.error:
                     menu=menu_state.loading(dict(track=pose.get("track_id")))
@@ -680,6 +716,8 @@ class Session:
                "diagnostic_native_attract":self.diagnostic_native_attract,
                "race_state":pose.get("race_state"),"player_telemetry":pose.get("player_telemetry"),
                "race_hud":pose.get("race_hud") if ready and own_instruments else None,"menu":menu,
+               "race_huds":pose.get("race_huds") if ready and own_instruments else None,
+               "original_hidden":bool(self.view and self.view.missing(now)),
                "camera_mode":pose.get("camera_mode"),"mirror_camera":pose.get("mirror_camera"),
                "second_camera":pose.get("second_camera") if split and ready else None,
                "animation_clock":pose.get("animation_clock", 0),
@@ -713,8 +751,8 @@ class Session:
                 and pose.get("camera") and self.assets and self.assets["epoch"]==self.race_epoch)
         if waiting_for_race and phase=="paused":
             value["race_pose_expired"]=True
-        if waiting_for_race and self.overlay_metadata and self.overlay_metadata.get("complete") is True:
-            if phase=="paused" and self.wait_missed and fresh_display(self.frame,self.overlay_metadata,now):
+        if waiting_for_race and (hidden or complete):
+            if phase=="paused" and self.wait_missed and (hidden or fresh_display(self.frame,self.overlay_metadata,now)):
                 value["camera_wait_missed"]=True
             elif phase=="race" and self.frame and 0<=age<=.15:
                 # On recovery the new pose may arrive one poll ahead of the
@@ -725,11 +763,14 @@ class Session:
                     value["display_wait_missed"]=True
         if ready:
             value["scene_dir"]=str(Path(self.assets["scene"]).parent);value["cars_dir"]=str(Path(self.assets["cars"]).parent)
-        if ready and self.overlay_raw is not None and self.overlay_metadata is not None:
+        label=bool(pose.get("race_hud") and pose["race_hud"]["replay"] and not pose["race_hud"]["camera"])
+        if ready and own_instruments and (hidden or complete) and not label:
+            value["hud"]=own_hud(not split and pose.get("mirror_enabled",False),pose.get("camera_mode"))
+        elif ready and self.overlay_raw is not None and self.overlay_metadata is not None:
             value["hud"]=self.hud_publisher.publish(self.overlay_raw,self.overlay_metadata,
                 mirror_enabled=not split and pose.get("mirror_enabled",False),
                 camera_mode=pose.get("camera_mode"),edge_anchors=not split,instruments=not own_instruments,
-                replay=bool(own_instruments and pose.get("race_hud") and pose["race_hud"]["replay"] and not pose["race_hud"]["camera"]))
+                replay=own_instruments and label)
         return value
 
     def input_loop(self):
@@ -740,7 +781,7 @@ class Session:
                     self.input_error=None
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     self.input_error=str(error)
-                time.sleep(.01)
+                self.pressed.wait(.01);self.pressed.clear()
         finally:
             try:self.keyboard.release()
             except (OSError,ValueError):pass
@@ -787,6 +828,7 @@ class Session:
         paired=split and bool(pose.get("second_owner")) and not attract
         if (self.last_pose or {}).get("second_owner")!=pose.get("second_owner"):
             self.overlay_raw=self.overlay_metadata=None
+            self.feed.duel.restart()
         if split and not paired:
             # Unsupported layouts always use the original combined image.
             self.scene_key=self.race_epoch=self.assets=None
@@ -809,6 +851,21 @@ class Session:
                     self.capture_pending=False
             self.assets=self.jobs.poll(self.race_epoch)
         self.retain_pose(pose)
+
+    def publish(self,now):
+        """Everything new at once, and otherwise a sign of life now and then."""
+        pose=self.last_pose or {}
+        what=(self.pose_sequence,pose.get("status"),pose.get("sample_monotonic_ns"),self.last_error,self.race_epoch,bool(self.assets),
+              self.last_frame_seq,bool(self.view and self.view.hidden))
+        if what==self.published_as and now-self.published<HEARTBEAT:return
+        self.published,self.published_as=now,what
+        self.seq+=1;state=self.state()
+        data=(json.dumps(state,separators=(",",":"),allow_nan=False)+"\n").encode()
+        if self.channel and self.channel.send(data):
+            # The file stays for whoever looks at a session from outside.
+            if now-self.filed<FILE_EVERY:return
+            self.filed=now
+        atomic_bytes(self.args.state,data)
 
     def run(self):
         atomic_json(self.args.state,self.state())
@@ -843,14 +900,16 @@ class Session:
                     self.last_error=str(error)
                 self.note_error(now)
                 if (self.last_pose or {}).get("status")=="race":self.refresh_after_wait()
-                self.seq+=1;atomic_json(self.args.state,self.state())
+                self.publish(now)
+                self.direct_view(now)
                 due+=1/self.args.poll_hz
                 delay=due-time.monotonic()
                 if delay>0:time.sleep(min(delay,.05))
                 elif delay<-.2:due=time.monotonic()
         finally:
-            self.stop=True
+            self.stop=True;self.pressed.set()
             if self.input_thread:self.input_thread.join(timeout=1)
+            if self.channel:self.channel.close()
             self.jobs.stop();self.show.stop();self.seq+=1
             atomic_json(self.args.state,self.state())
 
@@ -870,6 +929,7 @@ def main():
     parser.add_argument("--frame-hz",type=float,default=30)
     parser.add_argument("--allow-isr-input",action="store_true")
     parser.add_argument("--hud-profile",type=Path)
+    parser.add_argument("--channel",help="A socket of the app. Without one, both sides use the files alone")
     parser.add_argument("--hd-split",action="store_true",help="Enable paired Rally cameras with HD scenery")
     parser.add_argument("--diagnostic-native-attract",action="store_true",
                         help="Read-only benchmark only: allow native assets in automatic attract scenes; disables input; not a shipping default")

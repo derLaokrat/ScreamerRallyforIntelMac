@@ -35,6 +35,28 @@ struct Clock {
     double hz() const { return last > first ? (count - 1) / (last - first) : 0; }
 };
 
+// Pictures of a race that stayed on the screen too long, and why.
+struct Hitches {
+    struct Figures { double gap = 0, encode = 0, card = 0; };       // milliseconds: since the call before, to describe it, to draw it
+    std::uint64_t pictures = 0, called = 0, described = 0, drawn = 0, other = 0;
+    double longest = 0;
+    std::deque<double> unready;                 // when one was not ready in time, lately
+
+    void add(double interval, const Figures &f, double now, double refresh = 1000/60.) {
+        ++pictures;
+        if (interval < 1.5*refresh) return;
+        longest = std::max(longest, interval);
+        if (f.gap > 1.5*refresh) ++called;      // the system asked too late
+        else if (f.card > .85*refresh) ++drawn;
+        else if (f.encode > .5*refresh) ++described;
+        else ++other;
+        if (f.gap <= 1.5*refresh) unready.push_back(now);
+        while (!unready.empty() && now-unready.front() > 10) unready.pop_front();
+    }
+    std::uint64_t late() const { return called+described+drawn+other; }
+    bool often() const { return unready.size() >= 4; }
+};
+
 struct Presentations {
     Clock session;
     std::deque<double> recent;

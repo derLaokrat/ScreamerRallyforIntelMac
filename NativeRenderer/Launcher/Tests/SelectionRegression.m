@@ -22,13 +22,51 @@ static BOOL german(GameSelection *selection,NSString *path){
         if([view isKindOfClass:NSTextField.class]&&!fits((NSTextField *)view))return NO;
         if([view isKindOfClass:NSButton.class]&&[(NSButton *)view fittingSize].width>view.frame.size.width)return NO;
     }
-    return [[selection.mode labelForSegment:0] isEqual:@"Klassisch"]&&selection.language.selectedSegment==0&&selection.mode.selectedSegment==mode
+    return (!selection.mode||[[selection.mode labelForSegment:0] isEqual:@"Klassisch"])&&selection.language.selectedSegment==0&&selection.mode.selectedSegment==mode
         &&selection.hdCars.state==cars&&selection.hdTracks.state==tracks&&saveView(selection.window.contentView,path);
 }
 static BOOL saveView(NSView *view,NSString *path){
     [view.window displayIfNeeded];NSBitmapImageRep *rep=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
     [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
     return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+}
+
+// Screamer Rally starts at once. Its window has no modes, and everything is on until somebody turns it off.
+static int checkRally(NSString *resources,NSString *output,NSString *preview,BOOL packs){
+    NSDictionary *profile=@{@"game":@"screamerrally"},*old=@{@"mode":@"classic",@"hd_cars":@NO,@"render_4k":@YES};
+    if(![gameOptions(profile,@{}) isEqual:@{@"mode":@"upgraded",@"hd_cars":@YES,@"hd_tracks":@YES}])return fail(40,@"Everything is on by default");
+    if(![gameOptions(profile,old) isEqual:@{@"mode":@"upgraded",@"hd_cars":@NO,@"hd_tracks":@YES}])return fail(41,@"Always upgraded, and an explicit no counts");
+    if(![gameOptions(@{@"game":@"screamer"},old) isEqual:@{@"mode":@"classic"}])return fail(42,@"Other games keep their choice");
+    GameSelection *selection=[GameSelection new];selection.resources=resources;selection.output=output;selection.settings=gameOptions(profile,@{});
+    NSData *pending=[NSJSONSerialization dataWithJSONObject:old options:0 error:nil];
+    if(![pending writeToFile:output atomically:YES])return fail(43,@"Cannot create isolated pending options");
+    [selection configureWindow];
+    if(selection.mode||!selection.language)return fail(44,@"There is nothing to choose but the language and the packs");
+    if(packs!=(selection.hdCars!=nil)||packs!=(selection.hdTracks!=nil))return fail(45,@"Only installed packs have a checkbox");
+    for(NSView *view in selection.window.contentView.subviews){
+        if(!NSContainsRect(selection.window.contentView.bounds,view.frame))return fail(46,@"A control extends outside the view");
+        if([view isKindOfClass:NSTextField.class]&&!fits((NSTextField *)view))return fail(47,@"The text has to fit");
+    }
+    if(!contains(selection.explanation.stringValue,@"⌥"))return fail(48,@"The window should say how to find it again");
+    if(NSIntersectsRect(selection.explanation.frame,selection.featureSummary.frame))return fail(49,@"Texts overlap");
+    if(packs&&(selection.hdCars.state!=NSControlStateValueOn||selection.hdTracks.state!=NSControlStateValueOn||selection.hdCars.hidden||selection.hdTracks.hidden
+               ||NSIntersectsRect(selection.hdCars.frame,selection.featureSummary.frame)||NSIntersectsRect(selection.hdCars.frame,selection.hdTracks.frame)))
+        return fail(50,@"Both packs are on and visible below the summary");
+    if(!saveView(selection.window.contentView,preview))return fail(51,@"Cannot save the preview");
+    selection.hdCars.state=NSControlStateValueOff;[selection cancel:nil];
+    if(selection.accepted||![[NSData dataWithContentsOfFile:output] isEqual:pending])return fail(52,@"Cancel must not save anything");
+    [selection start:nil];
+    NSDictionary *chosen=readJSON(output);
+    if(!selection.accepted||![chosen[@"mode"] isEqual:@"upgraded"])return fail(53,@"The choice was lost");
+    if(packs&&(chosen[@"hd_cars"]!=(__bridge id)kCFBooleanFalse||chosen[@"hd_tracks"]!=(__bridge id)kCFBooleanTrue))return fail(54,@"A pack that is turned off has to stay off");
+    GameSelection *restored=[GameSelection new];restored.resources=resources;restored.output=output;restored.settings=gameOptions(profile,chosen);[restored configureWindow];
+    if(packs&&(restored.hdCars.state!=NSControlStateValueOff||restored.hdTracks.state!=NSControlStateValueOn))return fail(55,@"The window should remember the packs");
+    if(!german(restored,[[preview stringByDeletingPathExtension] stringByAppendingString:@"-german.png"]))return fail(56,@"The German window has to fit and to keep the choices");
+    [restored start:nil];
+    if(![gameOptions(profile,readJSON(output))[@"language"] isEqual:@"de"])return fail(57,@"The language should be remembered");
+    [selection.window orderOut:nil];[restored.window orderOut:nil];
+    printf("The settings of a game that starts at once passed\n");
+    return 0;
 }
 
 int main(int argc,const char **argv){@autoreleasepool{
@@ -40,43 +78,12 @@ int main(int argc,const char **argv){@autoreleasepool{
     if(![options(@{}) isEqual:@{@"mode":@"upgraded"}]||![options(@{@"mode":@"invalid"}) isEqual:@{@"mode":@"upgraded"}])return fail(3,@"Default and invalid modes must use Upgraded");
     if(![options(@{@"mode":@"upgraded",@"render_4k":@NO,@"widescreen":@NO,@"extended_distance":@NO}) isEqual:@{@"mode":@"upgraded"}])return fail(4,@"Old graphics choices must not survive normalization");
     [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyProhibited;
+    if(startsAtOnce(readJSON([[NSString stringWithUTF8String:argv[1]] stringByAppendingPathComponent:@"SelectionConfig.json"])))
+        return checkRally([NSString stringWithUTF8String:argv[1]],[NSString stringWithUTF8String:argv[2]],[NSString stringWithUTF8String:argv[3]],expectPack);
     GameSelection *selection=[GameSelection new];selection.resources=[NSString stringWithUTF8String:argv[1]];selection.output=[NSString stringWithUTF8String:argv[2]];selection.settings=[normalized mutableCopy];
     NSData *pending=[NSJSONSerialization dataWithJSONObject:legacy options:NSJSONWritingPrettyPrinted error:nil];
     if(![pending writeToFile:selection.output atomically:YES])return fail(5,@"Cannot create isolated pending options");
     [selection configureWindow];
-    if(expectPack){
-        if(!selection.hdCars||selection.hdCars.state!=NSControlStateValueOff||!selection.hdCars.hidden)
-            return fail(23,@"Car textures must start off and stay hidden in Classic");
-        if(!selection.hdTracks||selection.hdTracks.state!=NSControlStateValueOff||!selection.hdTracks.hidden)
-            return fail(29,@"Track textures must start off and stay hidden in Classic");
-        selection.mode.selectedSegment=1;[selection modeChanged:nil];
-        if(selection.hdCars.hidden||NSIntersectsRect(selection.hdCars.frame,selection.featureSummary.frame))
-            return fail(24,@"Car texture option must be visible below the Upgraded summary");
-        if(selection.hdTracks.hidden||NSIntersectsRect(selection.hdCars.frame,selection.hdTracks.frame))
-            return fail(30,@"Track textures must have an independent checkbox");
-        if(!saveView(selection.window.contentView,[NSString stringWithUTF8String:argv[3]]))
-            return fail(25,@"Cannot save pack preview");
-        selection.hdCars.state=NSControlStateValueOn;
-        [selection cancel:nil];
-        if(![[NSData dataWithContentsOfFile:selection.output] isEqual:pending])
-            return fail(26,@"Cancel must not save the car texture choice");
-        [selection start:nil];
-        GameSelection *restored=[GameSelection new];
-        restored.resources=selection.resources;restored.output=selection.output;
-        restored.settings=options(readJSON(selection.output));[restored configureWindow];
-        if(restored.hdCars.state!=NSControlStateValueOn||restored.hdCars.hidden)
-            return fail(27,@"Remember the explicit opt-in");
-        if(restored.hdTracks.state!=NSControlStateValueOff)return fail(31,@"Car preference enabled terrain");
-        restored.hdTracks.state=NSControlStateValueOn;
-        restored.hdCars.state=NSControlStateValueOff;[restored start:nil];
-        if(readJSON(selection.output)[@"hd_cars"])return fail(28,@"Opt-out must restore the original setting");
-        if(![readJSON(selection.output)[@"hd_tracks"] boolValue])return fail(32,@"Track choice was lost");
-        if(!german(restored,[[[NSString stringWithUTF8String:argv[3]] stringByDeletingPathExtension] stringByAppendingString:@"-german.png"]))return fail(33,@"The German window has to fit and to keep the choices");
-        [restored start:nil];
-        if(![options(readJSON(selection.output)) isEqual:@{@"mode":@"upgraded",@"hd_tracks":@YES,@"language":@"de"}])return fail(34,@"The language should be remembered");
-        printf("HD car texture selection, cancellation and persistence passed\n");
-        return 0;
-    }
     if(selection.mode.segmentCount!=2||![[selection.mode labelForSegment:0] isEqual:@"Classic"]||![[selection.mode labelForSegment:1] isEqual:@"Upgraded"]||selection.mode.selectedSegment!=0)return fail(6,@"Only Classic and Upgraded should be selectable, with saved mode preserved");
     NSUInteger buttons=0,selectors=0;
     for(NSView *view in selection.window.contentView.subviews){

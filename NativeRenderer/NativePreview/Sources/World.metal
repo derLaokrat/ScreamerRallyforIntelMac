@@ -197,6 +197,14 @@ fragment float4 raceHudFragment(RaceHudOut v [[stage_in]],texture2d<float> glyph
         const float d=a<=s.w?abs(length(p)-s.x):
             min(distance(p,s.x*float2(cos(s.z),sin(s.z))),distance(p,s.x*float2(cos(s.z+s.w),sin(s.z+s.w))));
         cover=saturate(.5f+s.y-d);
+    }else if(v.kind.x>4.5f){
+        // A leaf: two arcs that meet in a tip at either end.
+        const float2 half_=.5f*(s.zw-s.xy),p=v.at-.5f*(s.xy+s.zw);
+        const float h=max(length(half_),1e-3f),w=min(v.kind.y,h);
+        const float along=abs(dot(p,half_))/h,across=abs(p.x*half_.y-p.y*half_.x)/h;
+        const float radius=(h*h+w*w)/(2*w),out=radius-w;
+        const float d=(along-h)*out>across*h?length(float2(across,along-h)):length(float2(across+out,along))-radius;
+        cover=saturate(.5f-d);
     }else{
         // A straight line with round or square ends.
         const float2 p=v.at-s.xy,b=s.zw-s.xy;
@@ -803,19 +811,22 @@ float edgeLuma(float3 rgb){return dot(rgb,float3(.25f,.62f,.13f));}
 // Spatial edge antialiasing after the rear view, before the HUD. No motion
 // history or additional world draws. Sample along a local contour, confine
 // the blend to the local range, and leave low-contrast gravel alone.
+// The scene can be a part of its texture, up to last. It is then brought to the
+// full size here, a little sharpened.
 fragment float4 rallyResolve(FramebufferOut v [[stage_in]],texture2d<float> tex [[texture(0)]],
-                             constant float2 &options [[buffer(0)]]) {
-    float night=options.x;
+                             constant float4 *options [[buffer(0)]]) {
+    float night=options[0].x,divider=options[0].y,sharp=options[0].w;
+    float2 last=options[1].xy;
     constexpr sampler aa(filter::linear,coord::normalized,address::clamp_to_edge);
     float2 stepUV=1.f/float2(tex.get_width(),tex.get_height());
-    float2 p=v.uv;
+    float2 p=min(v.uv,last);
     float3 center=tex.sample(aa,p,level(0.f)).rgb;
     // The longest AA tap reaches 2.5 pixels. Never sample across players.
-    if(options.y>0.f && abs(v.position.y-options.y)<3.f)return float4(center,1.f);
+    if(divider>0.f && abs(v.position.y-divider)<options[0].z)return float4(center,1.f);
     float3 nw=tex.sample(aa,p-stepUV,level(0.f)).rgb;
-    float3 se=tex.sample(aa,p+stepUV,level(0.f)).rgb;
-    float3 ne=tex.sample(aa,p+float2(stepUV.x,-stepUV.y),level(0.f)).rgb;
-    float3 sw=tex.sample(aa,p+float2(-stepUV.x,stepUV.y),level(0.f)).rgb;
+    float3 se=tex.sample(aa,min(p+stepUV,last),level(0.f)).rgb;
+    float3 ne=tex.sample(aa,min(p+float2(stepUV.x,-stepUV.y),last),level(0.f)).rgb;
+    float3 sw=tex.sample(aa,min(p+float2(-stepUV.x,stepUV.y),last),level(0.f)).rgb;
     float4 lum=float4(edgeLuma(nw),edgeLuma(ne),edgeLuma(sw),edgeLuma(se));
     float mean=edgeLuma(center);
     float low=min(mean,min(min(lum.x,lum.y),min(lum.z,lum.w)));
@@ -825,13 +836,17 @@ fragment float4 rallyResolve(FramebufferOut v [[stage_in]],texture2d<float> tex 
     if(range>max(.065f,.16f*high)){
         float2 tangent=float2(lum.z+lum.w-lum.x-lum.y,lum.x+lum.z-lum.y-lum.w);
         tangent=clamp(tangent/(min(abs(tangent.x),abs(tangent.y))+.09f),-5.f,5.f)*stepUV;
-        float3 nearPair=.5f*(tex.sample(aa,p-tangent*.167f,level(0.f)).rgb+
-                              tex.sample(aa,p+tangent*.167f,level(0.f)).rgb);
-        float3 farPair=.5f*nearPair+.25f*(tex.sample(aa,p-tangent*.5f,level(0.f)).rgb+
-                                           tex.sample(aa,p+tangent*.5f,level(0.f)).rgb);
+        float3 nearPair=.5f*(tex.sample(aa,min(p-tangent*.167f,last),level(0.f)).rgb+
+                              tex.sample(aa,min(p+tangent*.167f,last),level(0.f)).rgb);
+        float3 farPair=.5f*nearPair+.25f*(tex.sample(aa,min(p-tangent*.5f,last),level(0.f)).rgb+
+                                           tex.sample(aa,min(p+tangent*.5f,last),level(0.f)).rgb);
         float luma=edgeLuma(farPair);
         float3 smooth=(luma<low || luma>high)?nearPair:farPair;
         rgb=mix(center,smooth,.86f*smoothstep(.065f,.24f,range));
+    }
+    if(sharp>0.f){
+        float3 crisp=rgb+sharp*(rgb-.25f*(nw+ne+sw+se));
+        rgb=clamp(crisp,min(center,min(min(nw,ne),min(sw,se))),max(center,max(max(nw,ne),max(sw,se))));
     }
     if(night>0.f){
         // A short halo around bright night lights, restricted to dark

@@ -55,6 +55,7 @@ static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame f
     do {
         frame.sampleAt = frame.publishedAt = frame.pose.t = nowSeconds();
         s.race.last = 0;  // no needle on its way from the picture before
+        for (auto &view : s.race.views) view.laurel = view.arrival = 1;  // and wreaths that have grown
         frame.seq++;
         {
             std::lock_guard<std::mutex> guard(s.liveLock);
@@ -103,6 +104,7 @@ int main(int argc, const char **argv) {
         try {
             if (argc < 3) throw std::runtime_error("Expected World.metal and prepared fixtures");
             PreviewRenderer *renderer = nil;
+            double scale = 0;
             for (int i = 2; i < argc; i++) @autoreleasepool {
                 const std::string option = argv[i];
                 if (option == "--hd-tracks" || option == "--hd-cars") {
@@ -113,6 +115,10 @@ int main(int argc, const char **argv) {
                     RaceHud::german = true;
                     continue;
                 }
+                if (option == "--scene-scale") {
+                    scale = std::stod(argv[++i]);
+                    continue;
+                }
                 NSString *path = @(argv[i]);
                 NSDictionary *input = jsonFile(path);
                 auto frame = liveFrameFromJSON(input, path.stringByDeletingLastPathComponent);
@@ -121,8 +127,11 @@ int main(int argc, const char **argv) {
                 if (!renderer)
                     renderer = [[PreviewRenderer alloc] initWithScene:@(frame.worldScene.c_str())
                         shader:@(argv[1]) replay:nil cars:@(frame.carsScene.c_str()) report:nil];
+                if (scale > 0) renderer->state->sceneScale.fix(scale);
                 renderCapture(renderer, path, frame, false);
                 if ([input[@"test_wide"] boolValue]) renderCapture(renderer, path, frame, true);
+                if (input[@"test_unseen"] && [input[@"test_unseen"] boolValue] != renderer->state->originalUnseen)
+                    throw std::runtime_error("Wrong about whether the original picture is on the screen");
             }
             return 0;
         } catch (const std::exception &e) {

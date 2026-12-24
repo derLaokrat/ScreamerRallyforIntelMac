@@ -19,11 +19,11 @@ inline bool german=false;
 inline std::string say(const std::string &english){
     static const std::map<std::string,std::string> words={{"Position","Platz"},{"Lap","Runde"},{"This lap","Diese Runde"},{"Replay","Wiederholung"},{"Best","Beste"},
         {"Total","Gesamt"},{"Wrong way","Falsche Richtung"},{"Best lap","Beste Runde"},{"GO","LOS"},
-        {"External","Strecke"},{"In-car","Cockpit"},{"Back","Hinten"},{"Bonnet","Haube"},{"Near","Nah"}};
+        {"External","Strecke"},{"In-car","Cockpit"},{"Back","Hinten"},{"Bonnet","Haube"},{"Near","Nah"},{"Finish","Im Ziel"}};
     const auto it=german?words.find(english):words.end();return it==words.end()?english:it->second;
 }
 
-struct Car { double share=0; bool own=false; };
+struct Car { double share=0; bool own=false; int player=0; };     // 1 and 2 where two play on one screen
 struct Sector { double time=0,best=0; };        // 0: none yet
 enum Turn { NoTurn=-1, Left, Right, HardLeft, HardRight, BothWays };
 struct Values {
@@ -39,6 +39,11 @@ struct Values {
     float leaderX=0,leaderY=0;
     std::string camera;                         // its name, in a replay
     bool instruments=true;                      // not from beside the course
+    double laurel=0;                            // how much of the wreath around a first place has grown
+    // Where two share the screen, each half says whose it is.
+    int player=0;                               // 1 or 2
+    std::string name;
+    int finished=0;                             // the place, once this player has arrived
 };
 
 struct Color { float r,g,b,a; };
@@ -50,6 +55,8 @@ constexpr Color good(float a=1){return {120/255.f,220/255.f,140/255.f,a};}
 constexpr Color bend(){return {92/255.f,150/255.f,1,1};}
 constexpr Color hardBend(){return {1,80/255.f,49/255.f,1};}
 constexpr Color fork(){return {1,200/255.f,72/255.f,1};}
+// Two on one screen: orange and blue, for each of them in both halves.
+constexpr Color playerColor(int player){return player==2?bend():hot();}
 
 // Matches the structure of the same name in World.metal.
 struct Quad {
@@ -58,7 +65,7 @@ struct Quad {
     float color[4];
     float kind[4];      // which shape, then its remaining numbers
 };
-enum Shape { Glyph=0, GlyphShade=1, Box=2, Arc=3, Line=4 };
+enum Shape { Glyph=0, GlyphShade=1, Box=2, Arc=3, Line=4, Leaf=5 };
 
 // ---- the glyph sheet -------------------------------------------------------
 enum Style { Label, Place, Count, LapTime, Row, Value, Speed, Gear, Marker, Tag, Message, Gap, Start, StyleCount };
@@ -72,8 +79,9 @@ inline const Face &face(int style){
 // Everything the instruments ever write, so that the sheet is drawn once.
 inline const std::vector<std::string> &tokens(int style){
     static const auto digits=[](std::vector<std::string> more){for(char c='0';c<='9';c++)more.push_back(std::string(1,c));return more;};
-    static const std::vector<std::string> all[StyleCount]={{say("Position"),say("Lap"),say("This lap"),say("Replay")},digits({}),
-        digits({"/",say("External"),say("In-car"),say("Back"),say("Bonnet"),say("Near")}),digits({":","."}),
+    static const auto letters=[](std::vector<std::string> more){for(char c='A';c<='Z';c++)more.push_back(std::string(1,c));return more;};
+    static const std::vector<std::string> all[StyleCount]={{say("Position"),say("Lap"),say("This lap"),say("Replay"),say("Finish")},digits({say("Position")}),
+        digits(letters({"/","-","."," ",say("External"),say("In-car"),say("Back"),say("Bonnet"),say("Near")})),digits({":","."}),
         {say("Best"),say("Total"),"km/h","A","B","C","D","E"},digits({":",".","–"}),digits({}),digits({"R","N"}),digits({}),{"1"},
         digits({say("Wrong way"),say("Best lap"),":","."}),digits({":",".","+","−"}),{"1","2","3",say("GO")}};
     return all[style];
@@ -157,13 +165,15 @@ inline std::string clock(double seconds){
 
 class Painter {
 public:
-    Painter(const Sheet &sheet,float width,float height):sheet(sheet),w(width),h(height),k(std::min(width/1920,height/1080)){}
+    // A view may begin below the top of the screen, and have a size of its own.
+    Painter(const Sheet &sheet,float width,float height,float from=0,float size=0):sheet(sheet),w(width),h(height),y0(from),
+        k(size>0?size:std::min(width/1920,height/1080)){}
     // Distances from the edge that a thing belongs to; the middle counts from the centre.
     float left(float x)const{return x*k;}
     float right(float x)const{return w-x*k;}
     float middle(float x)const{return w*.5f+x*k;}
-    float bottom(float y)const{return h-y*k;}
-    float top(float y)const{return y*k;}
+    float bottom(float y)const{return y0+h-y*k;}
+    float top(float y)const{return y0+y*k;}
     float scale()const{return k;}
     // Width of a text in units.
     float length(const std::string &text,int style)const{
@@ -185,6 +195,10 @@ public:
         shapes.push_back({{l,t,std::fabs(x1-x0)+2*pad,std::fabs(y1-y0)+2*pad},{x0-l,y0-t,x1-l,y1-t},{c.r,c.g,c.b,c.a},{Line,thick*.5f*k,round?1.f:0.f,0}});
     }
     void disc(float x,float y,float radius,Color c){line(x,y,x,y,2*radius,c);}
+    // From tip to tip. Wide: across its middle.
+    void leaf(float x0,float y0,float x1,float y1,float wide,Color c){
+        line(x0,y0,x1,y1,wide,c);shapes.back().kind[0]=Leaf;
+    }
     // y is the baseline. align: 0 starts at x, .5 is centred on it, 1 ends there. Returns the width in units.
     float text(float x,float y,const std::string &s,int style,Color c,float align=0){
         const float size=length(s,style),base=std::round(y);float pen=x-align*size*k;
@@ -213,11 +227,41 @@ private:
         for(size_t n=0;n<text.size();){size_t end=n+1;while(end<text.size() && (text[end]&0xc0)==0x80)end++;parts.push_back(text.substr(n,end-n));n=end;}
         return parts;
     }
-    const Sheet &sheet;float w,h,k;
+    const Sheet &sheet;float w,h,y0,k;
     std::vector<Quad> shapes,shades,glyphs;
 };
 
 constexpr float pi=3.14159265f, boxTone=.30f, dialTone=.36f;
+
+// The original hangs a wreath around a first place. So does the app, in its own
+// words: leaves in pairs that grow from the bow upwards, for a share from 0 to 1.
+// Plain: all in white, on a coloured ground.
+constexpr Color laurelLeaf(float a=1){return {126/255.f,205/255.f,112/255.f,a};}
+constexpr Color laurelShade(float a=1){return {82/255.f,160/255.f,84/255.f,a};}
+inline void laurel(Painter &p,float x,float y,float radius,float grown,bool plain=false){
+    if(grown<=0)return;
+    const float R=radius*p.scale();constexpr int pairs=7;
+    auto eased=[](float t){t=std::clamp(t,0.f,1.f);return 1-(1-t)*(1-t)*(1-t);};
+    for(float side:{-1.f,1.f})for(int n=0;n<pairs;n++){
+        const float ready=eased((std::min(grown,1.f)*(pairs+2)-n)/3);
+        if(ready<=0)continue;
+        const float share=(float)n/(pairs-1),turn=(20+104*share)*pi/180,length=R*(.50f-.12f*share)*ready;
+        const float px=x+side*R*std::sin(turn),py=y+R*std::cos(turn);
+        // Upwards along the wreath, one leaf leaning out and one in.
+        auto leaf=[&](float lean,float size,Color c){
+            const float a=turn+lean,dx=side*std::cos(a),dy=-std::sin(a);
+            p.leaf(px-dx*.12f*length,py-dy*.12f*length,px+dx*size*length,py+dy*size*length,.40f*length*size/p.scale(),c);
+        };
+        leaf(.62f,.86f,plain?white(.72f):laurelShade());leaf(-.50f,1,plain?white():laurelLeaf());
+    }
+    // The bow holds both ends together.
+    const float tie=eased(grown*4),by=y+R*1.02f;const Color red=plain?white():hot();
+    for(float side:{-1.f,1.f}){
+        p.line(x,by,x+side*.30f*R*tie,by+.22f*R*tie,.11f*radius,red);
+        p.leaf(x,by,x+side*.60f*R*tie,by-.10f*R*tie,.34f*radius*tie,red);
+    }
+    p.disc(x,by,.10f*radius*tie,plain?white():Color{1,132/255.f,96/255.f,1});
+}
 
 // A turn arrow in the middle of a card of 104 units.
 inline void arrow(Painter &p,float x,float y,int turn){
@@ -238,10 +282,44 @@ inline void arrow(Painter &p,float x,float y,int turn){
     }
 }
 
-inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,float height){
-    Painter p(sheet,width,height);
+// Two views, one above the other, have the same instruments a little smaller.
+constexpr float halfSize=.84f;
+inline float unitsFor(float width,float height,bool half){return std::min(width/1920,height/1080)*(half?halfSize:1);}
+
+// One of two has arrived, while the other may still be driving.
+inline void finish(Painter &p,const Values &v,float height){
+    const float k=p.scale(),middle=height/k*.5f;      // from the bottom, in units
+    const bool won=v.finished==1;
+    const std::string place=std::to_string(v.finished),time=clock(v.totalTime);
+    const float word=p.length(say("Position"),Place)+16,line=word+p.length(place,Place),inside=std::max(won?0:line,p.length(time,LapTime)),up=won?46:0;
+    p.box(p.middle(-.5f*inside-52),p.bottom(middle+112+up),(inside+104)*k,(224+2*up)*k,28,ink(.55f));
+    p.text(p.middle(0),p.bottom(middle+70+up),say("Finish"),Label,white(.92f),.5f);
+    if(won){
+        laurel(p,p.middle(0),p.bottom(middle+34),62,(float)v.laurel);
+        p.text(p.middle(0),p.bottom(middle+12),place,Place,white(),.5f);
+    }else{
+        p.text(p.middle(-.5f*line),p.bottom(middle-2),say("Position"),Place,white());
+        p.text(p.middle(-.5f*line+word),p.bottom(middle-2),place,Place,white());
+    }
+    p.text(p.middle(0),p.bottom(middle-74-up),time,LapTime,white(.92f),.5f);
+}
+
+// Height is that of the view, which begins at from. Size: pixels per unit.
+inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,float height,float from=0,float size=0){
+    Painter p(sheet,width,height,from,size);
     const float k=p.scale();
     const bool ranked=v.place>0,against=!v.sectors.empty();
+    const Color accent=playerColor(v.player);
+
+    if(v.player==2)p.box(0,from-3*k,width,6*k,0,ink(.94f));     // between the two halves
+
+    // ---- whose half this is, at the bottom left
+    if(!v.name.empty()){
+        p.box(p.left(48),p.bottom(112),(p.length(v.name,Count)+76)*k,64*k,24,ink(boxTone));
+        p.disc(p.left(78),p.bottom(80),9,accent);
+        p.text(p.left(100),p.bottom(70),v.name,Count,white());
+    }
+    if(v.finished){finish(p,v,height);return p.finish();}
 
     // ---- which camera shows a replay, at the bottom left
     if(!v.camera.empty()){
@@ -257,17 +335,21 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
     if(ranked||!against){
         const float digit=p.length("0",Place);
         auto of=[&](int n){return "/"+std::to_string(n);};
-        const float first=ranked?48+std::max(p.length(say("Position"),Label),digit+5+p.length(of(v.cars),Count)):0;
+        const float wreath=ranked?50*(float)std::clamp(v.laurel,0.,1.):0;     // makes room for its leaves
+        const float first=ranked?48+std::max(p.length(say("Position"),Label),wreath+digit+5+p.length(of(v.cars),Count)):0;
         const float second=against?0:24+std::max(p.length(say("Lap"),Label),digit*std::to_string(v.laps).size()+5+p.length(of(v.laps),Count))+26;
         p.box(p.left(48),p.top(44),(first+second)*k,116*k,24,ink(boxTone));
-        auto fraction=[&](float x,const char *label,int n,int all,Color c){
+        auto fraction=[&](float x,const char *label,int n,int all,float room){
             p.text(p.left(x),p.top(78),say(label),Label,white(.92f));
-            const float used=p.text(p.left(x-2),p.top(138),std::to_string(n),Place,c);
-            p.text(p.left(x+used+3),p.top(138),of(all),Count,white(.92f));
+            const float used=p.text(p.left(x-2+.5f*room),p.top(138),std::to_string(n),Place,white());
+            p.text(p.left(x+used+room+3),p.top(138),of(all),Count,white(.92f));
         };
-        if(ranked)fraction(72,"Position",v.place,v.cars,v.place==1?hot():white());
+        if(ranked){
+            laurel(p,p.left(70+.5f*wreath+.5f*p.length(std::to_string(v.place),Place)),p.top(115.5f),34,wreath>0?(float)v.laurel:0);
+            fraction(72,"Position",v.place,v.cars,wreath);
+        }
         if(ranked && !against)p.line(p.left(48+first),p.top(66),p.left(48+first),p.top(138),1.5f,white(.14f),false);
-        if(!against)fraction(48+first+24,"Lap",v.lap,v.laps,white());
+        if(!against)fraction(48+first+24,"Lap",v.lap,v.laps,0);
     }
 
     // ---- times, at the right
@@ -299,10 +381,11 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
         p.box(p.middle(x0-26),y-20*k,(span+52)*k,40*k,20,ink(boxTone));
         p.line(p.middle(x0),y,p.middle(x0+span),y,4,white(.30f));
         auto at=[&](const Car &c){return p.middle(x0+span*(float)std::clamp(c.share,0.,1.));};
-        for(const auto &c:v.course)if(c.own)p.line(p.middle(x0),y,at(c),y,4,hot());
-        for(const auto &c:v.course)if(!c.own)p.disc(at(c),y,6,white());
+        for(const auto &c:v.course)if(c.own)p.line(p.middle(x0),y,at(c),y,4,accent);
+        for(const auto &c:v.course)if(!c.own && !c.player)p.disc(at(c),y,6,white());
+        for(const auto &c:v.course)if(!c.own && c.player){p.disc(at(c),y,11,ink(.9f));p.disc(at(c),y,9,playerColor(c.player));}
         for(const auto &c:v.course)if(c.own){
-            p.disc(at(c),y,14,ink(.9f));p.disc(at(c),y,12,hot());
+            p.disc(at(c),y,14,ink(.9f));p.disc(at(c),y,12,accent);
             if(ranked)p.text(at(c),y+5.6f*k,std::to_string(v.place),Marker,white(),.5f);
         }
     }
@@ -329,10 +412,13 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
     }
     if(v.turn!=NoTurn){p.box(p.middle(-56),p.top(y),112*k,112*k,28,ink(.70f));arrow(p,p.middle(0),p.top(y+56),v.turn);y+=126;}
     if(v.countdown>=0 && v.countdown<=3)
-        p.text(p.middle(0),p.top(v.mirror?520:430),v.countdown?std::to_string(v.countdown):say("GO"),Start,v.countdown?white():hot(),.5f);
+        p.text(p.middle(0),v.player?p.bottom(height/k*.5f-75):p.top(v.mirror?520:430),v.countdown?std::to_string(v.countdown):say("GO"),Start,v.countdown?white():hot(),.5f);
     if(v.leaderSeen){
+        // The other of two players, in the color of that one.
         const float x=v.leaderX,ground=v.leaderY-4*k;
-        p.line(x,ground,x,ground-24*k,3,white(.9f));p.disc(x,ground-38*k,17,hot());p.text(x,ground-30.4f*k,"1",Tag,white(),.5f);
+        p.line(x,ground,x,ground-24*k,3,white(.9f));
+        if(v.player){p.disc(x,ground-34*k,13,ink(.9f));p.disc(x,ground-34*k,11,playerColor(3-v.player));}
+        else {p.disc(x,ground-38*k,17,hot());p.text(x,ground-30.4f*k,"1",Tag,white(),.5f);}
     }
 
     // ---- engine, speed and gear, at the bottom right

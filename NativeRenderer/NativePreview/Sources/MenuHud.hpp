@@ -17,7 +17,8 @@ struct Card { std::string icon,text,note; };
 struct Hint { std::vector<std::string> keys; std::string text; };
 struct Dialog { std::string text; std::vector<std::string> options; int selected=0; };
 struct Grid { int cursor=0,typed=0; std::array<std::string,3> letters; };
-struct Table { std::vector<std::array<std::string,5>> rows; int selected=-1; };     // number, name, car, time, points
+struct Table { std::vector<std::array<std::string,5>> rows; int selected=-1;      // number, name, car, time, points
+    std::vector<int> players; };        // where two play: 1 and 2 for their rows, 0 for the others
 struct Values {
     std::string screen,title,over;
     std::vector<Card> cards;
@@ -35,6 +36,7 @@ struct Values {
     int track=2;bool night=true;        // the painting behind it all
     double time=0;                      // seconds, for what moves by itself
     double at=-1;                       // where the marker of the list is on its way to the selected row
+    double laurel=0;                    // how much of the wreath around a first place has grown
 };
 
 // Where the original picture goes, in pixels. The app draws it before the rest.
@@ -65,8 +67,8 @@ inline const RaceHud::Fonts &fonts(){
                        {"Hauptmenü","Dein Name","Strecke","Auto","Getriebe","Einstellungen","Bestzeiten","Liga","Glückwunsch","Nächstes Mal mehr Glück","Zwischenstand",
                         "Abstimmung","Zu mehreren","Ergebnis","Kanada","Italien","Schweden","Stadion"},
                        {"Pause","China","Arizona","Wales","Motrail","Skendell","Kino","Sonell","Shield"})),
-        letters({}),either({"Canada","Italy","Sweden","Stadium","1st","2nd","3rd","4th","5th","6th"},
-                           {"Kanada","Italien","Schweden","Stadion","Platz 1","Platz 2","Platz 3","Platz 4","Platz 5","Platz 6"},{"China","Arizona","Wales"}),
+        letters({}),either({"Canada","Italy","Sweden","Stadium","1","2nd","3rd","4th","5th","6th"},
+                           {"Kanada","Italien","Schweden","Stadion","1","Platz 2","Platz 3","Platz 4","Platz 5","Platz 6"},{"China","Arizona","Wales"}),
         letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),capitals(),capitals()};
     static const RaceHud::Fonts set={faces,tokens,StyleCount};
     return set;
@@ -234,11 +236,12 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     }
     if(v.screen=="finish"){
         // The place, or the time of a race against the clock.
-        const bool place=!v.title.empty() && v.title.find(':')==std::string::npos;
-        const float wide=600,tall=place?372:284,x=.5f*(w-wide),y=.40f*h-.5f*tall,each=(wide-60)/std::max<size_t>(v.facts.size(),1);
+        const bool place=!v.title.empty() && v.title.find(':')==std::string::npos,won=v.title=="1st"||v.title=="Platz 1";     // then the wreath says it
+        const float wide=600,tall=won?500:place?372:284,x=.5f*(w-wide),y=.40f*h-.5f*tall,each=(wide-60)/std::max<size_t>(v.facts.size(),1);
         s.box(x,y,wide,tall,32,ink(.56f));
         s.text(.5f*w,y+58,v.over,Over,white(.92f),.5f);
-        s.text(.5f*w,y+(place?196:146),v.title,place?Big:Title,white(),.5f);
+        if(won)RaceHud::laurel(s.p,.5f*w*s.k,(y+206)*s.k,112,(float)v.laurel);
+        s.text(.5f*w,y+(won?260:place?196:146),won?"1":v.title,place?Big:Title,white(),.5f);
         s.line(x+44,y+tall-122,x+wide-44,y+tall-122,2,white(.20f));
         for(size_t n=0;n<v.facts.size();n++){
             const float middle=x+30+(n+.5f)*each;
@@ -337,10 +340,12 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         if(shown)s.box(margin,y0,wide,shown*step+24,26,ink(tone));
         for(int n=0;n<shown;n++){
             const auto &row=t.rows[first+n];const float y=y0+12+(n+.5f)*step;const bool chosen=first+n==t.selected;
-            if(chosen)s.box(margin+12,y-.5f*step+3,wide-24,step-6,17,hot());
-            s.centred(margin+72,y,row[0],RowValue,white(chosen?1:.72f),1);
+            const int player=first+n<(int)t.players.size()?t.players[first+n]:0;
+            if(chosen || player)s.box(margin+12,y-.5f*step+3,wide-24,step-6,17,RaceHud::playerColor(player));
+            if(row[0]=="1"){RaceHud::laurel(s.p,(margin+63)*s.k,y*s.k,17.5f,(float)v.laurel,chosen||player);s.centred(margin+63,y,row[0],Key,white(),.5f);}
+            else s.centred(margin+72,y,row[0],RowValue,white(chosen||player?1:.72f),1);
             s.centred(margin+112,y,row[1],Name,white());
-            s.centred(margin+(points?.36f:.46f)*wide,y,row[2],RowValue,white(chosen?1:.82f));
+            s.centred(margin+(points?.36f:.46f)*wide,y,row[2],RowValue,white(chosen||player?1:.82f));
             s.centred(timed,y,row[3],RowValue,white(),1);
             if(points)s.centred(last,y,row[4],RowValue,white(),1);
         }

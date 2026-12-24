@@ -124,5 +124,53 @@ class ResultTests(unittest.TestCase):
         self.assertIsNotNone(race.finish(5.).read())
 
 
+class TwoPlayers(unittest.TestCase):
+    """The original only offers another race. The app says who has won, too."""
+
+    def race(self, first=0, second=3, choice=0, cars=COUNT):
+        race = Race(flags=result.ARCADE | hud.SPLIT_SCREEN).put(result.CHOICE, choice)
+        for n, letters in enumerate((b"MAT\0", b"SAM\0")):
+            race.put(result.DRIVERS+n*result.DRIVER_SIZE+8, struct.unpack("<i", letters)[0])
+        others = [place for place in range(COUNT) if place not in (first, second)]
+        for n, place in enumerate([first, second]+others):
+            race.car(n, hud.PLACE, place+1).car(n, hud.TOTAL_TIME, 200.+place)
+        return race
+
+    def arrive(self, race, *cars):
+        for n in cars:
+            race.car(n, hud.FLAGS, hud.OUT_OF_RACE | 2).car(n, result.CROSSINGS, 3)
+        return race
+
+    def test_nothing_covers_whoever_still_drives(self):
+        self.assertIsNone(self.race().read())
+        for early in (0, 1):
+            self.assertIsNone(self.arrive(self.race(), early).read())
+
+    def test_both_have_arrived(self):
+        race = self.arrive(self.race(choice=1), 0, 1, 2)
+        page = race.read()
+        self.assertEqual((page["screen"], page["title"], page["over"]), ("result", "MAT wins", "Two players, China, 3 laps"))
+        # Only who has crossed the line is in the table.
+        self.assertEqual([row[:2] for row in page["table"]["rows"]], [["1", "MAT"], ["2", "ABC"], ["4", "SAM"]])
+        self.assertEqual((page["table"]["players"], page["table"]["selected"]), ([1, 0, 2], None))
+        self.assertEqual(page["facts"], [dict(label="Best lap MAT", value="1:05.50"), dict(label="Best lap SAM", value="1:06.50")])
+        self.assertEqual(([choice["text"] for choice in page["choices"]], page["choice"]), (["Race again", "Exit"], 1))
+
+    def test_opponents_in_front_leave_a_winner_of_the_duel(self):
+        self.assertEqual(self.arrive(self.race(first=4, second=2), 0, 1).read()["title"], "SAM ahead of MAT")
+
+    def test_opponents_without_letters_have_a_number(self):
+        race = self.arrive(self.race(), 0, 1, 2).put(result.DRIVERS+2*result.DRIVER_SIZE+8, 0)
+        self.assertEqual(race.read()["table"]["rows"][1][1], "CP1")
+
+    def test_another_race_begins_from_the_start(self):
+        race = self.arrive(self.race(), 0, 1)
+        self.assertIsNotNone(race.read())
+        for n in range(2):
+            race.car(n, hud.FLAGS, 0)
+        self.assertIsNone(race.read())
+        self.assertEqual(race.reader.known, result.ALWAYS)
+
+
 if __name__ == "__main__":
     unittest.main()
