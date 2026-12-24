@@ -149,6 +149,8 @@ class Messages(unittest.TestCase):
 
     def test_replay(self):
         self.assertTrue(read(replay=1)["replay"])
+        ghost = read(cars=2, replay=1, flags=hud.UNRANKED, ranked=1)
+        self.assertEqual((ghost["replay"], ghost["camera"], ghost["place"]), (False, None, 2))
         self.assertFalse(read()["replay"])
 
     def test_the_cameras_of_a_replay_have_names(self):

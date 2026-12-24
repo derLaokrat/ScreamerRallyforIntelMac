@@ -82,7 +82,8 @@ def read(layout, data, cars, car_count, flags, camera_mode, lengths):
         return None
     number = lambda name: struct.unpack_from("<I", data[layout.link(LINK[name], 4)])[0]
     real = lambda name: struct.unpack_from("<f", data[layout.link(LINK[name], 4)])[0]
-    viewed, laps, replay = number("viewed"), number("laps"), number("replay") != 0
+    viewed, laps = number("viewed"), number("laps")
+    replay = number("replay") != 0 and not flags & UNRANKED     # against the clock this is the ghost car
     if viewed >= car_count or not 1 <= laps <= 99 or camera_mode == EXTERNAL and not replay:
         return None
     whole = lambda car, offset: struct.unpack_from("<i", cars, car*CAR_SIZE + offset)[0]
