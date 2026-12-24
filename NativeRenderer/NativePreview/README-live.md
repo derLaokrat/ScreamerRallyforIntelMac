@@ -27,14 +27,15 @@ of the export: SHA-256 over width and height as two little-endian 32-bit
 numbers and the RGBA rows. Unlike the digest of the PNG file, it does not
 depend on the compression library.
 
-### Optional enlarged walls and grounds
+### Optional enlarged pictures of the courses
 
 A private build can also bring pictures of the courses at four times their
 width and height, as `Contents/Resources/RallyWorldHD/<picture_sha256>.jpg`.
-With `--hd-tracks`, the material pass starts from these instead of the
-exported pictures. Missing or wrong-sized ones change nothing. The
-`hd_enlarged_textures` metric counts them. Public builds never contain them,
-and `verify_public.py` checks that.
+Houses, trees and people with an outline need a second one for it, in shades
+of gray: `<picture_sha256>.mask.png`. With `--hd-tracks`, the material pass
+starts from these instead of the exported pictures. Missing or wrong-sized ones
+change nothing. The `hd_enlarged_textures` metric counts them. Public builds
+never contain them, and `verify_public.py` checks that.
 
 ### Optional Rally track textures
 

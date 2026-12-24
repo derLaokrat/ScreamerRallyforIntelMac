@@ -230,7 +230,10 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
         if(!validRallyExtent(base.width,base.height)){[encoder endEncoding];return {};}
         // Road detail is also projected at render time. Reserve the
         // highest resolution for close cutouts and architectural details.
+        const auto large=enlarged.find(index);
         NSUInteger scale=rallyScale(role,base.width,base.height);
+        // An enlarged picture has its details at this size already.
+        if(large!=enlarged.end())scale=std::min<NSUInteger>(scale,4);
         if(bytes+detailCost(base.width,base.height,scale)>256*1024*1024)scale=2;
         NSUInteger w=base.width*scale,h=base.height*scale;
         if(bytes+detailCost(base.width,base.height,scale)>256*1024*1024){[encoder endEncoding];return {};}
@@ -240,7 +243,6 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
         d.storageMode=MTLStorageModePrivate;
         auto tex=[queue.device newTextureWithDescriptor:d];
         if(!tex){[encoder endEncoding];return {};}
-        const auto large=enlarged.find(index);
         [encoder setTexture:large==enlarged.end()?base:large->second atIndex:0];[encoder setTexture:tex atIndex:1];
         const uint32_t chart[4]={static_cast<uint32_t>(track),spec.row,large==enlarged.end()?0u:2u,(uint32_t)grained.count(index)};
         [encoder setBytes:chart length:sizeof(chart) atIndex:1];
