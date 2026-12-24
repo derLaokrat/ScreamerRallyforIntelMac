@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The app's pages in German, for a Mac that speaks it.
 
-menu_state.py, race_result.py and race_hud.py describe the game in English. A
-page is translated as a whole, just before the app gets it. What is missing here
-stays as it is.
+menu_state.py and race_result.py describe the game in English. A page is
+translated as a whole, just before the app gets it. What is missing here stays
+as it is. The few words of the instruments are in RaceHud.hpp.
 """
 from functools import lru_cache
 import re
@@ -23,7 +23,7 @@ WORDS = {
     "Split screen": "Geteilter Bildschirm", "Network game": "Netzwerk", "Serial cable": "Serielles Kabel",
     # Settings
     "Detail level": "Detailgrad", "Low": "Niedrig", "Medium": "Mittel", "High": "Hoch", "Laps": "Runden", "Arcade opponents": "Konkurrenz in Arcade",
-    "Rookie": "Leicht", "Pro": "Schwer", "Multiplayer opponents": "Weitere Autos zu zweit", "Ghost car in time attack": "Geisterauto im Zeitfahren",
+    "Rookie": "Leicht", "Pro": "Schwer", "Multiplayer opponents": "Konkurrenz zu zweit", "Ghost car in time attack": "Geisterauto im Zeitfahren",
     "Damage": "Schäden", "Music": "Musik", "On": "An", "Off": "Aus", "Show": "Anzeigen", "Automatic": "Automatik", "Manual": "Manuell",
     # Cars
     "Top speed": "Spitze", "Drive": "Antrieb", "Four-wheel drive": "Allradantrieb", "Front-wheel drive": "Frontantrieb",
@@ -42,7 +42,6 @@ WORDS = {
     "Choose": "Wählen", "Select": "Bestätigen", "Back": "Zurück", "Change": "Ändern", "Done": "Fertig", "Scroll": "Blättern",
     "Take over": "Übernehmen", "Type": "Tippen",
 }
-CAMERAS = {"External": "Strecke", "In-car": "Cockpit", "Back": "Hinten", "Bonnet": "Haube", "Near": "Nah"}
 NOTICES = {"No HD view: this race could not be prepared": "Keine HD-Ansicht: Dieses Rennen ließ sich nicht vorbereiten",
            "Preparing the HD view\u2026": "Die HD-Ansicht wird vorbereitet \u2026"}
 PATTERNS = tuple((re.compile(pattern), result) for pattern, result in (
@@ -85,10 +84,6 @@ def page(menu):
     if menu.get("table"):       # the fifth column has the points
         result["table"] = dict(menu["table"], rows=[[*row[:4], *map(say, row[4:])] for row in menu["table"]["rows"]])
     return result
-
-
-def instruments(values):
-    return dict(values, camera=CAMERAS.get(values["camera"], values["camera"])) if values.get("camera") else values
 
 
 def notice(text):

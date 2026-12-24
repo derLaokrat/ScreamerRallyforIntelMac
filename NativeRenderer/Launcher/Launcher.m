@@ -4,6 +4,11 @@
 
 // The parent never initializes NSApplication: the options helper exits before
 // exec starts either game. SDL/AppKit must register a fresh application instance.
+// The app speaks two languages. SCREAMER_LANGUAGE chooses one for a test.
+static NSString *say(NSString *english,NSString *german) {
+    NSString *language=NSProcessInfo.processInfo.environment[@"SCREAMER_LANGUAGE"]?:NSLocale.preferredLanguages.firstObject;
+    return [language hasPrefix:@"de"]?german:english;
+}
 static NSDictionary *readJSON(NSString *path) {
     NSData *data=[NSData dataWithContentsOfFile:path];
     id value=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
@@ -70,8 +75,10 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
 - (void)modeChanged:(id)sender {
     (void)sender;BOOL upgraded=self.mode.selectedSegment==1;
     self.hdCars.hidden=!upgraded;self.hdTracks.hidden=!upgraded;
-    self.explanation.stringValue=upgraded?@"High resolution at your window or display’s pixel size.":@"The original graphics and presentation.";
-    NSString *features=upgraded?@"High-resolution graphics\n16:9 widescreen — a wider view\nFull-track draw distance":@"Original graphics\nOriginal 4:3 view\nOriginal draw distance";
+    self.explanation.stringValue=upgraded?say(@"High resolution at your window or display’s pixel size.",@"Volle Auflösung, passend zu Fenster oder Bildschirm."):
+        say(@"The original graphics and presentation.",@"Grafik und Darstellung wie im Original.");
+    NSString *features=upgraded?say(@"High-resolution graphics\n16:9 widescreen — a wider view\nFull-track draw distance",@"Hochauflösende Grafik\nBreitbild in 16:9\nSicht über die ganze Strecke"):
+        say(@"Original graphics\nOriginal 4:3 view\nOriginal draw distance",@"Grafik des Originals\nBild in 4:3\nSichtweite des Originals");
     NSMutableParagraphStyle *paragraph=[NSMutableParagraphStyle new];paragraph.lineSpacing=10;
     self.featureSummary.attributedStringValue=[[NSAttributedString alloc] initWithString:features attributes:@{NSFontAttributeName:self.featureSummary.font,NSForegroundColorAttributeName:self.featureSummary.textColor,NSParagraphStyleAttributeName:paragraph}];
 }
@@ -90,9 +97,9 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     NSDictionary *profile=readJSON([self.resources stringByAppendingPathComponent:@"SelectionConfig.json"]);
     NSString *title=profile[@"title"]?:@"Screamer";
     NSMenu *menu=[NSMenu new],*appMenu=[NSMenu new];NSMenuItem *root=[NSMenuItem new];root.submenu=appMenu;[menu addItem:root];
-    NSMenuItem *quit=[appMenu addItemWithTitle:[@"Quit " stringByAppendingString:title] action:@selector(cancel:) keyEquivalent:@"q"];quit.target=self;NSApp.mainMenu=menu;
+    NSMenuItem *quit=[appMenu addItemWithTitle:[NSString stringWithFormat:say(@"Quit %@",@"%@ beenden"),title] action:@selector(cancel:) keyEquivalent:@"q"];quit.target=self;NSApp.mainMenu=menu;
     self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,900,570) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
-    self.window.title=[title stringByAppendingString:@" — Choose your experience"];self.window.titleVisibility=NSWindowTitleHidden;self.window.titlebarAppearsTransparent=YES;
+    self.window.title=[title stringByAppendingString:say(@" — Choose your experience",@" — Auswahl")];self.window.titleVisibility=NSWindowTitleHidden;self.window.titlebarAppearsTransparent=YES;
     self.window.releasedWhenClosed=NO;self.window.delegate=self;self.window.movableByWindowBackground=YES;self.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     SelectionBackground *background=[[SelectionBackground alloc] initWithFrame:NSMakeRect(0,0,900,570)];
     NSString *content=NSProcessInfo.processInfo.environment[@"SCREAMER_CONTENT_ROOT"];
@@ -101,31 +108,33 @@ static BOOL hasRallyTrackPack(NSDictionary *profile,NSString *resources) {
     background.image=[[NSImage alloc] initWithContentsOfFile:artwork];
     background.panelOnRight=[profile[@"game"] isEqual:@"screamerrally"];self.window.contentView=background;
     CGFloat x=background.panelOnRight?456:56;
-    [self label:@"CHOOSE YOUR EXPERIENCE" frame:NSMakeRect(x,484,388,18) size:11 weight:NSFontWeightSemibold alpha:.67];
+    [self label:say(@"CHOOSE YOUR EXPERIENCE",@"WIE MÖCHTEST DU SPIELEN?") frame:NSMakeRect(x,484,388,18) size:11 weight:NSFontWeightSemibold alpha:.67];
     [self label:title frame:NSMakeRect(x-2,432,392,44) size:32 weight:NSFontWeightBold alpha:1];
-    self.mode=[NSSegmentedControl segmentedControlWithLabels:@[@"Classic",@"Upgraded"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(modeChanged:)];
+    self.mode=[NSSegmentedControl segmentedControlWithLabels:@[say(@"Classic",@"Klassisch"),say(@"Upgraded",@"Modern")] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(modeChanged:)];
     self.mode.frame=NSMakeRect(x,382,388,32);self.mode.selectedSegment=[self.settings[@"mode"] isEqual:@"classic"]?0:1;[background addSubview:self.mode];
     self.explanation=[self label:@"" frame:NSMakeRect(x,327,388,44) size:14 weight:NSFontWeightRegular alpha:.78];
     self.featureSummary=[self label:@"" frame:NSMakeRect(x,195,388,112) size:16 weight:NSFontWeightMedium alpha:.95];
     BOOL cars=hasRallyCarPack(profile,self.resources),tracks=hasRallyTrackPack(profile,self.resources);
     if(cars || tracks)self.featureSummary.frame=NSMakeRect(x,219,388,98);
     if(cars){
-        self.hdCars=[NSButton checkboxWithTitle:@"High-resolution car textures" target:nil action:nil];
+        self.hdCars=[NSButton checkboxWithTitle:say(@"High-resolution car textures",@"Autos in HD") target:nil action:nil];
         self.hdCars.frame=NSMakeRect(x,189,388,26);
         self.hdCars.state=self.settings[@"hd_cars"]?NSControlStateValueOn:NSControlStateValueOff;
-        self.hdCars.toolTip=@"Use the experimental artwork for your car and opponents. Turn off to use the original textures.";
+        self.hdCars.toolTip=say(@"Use the experimental artwork for your car and opponents. Turn off to use the original textures.",
+            @"Neue Bilder und Formen für alle Autos. Ausgeschaltet sind es die des Originals.");
         [background addSubview:self.hdCars];
     }
     if(tracks){
-        self.hdTracks=[NSButton checkboxWithTitle:@"HD scenery, interface and anti-aliasing" target:nil action:nil];
+        self.hdTracks=[NSButton checkboxWithTitle:say(@"HD scenery, interface and anti-aliasing",@"Strecken in HD, mit Kantenglättung") target:nil action:nil];
         self.hdTracks.frame=NSMakeRect(x,cars?162:189,388,26);
         self.hdTracks.state=self.settings[@"hd_tracks"]?NSControlStateValueOn:NSControlStateValueOff;
-        self.hdTracks.toolTip=@"Enhance all seven tracks, road filtering, cockpit, HUD and menu graphics.";
+        self.hdTracks.toolTip=say(@"Enhance all seven tracks, road filtering, cockpit, HUD and menu graphics.",
+            @"Neue Böden, Wände und Landschaften für alle sieben Strecken, dazu ein scharfes Cockpit.");
         [background addSubview:self.hdTracks];
     }
-    [self label:@"Original game physics in both modes." frame:NSMakeRect(x,tracks&&cars?119:129,388,35) size:12 weight:NSFontWeightRegular alpha:.65];
-    NSButton *start=[NSButton buttonWithTitle:@"Start game" target:self action:@selector(start:)];start.frame=NSMakeRect(x+218,61,170,38);start.bezelStyle=NSBezelStyleRounded;start.keyEquivalent=@"\r";[background addSubview:start];
-    NSButton *cancel=[NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];cancel.frame=NSMakeRect(x,61,106,38);cancel.bezelStyle=NSBezelStyleRounded;cancel.keyEquivalent=@"\033";[background addSubview:cancel];
+    [self label:say(@"Original game physics in both modes.",@"Das Fahrverhalten ist immer das des Originals.") frame:NSMakeRect(x,tracks&&cars?119:129,388,35) size:12 weight:NSFontWeightRegular alpha:.65];
+    NSButton *start=[NSButton buttonWithTitle:say(@"Start game",@"Spiel starten") target:self action:@selector(start:)];start.frame=NSMakeRect(x+218,61,170,38);start.bezelStyle=NSBezelStyleRounded;start.keyEquivalent=@"\r";[background addSubview:start];
+    NSButton *cancel=[NSButton buttonWithTitle:say(@"Cancel",@"Abbrechen") target:self action:@selector(cancel:)];cancel.frame=NSMakeRect(x,61,106,38);cancel.bezelStyle=NSBezelStyleRounded;cancel.keyEquivalent=@"\033";[background addSubview:cancel];
     [self modeChanged:nil];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {

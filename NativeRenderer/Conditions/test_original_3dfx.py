@@ -141,7 +141,7 @@ class CarIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             car_choices(Capture(), roots, 'rally')
 
-    def test_rally_split_reads_only_the_captured_cars_and_joins_by_scene_id(self):
+    def test_rally_reads_only_the_captured_cars_and_joins_by_scene_id(self):
         class Capture:
             def __init__(self, count):
                 self.metadata = {'rally_split_roster': count}
@@ -154,7 +154,7 @@ class CarIdentityTests(unittest.TestCase):
             def link(self, address, size): return address
             def rd32(self, address): return self.words[address]
 
-        for count in range(2, 7):
+        for count in range(1, 7):
             with self.subTest(count=count):
                 expected = {f'scene:{150 + i * 2}': (i % 2, i + 1) for i in range(count)}
                 roots = [{'id': key} for key in reversed(expected)]
@@ -164,7 +164,7 @@ class CarIdentityTests(unittest.TestCase):
         class Capture:
             def __init__(self, metadata): self.metadata = metadata
 
-        for count, size in [(None, 3), (1, 1), (7, 7), ('2', 2), (2.0, 2), (3, 2), (2, 3)]:
+        for count, size in [(None, 3), (0, 0), (7, 7), ('2', 2), (2.0, 2), (3, 2), (2, 3)]:
             with self.subTest(count=count, size=size):
                 metadata = {} if count is None else {'rally_split_roster': count}
                 with self.assertRaisesRegex(ValueError, 'captured roster'):

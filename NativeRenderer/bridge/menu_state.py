@@ -330,7 +330,7 @@ class Menus:
         car, trial = check(self.value(self.profile()), len(CARS)), self.value(0x145608) == 2
         number = self.value(0x145614)
         return dict(title="Setup", over=f"{CARS[car][0]}, {SETUPS[check(number, 4)+1]}", track=self.course()[1] if trial else TRACKS[min(self.league()[1], 6)][1],
-                    night=False, stage=car, tiles=self.parts(values) + [dict(label="", value="Save"), dict(label="", value="Exit")], tile=row, editing=editing,
+                    night=False, stage=car, tiles=self.parts(values) + [dict(label="", value="Save"), dict(label="", value="Back")], tile=row, editing=editing,
                     hints=[("left", "right", "Change"), ("enter", "Done")] if editing else [("arrows", "Choose"), ("enter", "Change"), BACK])
 
     def multiplayer(self):

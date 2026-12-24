@@ -355,6 +355,13 @@ def check_instruments(name, race, picture, without):
     return found, [f'{name}: {problem}' for problem in problems]
 
 
+def check_german(name, race, english, german):
+    """Other words, but only where words are."""
+    changed = [place // WIDTH / HEIGHT for place in range(0, WIDTH * HEIGHT, 3) if differ(english[place], german[place], 40)]
+    found = {'words': len(changed), 'elsewhere': sum(row < .8 if race.get('camera') else row > .25 for row in changed)}
+    return found, [f'{name} in German: {found}'] if found['words'] < 100 or found['elsewhere'] else []
+
+
 def check_wheels(view, picture):
     """Rubber all around, a dark well above it, and paint again behind the arch."""
     def share(radius, angles, test):
@@ -433,6 +440,11 @@ def main():
     without, report['instruments'] = Picture(paths['without']), {}
     for name, race in races.items():
         report['instruments'][name], found = check_instruments(name, race, Picture(paths[name]), without)
+        problems += found
+    words = {name: fixture(out / 'instruments' / f'{name}-german', assets, 'road', 'full', seen, race=race) for name, race in races.items()}
+    subprocess.run([str(binary), str(shader), '--hd-tracks', '--german', *map(str, words.values())], check=True)
+    for name, race in races.items():
+        report['instruments'][f'{name}-german'], found = check_german(name, race, Picture(paths[name]), Picture(words[name]))
         problems += found
     print('instruments', json.dumps(report['instruments'], indent=1), flush=True)
     wheeled_car(assets / 'wheeled')

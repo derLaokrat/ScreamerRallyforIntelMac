@@ -314,6 +314,12 @@ static NSString *applicationTitle() {
     id title=NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"];
     return [title isKindOfClass:NSString.class]&&[title length] ? title : @"Screamer Metal";
 }
+// The app speaks two languages. SCREAMER_LANGUAGE chooses one for a test.
+static bool systemIsGerman() {
+    NSString *language=NSProcessInfo.processInfo.environment[@"SCREAMER_LANGUAGE"]?:NSLocale.preferredLanguages.firstObject;
+    return [language hasPrefix:@"de"];
+}
+static NSString *say(NSString *english,NSString *german) {return RaceHud::german?german:english;}
 static float3 vector3(NSArray *a) {
     if (![a isKindOfClass:NSArray.class] || a.count!=3) throw std::runtime_error("Expected three coordinates");
     for(id value in a)if(![value isKindOfClass:NSNumber.class])throw std::runtime_error("Coordinates must be numeric");
@@ -993,13 +999,14 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.projection=main.projection;frame.hasCamera=true;
         if(j[@"animation_clock"])frame.pose.animationClock=integerField(j[@"animation_clock"],0,65535);
         NSDictionary *mirror=j[@"mirror_camera"];
-        bool splitFlag=frame.rally && [j[@"race_flags"] isKindOfClass:NSNumber.class] && ([j[@"race_flags"] intValue]&0x40);
+        // A car on show in the menus is no race, whatever the last one was.
+        bool splitFlag=frame.rally && frame.mode!="stage" && [j[@"race_flags"] isKindOfClass:NSNumber.class] && ([j[@"race_flags"] intValue]&0x40);
         if(frame.rally && (splitFlag || [j[@"is_split_screen"] isEqual:@YES])){
             frame.hasCamera=false;
             NSDictionary *second=j[@"second_camera"];
             auto grid=[](const Projection &p){
                 return p.width==640 && p.height==240 && p.fx==256 && fabsf(p.fy-307.2f)<.001f &&
-                       p.cx==319 && p.cy==156 && p.nearZ==128;
+                       p.cx==319 && fabsf(p.cy-153.6f)<.001f && p.nearZ==128;
             };
             bool upper=false,lower=false;
             for(const auto &layer:frame.hudLayers){
@@ -1710,7 +1717,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     NSDictionary *j=@{@"schema":@"screamer-input/v1",@"epoch":s.liveEpoch,@"seq":@(++s.inputSeq),
         @"published_monotonic_ns":@((uint64_t)(nowSeconds()*1e9)),@"focused":@(s.inputFocused),
         @"native_renderer_ready":@(s.liveNative&&!s.originalView&&!s.sessionStopping),@"native_assets_ready":@(s.liveAssetsReady&&!s.sessionStopping),@"native_assets_epoch":s.loadedAssetsEpoch?:@"",@"native_render_requested":@(!s.originalView),
-        @"own_instruments":@(s.race.ready()&&!s.originalView&&!s.sessionStopping),
+        @"own_instruments":@(s.race.ready()&&!s.originalView&&!s.sessionStopping),@"language":RaceHud::german?@"de":@"en",
         @"pressed_keys":s.inputFocused?[[s.pressedKeys allObjects] sortedArrayUsingSelector:@selector(compare:)]:@[],@"press_counts":[s.pressCounts copy]};
     NSData *data=[NSJSONSerialization dataWithJSONObject:j options:0 error:nil];
     if(data)[data writeToFile:s.inputPath options:NSDataWritingAtomic error:nil];
@@ -1945,7 +1952,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.liveAssetsReady=assetsMatch&&latest.hasCamera&&nativeMode(latest.mode)&&s.liveAge<.5&&s.livePoseAge<.15;
         // A page that is up already says what the game is doing.
         s.liveNotice=latest.menu && s.race.ready() && s.pages.ready()?nil:!latest.rendererNotice.empty()?[NSString stringWithUTF8String:latest.rendererNotice.c_str()]:
-            latest.rally&&s.liveAssetLoading?@"Preparing the HD view…":nil;
+            latest.rally&&s.liveAssetLoading?say(@"Preparing the HD view…",@"Die HD-Ansicht wird vorbereitet …"):nil;
         s.livePartialHud=!latest.hudComplete&&latest.hudPrimaryValidated&&s.allowPartialHud;
         s.cullBackFaces=latest.cullBackFaces;s.diagnosticCapture=latest.diagnosticCapture;
         const bool complete=latest.mode=="stage"?latest.menu && s.race.ready() && s.pages.ready():
@@ -2549,7 +2556,8 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors==1)fprintf(stderr,"Metal frame failed: %s\n",ss.lastGpuError.UTF8String);
                 // After repeated faults macOS ignores everything this process asks of the card.
                 if(++ss.gpuErrorsInARow==60){leaveDriverNote();dispatch_async(dispatch_get_main_queue(),^{
-                    PreviewRenderer *r=weakSelf;if(r&&!r->state->startupError)r->state->startupError=@"The graphics card stopped working. Please close this window and start the game again.";});}
+                    PreviewRenderer *r=weakSelf;if(r&&!r->state->startupError)r->state->startupError=
+                        say(@"The graphics card stopped working. Please close this window and start the game again.",@"Die Grafikkarte antwortet nicht mehr. Bitte dieses Fenster schließen und das Spiel neu starten.");});}
             }else ss.gpuErrorsInARow=0;
             ss.encodeMs.add(encoded);dispatch_semaphore_signal(ss.inFlight);
         }
@@ -2606,20 +2614,20 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if(state->livePath){
             NSTextField *label=(NSTextField *)[view viewWithTag:701];NSString *message=nil;
             if(state->startupError.length)message=state->startupError;
-            else if(!state->framebufferTexture&&!state->liveNative)message=[NSString stringWithFormat:@"Starting %@…",applicationTitle()];
-            else if(state->liveAge>.75)message=[NSString stringWithFormat:@"Reconnecting to %@…",applicationTitle()];
+            else if(!state->framebufferTexture&&!state->liveNative)message=[NSString stringWithFormat:say(@"Starting %@…",@"%@ startet …"),applicationTitle()];
+            else if(state->liveAge>.75)message=[NSString stringWithFormat:say(@"Reconnecting to %@…",@"Neue Verbindung zu %@ …"),applicationTitle()];
             if(!message&&state->liveNative&&state->liveSceneOnly)message=@"Diagnostic view: original overlays hidden";
             label.hidden=!message.length;if(message)label.stringValue=message;
             NSTextField *partial=(NSTextField *)[view viewWithTag:702];
             BOOL partialActive=state->liveNative&&state->livePartialHud&&!state->liveSceneOnly;
             partial.hidden=!(partialActive||(!state->liveNative&&!state->originalView&&state->liveNotice.length));
-            partial.stringValue=partialActive?@"Experimental Metal view · some overlays unavailable":state->liveNotice?:@"";
+            partial.stringValue=partialActive?say(@"Experimental Metal view · some overlays unavailable",@"Neue Ansicht im Versuch · einige Anzeigen fehlen"):state->liveNotice?:@"";
         }
         if (nowSeconds()-state->lastTitle>1) {
             state->lastTitle=nowSeconds();NSDictionary *m=[self metrics];
             NSString *title=state->livePath?applicationTitle():state->sceneName;
             if(state->livePath&&state->pagesActive)view.window.title=title;
-            else if(state->livePath&&!state->liveNative)view.window.title=[NSString stringWithFormat:@"%@ — Original view",title];
+            else if(state->livePath&&!state->liveNative)view.window.title=[NSString stringWithFormat:say(@"%@ — Original view",@"%@ — Originalansicht"),title];
             else view.window.title=[NSString stringWithFormat:@"%@ — Metal • %.1f FPS • %lux%lu%@",title,[m[@"recent_presented_fps"] doubleValue],(unsigned long)state->renderWidth,(unsigned long)state->renderHeight,
                                     spareGraphicsInUse?[@" • " stringByAppendingString:state->device.name]:@""];
             if(state->livePath&&state->reportPath)[self writeMetrics:m];
@@ -2848,13 +2856,13 @@ static NSString *const originalInstrumentsKey=@"OriginalInstruments";
     if(item.action==@selector(changeConditions:)){
         const State &s=*self.renderer->state;
         item.state=static_cast<NSInteger>(s.conditionsTransition.target)==item.tag?NSControlStateValueOn:NSControlStateValueOff;
-        if(item.tag==0)item.title=s.originalFog?@"Original (Fog)":s.originalNight?@"Original (Night)":@"Day";
+        if(item.tag==0)item.title=s.originalFog?say(@"Original (Fog)",@"Original (Nebel)"):s.originalNight?say(@"Original (Night)",@"Original (Nacht)"):say(@"Day",@"Tag");
         if(item.tag==1){
-            item.toolTip=s.nightReason.empty()?@"Uses the original game's night artwork and lights":[NSString stringWithUTF8String:s.nightReason.c_str()];
+            item.toolTip=s.nightReason.empty()?say(@"Uses the original game's night artwork and lights",@"Mit den Nachtbildern und Lichtern des Originals"):[NSString stringWithUTF8String:s.nightReason.c_str()];
             return !s.livePath||(s.nightKnown&&s.nightAvailable);
         }
         if(item.tag==2){
-            item.toolTip=s.fogReason.empty()?@"Uses the original game's Glide fog table and flat sky fill":[NSString stringWithUTF8String:s.fogReason.c_str()];
+            item.toolTip=s.fogReason.empty()?say(@"Uses the original game's Glide fog table and flat sky fill",@"Mit dem Nebel des Originals"):[NSString stringWithUTF8String:s.fogReason.c_str()];
             return !s.livePath||(s.fogKnown&&s.fogAvailable);
         }
     }
@@ -2862,10 +2870,10 @@ static NSString *const originalInstrumentsKey=@"OriginalInstruments";
 }
 - (void)installMenus {
     NSMenu *menu=[NSMenu new],*appMenu=[NSMenu new];NSMenuItem *item=[NSMenuItem new];
-    [appMenu addItemWithTitle:[@"Quit " stringByAppendingString:applicationTitle()] action:@selector(terminate:) keyEquivalent:@"q"];item.submenu=appMenu;[menu addItem:item];NSApp.mainMenu=menu;
-    NSMenu *conditionsMenu=[[NSMenu alloc] initWithTitle:@"Conditions"];
-    NSMenuItem *conditionsRoot=[NSMenuItem new];conditionsRoot.title=@"Conditions";conditionsRoot.submenu=conditionsMenu;[menu addItem:conditionsRoot];
-    NSArray<NSString *> *conditionTitles=@[@"Day",@"Night",@"Fog"];
+    [appMenu addItemWithTitle:[NSString stringWithFormat:say(@"Quit %@",@"%@ beenden"),applicationTitle()] action:@selector(terminate:) keyEquivalent:@"q"];item.submenu=appMenu;[menu addItem:item];NSApp.mainMenu=menu;
+    NSMenu *conditionsMenu=[[NSMenu alloc] initWithTitle:say(@"Conditions",@"Licht und Wetter")];
+    NSMenuItem *conditionsRoot=[NSMenuItem new];conditionsRoot.title=conditionsMenu.title;conditionsRoot.submenu=conditionsMenu;[menu addItem:conditionsRoot];
+    NSArray<NSString *> *conditionTitles=@[say(@"Day",@"Tag"),say(@"Night",@"Nacht"),say(@"Fog",@"Nebel")];
     for(NSInteger index=0;index<3;index++){
         NSMenuItem *condition=[conditionsMenu addItemWithTitle:conditionTitles[index] action:@selector(changeConditions:) keyEquivalent:[NSString stringWithFormat:@"%ld",(long)index+1]];
         condition.target=self;condition.tag=index;condition.keyEquivalentModifierMask=NSEventModifierFlagCommand;
@@ -2873,8 +2881,8 @@ static NSString *const originalInstrumentsKey=@"OriginalInstruments";
     }
     if(raceHudFont()){
         self.renderer->state->race.wanted=![NSUserDefaults.standardUserDefaults boolForKey:originalInstrumentsKey];
-        NSMenu *instruments=[[NSMenu alloc] initWithTitle:@"Instruments"];
-        NSMenuItem *root=[NSMenuItem new];root.title=@"Instruments";root.submenu=instruments;[menu addItem:root];
+        NSMenu *instruments=[[NSMenu alloc] initWithTitle:say(@"Instruments",@"Anzeigen")];
+        NSMenuItem *root=[NSMenuItem new];root.title=instruments.title;root.submenu=instruments;[menu addItem:root];
         for(NSInteger index=0;index<2;index++){
             NSMenuItem *choice=[instruments addItemWithTitle:index?@"Original":@"Modern" action:@selector(changeInstruments:) keyEquivalent:index?@"5":@"4"];
             choice.target=self;choice.tag=index;choice.keyEquivalentModifierMask=NSEventModifierFlagCommand;
@@ -2908,7 +2916,7 @@ static NSString *const originalInstrumentsKey=@"OriginalInstruments";
     view.autoResizeDrawable=NO;view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.colorPixelFormat=MTLPixelFormatBGRA8Unorm;view.depthStencilPixelFormat=MTLPixelFormatInvalid;view.preferredFramesPerSecond=60;view.delegate=self.renderer;view.enableSetNeedsDisplay=NO;view.paused=YES;
     self.window.contentView=view;[self.window center];[self.window makeKeyAndOrderFront:nil];[self.window makeFirstResponder:view];if (@available(macOS 14.0,*)) [NSApp activate]; else [NSApp activateIgnoringOtherApps:YES];
     if(self.renderer->state->livePath){
-        NSTextField *label=[NSTextField wrappingLabelWithString:[NSString stringWithFormat:@"Starting %@…",applicationTitle()]];label.tag=701;label.alignment=NSTextAlignmentCenter;label.font=[NSFont systemFontOfSize:18 weight:NSFontWeightMedium];label.textColor=NSColor.whiteColor;label.drawsBackground=YES;label.backgroundColor=[NSColor colorWithWhite:.1 alpha:.92];label.translatesAutoresizingMaskIntoConstraints=NO;[view addSubview:label];
+        NSTextField *label=[NSTextField wrappingLabelWithString:[NSString stringWithFormat:say(@"Starting %@…",@"%@ startet …"),applicationTitle()]];label.tag=701;label.alignment=NSTextAlignmentCenter;label.font=[NSFont systemFontOfSize:18 weight:NSFontWeightMedium];label.textColor=NSColor.whiteColor;label.drawsBackground=YES;label.backgroundColor=[NSColor colorWithWhite:.1 alpha:.92];label.translatesAutoresizingMaskIntoConstraints=NO;[view addSubview:label];
         NSLayoutConstraint *desiredWidth=[label.widthAnchor constraintLessThanOrEqualToAnchor:view.widthAnchor multiplier:.85];desiredWidth.priority=NSLayoutPriorityDefaultHigh;
         [NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],[label.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],[label.widthAnchor constraintLessThanOrEqualToConstant:560],desiredWidth,[label.heightAnchor constraintGreaterThanOrEqualToConstant:64]]];
         NSTextField *partial=[NSTextField labelWithString:@"Experimental Metal view · some overlays unavailable"];partial.tag=702;partial.hidden=YES;partial.font=[NSFont systemFontOfSize:12];partial.textColor=NSColor.whiteColor;partial.drawsBackground=YES;partial.backgroundColor=[NSColor colorWithWhite:.08 alpha:.85];partial.translatesAutoresizingMaskIntoConstraints=NO;[view addSubview:partial];
@@ -2990,6 +2998,7 @@ static NSDictionary *prepareBundledSession(NSString *resources) {
 }
 int main(int argc,const char **argv) {
     @autoreleasepool {try {
+        RaceHud::german=systemIsGerman();
         if(argc==2 && std::string(argv[1])=="--check-math") {checkProjectionMath();fprintf(stdout,"Projection reference checks passed\n");return 0;}
         NSString *scene=nil,*shader=nil,*replay=nil,*cars=nil,*live=nil,*input=nil,*report=nil,*offscreen=nil;bool noCars=false,liveSceneOnly=false,allowPartialHud=false,widescreen=true,extendedDistance=true;Conditions::Preset requestedConditions=Conditions::Preset::Day;int render4K=-1;int width=3840,height=2160,frames=120;double duration=0,fixedTime=-1;
         for(int i=1;i<argc;i++){
@@ -3025,8 +3034,8 @@ int main(int argc,const char **argv) {
             __weak PreviewRenderer *weakRenderer=renderer;
             renderer->state->sessionTask.terminationHandler=^(NSTask *task){dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *r=weakRenderer;if(!r)return;
                 [r releaseInput];if(task.terminationReason==NSTaskTerminationReasonExit&&task.terminationStatus==0)[NSApp terminate:nil];
-                else r->state->startupError=[NSString stringWithFormat:@"%@ stopped unexpectedly. Please close this window and try again.",applicationTitle()];});};
-            NSError *error=nil;if(![renderer->state->sessionTask launchAndReturnError:&error])renderer->state->startupError=[NSString stringWithFormat:@"Unable to start %@. The game runtime could not be launched.",applicationTitle()];
+                else r->state->startupError=[NSString stringWithFormat:say(@"%@ stopped unexpectedly. Please close this window and try again.",@"%@ wurde unerwartet beendet. Bitte dieses Fenster schließen und noch einmal versuchen."),applicationTitle()];});};
+            NSError *error=nil;if(![renderer->state->sessionTask launchAndReturnError:&error])renderer->state->startupError=[NSString stringWithFormat:say(@"Unable to start %@. The game runtime could not be launched.",@"%@ konnte nicht starten."),applicationTitle()];
         }
         if(offscreen){
             renderer->state->displayScheduler=@"offscreen-unpaced";

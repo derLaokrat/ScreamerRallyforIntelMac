@@ -14,6 +14,15 @@
 // nothing of the system, so that it can be looked at without a Mac.
 namespace RaceHud {
 
+// German on a Mac that speaks it. Set once, before anything is drawn.
+inline bool german=false;
+inline std::string say(const std::string &english){
+    static const std::map<std::string,std::string> words={{"Position","Platz"},{"Lap","Runde"},{"This lap","Diese Runde"},{"Replay","Wiederholung"},{"Best","Beste"},
+        {"Total","Gesamt"},{"Wrong way","Falsche Richtung"},{"Best lap","Beste Runde"},{"GO","LOS"},
+        {"External","Strecke"},{"In-car","Cockpit"},{"Back","Hinten"},{"Bonnet","Haube"},{"Near","Nah"}};
+    const auto it=german?words.find(english):words.end();return it==words.end()?english:it->second;
+}
+
 struct Car { double share=0; bool own=false; };
 struct Sector { double time=0,best=0; };        // 0: none yet
 enum Turn { NoTurn=-1, Left, Right, HardLeft, HardRight, BothWays };
@@ -63,9 +72,10 @@ inline const Face &face(int style){
 // Everything the instruments ever write, so that the sheet is drawn once.
 inline const std::vector<std::string> &tokens(int style){
     static const auto digits=[](std::vector<std::string> more){for(char c='0';c<='9';c++)more.push_back(std::string(1,c));return more;};
-    static const std::vector<std::string> all[StyleCount]={{"Position","Lap","This lap","Replay"},digits({}),digits({"/","External","In-car","Back","Bonnet","Near"}),digits({":","."}),
-        {"Best","Total","km/h","A","B","C","D","E"},digits({":",".","–"}),digits({}),digits({"R","N"}),digits({}),{"1"},
-        digits({"Wrong way","Best lap",":","."}),digits({":",".","+","−"}),{"1","2","3","GO"}};
+    static const std::vector<std::string> all[StyleCount]={{say("Position"),say("Lap"),say("This lap"),say("Replay")},digits({}),
+        digits({"/",say("External"),say("In-car"),say("Back"),say("Bonnet"),say("Near")}),digits({":","."}),
+        {say("Best"),say("Total"),"km/h","A","B","C","D","E"},digits({":",".","–"}),digits({}),digits({"R","N"}),digits({}),{"1"},
+        digits({say("Wrong way"),say("Best lap"),":","."}),digits({":",".","+","−"}),{"1","2","3",say("GO")}};
     return all[style];
 }
 
@@ -113,7 +123,8 @@ inline void soften(std::vector<uint8_t> &a,int w,int h,float sigma){
 
 // Draw is a function (face, token, scale) -> Stamp.
 template<class Draw> Sheet buildSheet(const Fonts &fonts,float scale,Draw draw){
-    Sheet sheet;sheet.scale=scale;sheet.fonts=&fonts;
+    // A wider sheet for the letters of a large screen, because no side of a texture may exceed 16384.
+    Sheet sheet;sheet.scale=scale;sheet.fonts=&fonts;if(scale>1.5f)sheet.width=4096;
     constexpr float sigma=5;
     int x=0,y=0,row=0;
     for(int style=0;style<fonts.count;style++)for(const auto &token:fonts.tokens[style]){
@@ -234,10 +245,11 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
 
     // ---- which camera shows a replay, at the bottom left
     if(!v.camera.empty()){
-        const float inside=std::max(p.length("Replay",Label),p.length(v.camera,Count));
+        const std::string camera=say(v.camera);
+        const float inside=std::max(p.length(say("Replay"),Label),p.length(camera,Count));
         p.box(p.left(48),p.bottom(144),(inside+48)*k,96*k,24,ink(boxTone));
-        p.text(p.left(72),p.bottom(110),"Replay",Label,white(.92f));
-        p.text(p.left(72),p.bottom(72),v.camera,Count,white());
+        p.text(p.left(72),p.bottom(110),say("Replay"),Label,white(.92f));
+        p.text(p.left(72),p.bottom(72),camera,Count,white());
     }
     if(!v.instruments)return p.finish();
 
@@ -245,11 +257,11 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
     if(ranked||!against){
         const float digit=p.length("0",Place);
         auto of=[&](int n){return "/"+std::to_string(n);};
-        const float first=ranked?48+std::max(p.length("Position",Label),digit+5+p.length(of(v.cars),Count)):0;
-        const float second=against?0:24+std::max(p.length("Lap",Label),digit*std::to_string(v.laps).size()+5+p.length(of(v.laps),Count))+26;
+        const float first=ranked?48+std::max(p.length(say("Position"),Label),digit+5+p.length(of(v.cars),Count)):0;
+        const float second=against?0:24+std::max(p.length(say("Lap"),Label),digit*std::to_string(v.laps).size()+5+p.length(of(v.laps),Count))+26;
         p.box(p.left(48),p.top(44),(first+second)*k,116*k,24,ink(boxTone));
         auto fraction=[&](float x,const char *label,int n,int all,Color c){
-            p.text(p.left(x),p.top(78),label,Label,white(.92f));
+            p.text(p.left(x),p.top(78),say(label),Label,white(.92f));
             const float used=p.text(p.left(x-2),p.top(138),std::to_string(n),Place,c);
             p.text(p.left(x+used+3),p.top(138),of(all),Count,white(.92f));
         };
@@ -260,13 +272,14 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
 
     // ---- times, at the right
     const std::string now=clock(std::max(v.lapTime,.0001)),total=clock(std::max(v.totalTime,.0001));
-    const float large=48+p.length(now,LapTime),small=std::max(p.length(total,Value),p.length("00:00.00",Value)),edge=48+large+24+58+small+24;
+    const float names=std::max(p.length(say("Best"),Row),p.length(say("Total"),Row))+15;
+    const float large=48+p.length(now,LapTime),small=std::max(p.length(total,Value),p.length("00:00.00",Value)),edge=48+large+24+names+small+24;
     p.box(p.right(edge),p.top(44),(edge-48)*k,116*k,24,ink(boxTone));
-    p.text(p.right(edge-24),p.top(78),"This lap",Label,white(.92f));
+    p.text(p.right(edge-24),p.top(78),say("This lap"),Label,white(.92f));
     p.text(p.right(edge-24),p.top(136),now,LapTime,white());
     p.line(p.right(edge-large),p.top(66),p.right(edge-large),p.top(138),1.5f,white(.14f),false);
     auto row=[&](float y,const char *label,const std::string &value){
-        p.text(p.right(edge-large-24),p.top(y),label,Row,white(.92f));p.text(p.right(72),p.top(y),value,RaceHud::Value,white(),1);
+        p.text(p.right(edge-large-24),p.top(y),say(label),Row,white(.92f));p.text(p.right(72),p.top(y),value,RaceHud::Value,white(),1);
     };
     row(against?113:95,"Best",clock(v.bestLap));
     if(!against)row(131,"Total",total);
@@ -308,15 +321,15 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
         if(!b.empty())p.text(p.middle(-.5f*inside+la+gap),base,b,style,cb);
         y+=tall+14;
     };
-    if(v.wrongWay)pill("Wrong way","",Message,white(),white(),hot());
-    if(v.newBestLap)pill("Best lap",v.bestLap>0?clock(v.bestLap):"",Message,ink(),ink(),white());
+    if(v.wrongWay)pill(say("Wrong way"),"",Message,white(),white(),hot());
+    if(v.newBestLap)pill(say("Best lap"),v.bestLap>0?clock(v.bestLap):"",Message,ink(),ink(),white());
     if(v.gapShown){
         const double g=std::fabs(v.gap);char seconds[16];snprintf(seconds,sizeof seconds,"%.2f",g);
         pill(v.gap<0?"−":"+",g<59.995?seconds:clock(g),Gap,v.gap<0?good():hot(),white(),ink(.55f));
     }
     if(v.turn!=NoTurn){p.box(p.middle(-56),p.top(y),112*k,112*k,28,ink(.70f));arrow(p,p.middle(0),p.top(y+56),v.turn);y+=126;}
     if(v.countdown>=0 && v.countdown<=3)
-        p.text(p.middle(0),p.top(v.mirror?520:430),v.countdown?std::to_string(v.countdown):"GO",Start,v.countdown?white():hot(),.5f);
+        p.text(p.middle(0),p.top(v.mirror?520:430),v.countdown?std::to_string(v.countdown):say("GO"),Start,v.countdown?white():hot(),.5f);
     if(v.leaderSeen){
         const float x=v.leaderX,ground=v.leaderY-4*k;
         p.line(x,ground,x,ground-24*k,3,white(.9f));p.disc(x,ground-38*k,17,hot());p.text(x,ground-30.4f*k,"1",Tag,white(),.5f);

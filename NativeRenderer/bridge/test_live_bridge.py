@@ -73,6 +73,10 @@ class LeaseTests(unittest.TestCase):
         for wish,answer in ((True,True),(1,False),("yes",False),(False,False)):
             self.write(own_instruments=wish);self.lease.desired(100)
             self.assertIs(self.lease.own_instruments,answer)
+    def test_pages_are_english_unless_the_app_asks_for_german(self):
+        for language,answer in (("de","de"),("fr","en"),(None,"en"),(["de"],"en")):
+            self.write(language=language);self.lease.desired(100)
+            self.assertEqual((self.lease.language,self.lease.error),(answer,None))
     def test_aliases_and_function_keys_are_canonical(self):
         self.assertEqual(canonical("return"),"enter")
         self.assertEqual(canonical("ctrl"),"lctrl")
@@ -348,7 +352,11 @@ class StateRegressionTests(unittest.TestCase):
             self.assertEqual(session.state(pose)["menu"],menu)
             self.assertEqual(session.state(dict(pose,menu=None))["menu"]["screen"],"picture")
             self.assertEqual(session.state(dict(self.pose,flags=0xA0))["menu"]["screen"],"picture")
-            self.assertIsNone(session.state(dict(pose,flags=0x41))["menu"])
+            # The menus keep the flag of a race on a split screen until the next one.
+            after=session.state(dict(pose,flags=0x41))
+            self.assertEqual((after["menu"],after["is_split_screen"]),(menu,False))
+            during=session.state(dict(self.pose,flags=0x41))
+            self.assertEqual((during["menu"],during["is_split_screen"]),(None,True))
             # A race that has just begun may still need its HD view.
             for clock,shown in ((.5,"loading"),(3.1,None),(-1.,None)):
                 page=session.state(dict(self.pose,real_clock=clock,track_id=1))["menu"]
@@ -358,6 +366,30 @@ class StateRegressionTests(unittest.TestCase):
             with patch("live_bridge.now_ns",return_value=1_000_000_000+later):
                 page=session.state(dict(self.pose,real_clock=.6,track_id=1))["menu"]
                 self.assertEqual(page and page["screen"],shown)
+
+    def test_german_pages_leave_the_stored_ones_as_they_are(self):
+        session=self.session;session.input.own_instruments=True;session.input.language="de"
+        pose=dict(self.pose,status="menu",camera=None,menu=dict(screen="tracks",title="Track",track=4))
+        with patch("live_bridge.now_ns",return_value=1_010_000_000):
+            self.assertEqual(session.state(pose)["menu"]["title"],"Strecke")
+            self.assertEqual(pose["menu"]["title"],"Track")
+            self.assertIsNone(session.state(dict(self.pose,flags=0x41))["menu"])
+            session.notice=lambda *_:"Preparing the HD view\u2026"
+            self.assertEqual(session.state(pose)["renderer_notice"],"Die HD-Ansicht wird vorbereitet \u2026")
+
+    def test_menus_are_tidied_once_and_only_for_an_app_that_draws_them(self):
+        session=self.session;session.layout=object();calls=[]
+        for answers,tidy,tries in (([True],True,1),([False],False,1),([OSError("busy"),True],True,2),([OSError("gone")]*99,False,20)):
+            session.feed=SimpleNamespace(menus=SimpleNamespace(tidy=False));session.tidy_tries=0;session.input.own_instruments=False;calls.clear();left=list(answers)
+            def answer(api,layout):
+                calls.append(layout);value=left.pop(0)
+                if isinstance(value,Exception):raise value
+                return value
+            with patch("menu_cleanup.apply",answer),patch("builtins.print"):
+                session.tidy_menus();self.assertEqual(calls,[])
+                session.input.own_instruments=True
+                for _ in range(40):session.tidy_menus()
+            self.assertEqual((session.feed.menus.tidy,len(calls)),(tidy,tries))
 
     def test_leaving_the_pause_without_a_race_shows_that_it_loads(self):
         session=self.session

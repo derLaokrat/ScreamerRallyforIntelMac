@@ -109,6 +109,10 @@ int main(int argc, const char **argv) {
                     (option == "--hd-tracks" ? hdTracksRequested : hdCarsRequested) = true;
                     continue;
                 }
+                if (option == "--german") {
+                    RaceHud::german = true;
+                    continue;
+                }
                 NSString *path = @(argv[i]);
                 NSDictionary *input = jsonFile(path);
                 auto frame = liveFrameFromJSON(input, path.stringByDeletingLastPathComponent);

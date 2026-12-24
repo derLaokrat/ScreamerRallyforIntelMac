@@ -77,9 +77,12 @@ class RearCameraTests(unittest.TestCase):
         second = feed.second_owner = 0x360000
         data[feed.address['view'] + 4] = struct.pack('<I', second)
         data[feed.address['flags']] = struct.pack('<I', 0x41)
-        data[feed.owner + 0x1c] = data[second + 0x1c] = struct.pack('<I', 200)
+        # Both views ask for half of the 400 rows.
+        data[feed.owner + 0x1c] = data[second + 0x1c] = struct.pack('<I', 400)
+        data[feed.owner + 0xae0] = struct.pack('<I', 0x29)
         raw = data[second + 0xa64] = bytearray(data[self.rear + 0xa64])
         struct.pack_into('<6i', raw, 0, 0, 512, 0, 23, 29, 31)
+        struct.pack_into('<I', raw, 0x7c, 0x29)
         pose = feed.read()
         self.assertIsNone(pose['mirror_camera'])
         self.assertFalse(pose['mirror_enabled'])
@@ -89,11 +92,17 @@ class RearCameraTests(unittest.TestCase):
         self.assertEqual(lower['hidden_instance_ids'], ['scene:3', 'fx:2:0'])
         self.assertEqual(lower['projection'], pose['camera']['projection'])
         self.assertEqual(lower['projection']['height'], 240)
-        self.assertEqual(lower['projection']['cy'], 156)
+        self.assertAlmostEqual(lower['projection']['cy'], 128 * 1.2)      # 65 % of 198 rows, without a fraction
         self.assertIn((second + 0xa64, len(raw)), feed.ranges())
         self.assertNotIn((self.rear + 0xa64, len(raw)), feed.ranges())
         struct.pack_into('<I', raw, 0x80, 6)
         self.assertEqual(feed.read()['second_camera']['hidden_instance_ids'], [])
+        for options in (0x29, 0x09), (0x09, 0x29):
+            data[feed.owner + 0xae0] = struct.pack('<I', options[0])
+            struct.pack_into('<I', raw, 0x7c, options[1])
+            self.assertIsNone(feed.read()['camera'])
+        data[feed.owner + 0xae0] = struct.pack('<I', 0x29)
+        self.assertIsNotNone(feed.read()['camera'])
         data[second + 0x1c] = struct.pack('<I', 70)
         self.assertIsNone(feed.read()['camera'])
         data[feed.address['view'] + 4] = struct.pack('<I', feed.owner)

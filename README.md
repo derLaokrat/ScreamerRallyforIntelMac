@@ -17,10 +17,14 @@ Extras in Upgraded:
   - new landscapes behind all seven tracks, painted to match the country they stand for
   - walls and grounds with a finer grain: asphalt, gravel, grass, snow, masonry, rock and wood are lit by the sun, and it gets darker where a wall meets the ground
   - instruments, race messages, menus and results in one plain look, set in [Manrope](https://github.com/sharanda/manrope), over the whole width of the screen and with the colored arrows of the original
+  - menus without the entries that lead nowhere on a Mac: the CD player, the detail level, network games and serial cables
+  - both halves of the split screen in a game for two
   - cars with round wheels, wheel wells and softer sheet metal
   - smoother edges
 - **Conditions**, a menu during a race: Day (⌘1), Night (⌘2) and Fog (⌘3). They only change the look, not the handling.
-- **Rendering**, a menu for the resolution and for switching to the original picture.
+- **Instruments**, a menu that switches between the new display (⌘4) and the original one (⌘5).
+
+On a Mac that is set to German, the app speaks German, in the game's menus too.
 
 ## Get the app
 

@@ -19,6 +19,7 @@ import zlib
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / name) for name in ('bridge', 'Conditions')]
 from clock_shared import now_ns
+import german
 import menu_state
 import show_cars
 import show_stage
@@ -318,7 +319,7 @@ def camera(position, heading, pitch, projection, **fields):
 
 MAIN = {'width': 640, 'height': 480, 'fx': 256.0, 'fy': 307.2, 'cx': 319.0, 'cy': 312.0, 'near': 128.0}
 REAR = {'width': 640, 'height': 70, 'fx': 256.0, 'fy': 128.0, 'cx': 319.0, 'cy': 45.0, 'near': 128.0}
-HALF = {**MAIN, 'height': 240, 'cy': 156.0}
+HALF = {**MAIN, 'height': 240, 'cy': 153.6}
 
 
 def poses(t, smoke, marks):
@@ -360,7 +361,7 @@ def pages():
              {'label': 'Best lap', 'value': menu_state.clock(0.)}]
     parts = [{'label': label, 'value': str(n % 5 + 1), 'level': (n % 5 + 1) / 5} for n, (label, _) in enumerate(menu_state.PARTS)]
     main = {'screen': 'main', 'title': 'Main menu', 'track': 5, 'night': True, 'selected': 1, 'hints': keys,
-            'cards': [{'icon': icon, 'text': text, 'note': note} for icon, text, note in menu_state.MODES]}
+            'cards': [{'icon': icon, 'text': text, 'note': note} for icon, text, note in (*menu_state.MODES[:3], menu_state.TWO_PLAYERS, menu_state.MODES[4])]}
     return [
         main,
         {'screen': 'tracks', 'title': 'Track', 'over': 'Arcade', 'track': 3, 'night': False, 'rows': rows(names, 3), 'selected': 1, 'facts': facts,
@@ -369,7 +370,7 @@ def pages():
          'picture': menu_state.CAR, 'facts': menu_state.Menus.car_facts(1), 'hints': keys},
         {'screen': 'garage', 'title': 'Car', 'over': 'Time attack', 'track': 6, 'night': False, 'stage': 3, 'rows': rows(cars_), 'selected': 3,
          'across': True, 'facts': parts, 'hints': keys},
-        {'screen': 'settings', 'title': 'Settings', 'track': 1, 'night': True, 'rows': [{'text': label, 'value': values[0]} for label, values in menu_state.SETTINGS],
+        {'screen': 'settings', 'title': 'Settings', 'track': 1, 'night': True, 'rows': [{'text': label, 'value': values[0]} for label, values in menu_state.SETTINGS if label != 'Detail level'],
          'selected': 2, 'hints': keys},
         {'screen': 'name', 'title': 'Your name', 'track': 2, 'night': True, 'grid': {'cursor': 9, 'letters': ['A', 'B', 'C'], 'typed': 1}, 'hints': keys,
          'dialog': {'text': 'Exit Screamer Rally?', 'options': ['Yes', 'No'], 'selected': 1}},
@@ -380,7 +381,7 @@ def pages():
     ]
 
 
-PAUSE = {'screen': 'pause', 'title': 'Pause', 'rows': [{'text': text} for text in menu_state.PAUSE], 'selected': 1, 'hints': [menu_state.CHOOSE, menu_state.SELECT]}
+PAUSE = {'screen': 'pause', 'title': 'Pause', 'rows': [{'text': text} for text in menu_state.PAUSE if text != 'CD player'], 'selected': 1, 'hints': [menu_state.CHOOSE, menu_state.SELECT]}
 FINISH = {'screen': 'finish', 'title': '1st', 'over': 'Congratulations!', 'facts': [{'label': 'Total time', 'value': '3:24.81'}, {'label': 'Best lap', 'value': '1:06.40'}]}
 RESULT = {'screen': 'result', 'title': 'Result', 'over': 'Championship, Arizona', 'track': 5, 'night': False, 'choices': [{'text': 'Replay'}, {'text': 'Continue'}], 'choice': 1,
           'table': {'rows': [[str(n + 1), 'ABC', menu_state.CARS[n % 5][0], menu_state.clock(204.81 + 2.3 * n), f'{(10, 6, 3, 1, 0, 0)[n]} pts'] for n in range(6)], 'selected': 0},
@@ -388,6 +389,15 @@ RESULT = {'screen': 'result', 'title': 'Result', 'over': 'Championship, Arizona'
 MENUS = [(4.0, 'menu', 'framebuffer', 0, False, page) for page in pages()] + [(6.0, 'race', 'race', 2, False), (4.0, 'race', 'race', 2, True, PAUSE), (3.0, 'race', 'race', 2, True),
                                                                               (4.0, 'race', 'race', 2, False, FINISH), (1e9, 'race', 'race', 2, False, RESULT)]
 SCRIPTS = {'whole': SCRIPT, 'race': SCRIPT[-1:], 'split': [(1e9, 'race', 'race', 2, 'split')], 'menus': MENUS}
+
+
+def in_language(page, session):
+    """As the bridge does it: the app says which language it wants."""
+    try:
+        wanted = json.loads((session / 'input.json').read_text()).get('language')
+    except (OSError, ValueError):
+        wanted = None
+    return german.page(page) if wanted == 'de' else page
 
 
 def publish(assets, session, seconds, condition='day', script=SCRIPT):
@@ -424,7 +434,7 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
                  'published_monotonic_ns': now, 'sample_monotonic_ns': sample[1] if sample else now, 'physics_period_ms': 30,
                  'status': status, 'mode': mode or 'framebuffer', 'running': True, 'is_attract': False, 'is_split_screen': False,
                  'race_flags': 1, 'camera_mode': view, 'track_id': track, 'scene_epoch': 'authored-scene', 'cull_back_faces': True,
-                 'error': None, 'asset_error': None, 'hidden_instance_ids': [], 'menu': page[0] if page else None}
+                 'error': None, 'asset_error': None, 'hidden_instance_ids': [], 'menu': in_language(page[0], session) if page else None}
         if mode:
             number = int(elapsed * 30)
             race = status in ('race', 'paused')

@@ -54,6 +54,10 @@ The independent 100 Hz input worker observes full held-key state and monotonical
 
 Canonical keys include arrows, enter, escape, space, tab, backspace, left/right shift, control, alt, letters, digits and F1–F12. `return`, `shift`, `ctrl` and `alt` aliases are normalized. A guarded ISR-table compare-and-swap fallback is available only with explicit `--allow-isr-input`; it is disabled by default and unnecessary with the custom normal keyboard endpoint.
 
+An app that draws the menus and instruments itself says so with `own_instruments`. `"language": "de"` asks for German pages. They are written in English and translated as a whole just before publication, in `german.py`.
+
+For such an app the bridge also takes entries out of the original's menus that lead nowhere on a Mac: the CD player, the detail level, network games and serial cables. `menu_cleanup.py` changes a few bytes of the running copy in the emulator's memory, never a file. `PUT /api/v1/memory/{address}` with `If-Match` writes only where the expected bytes stand, so another version of the game keeps its menus.
+
 ## Assets, menus and pause
 
 A stable real race starts a new asset epoch using track/condition/detail, loaded model/grid pointers and the transition from menus/attract state. One atomic 16 MiB capture is written into a fresh cache directory. A separate low-priority child runs the existing textured world and car extractors; input and framebuffer service continue. Both scene descriptors and capture hashes must validate before the paths are published. A new epoch never reuses stale assets merely because its track number matches.
@@ -66,7 +70,7 @@ During a single-player Rally race, a missed camera update with a responsive brid
 
 With HD scenery enabled the launcher passes `--hd-split` to the Rally bridge.
 The native batch must contain two distinct, bounded camera records in slots
-0 and 1. Both views use 200 grid rows. The game supplies the followed cars,
+0 and 1. Both have the option for half of the 400 rows. The game supplies the followed cars,
 poses, effects and HUD. On a layout change the bridge retires the old roster
 and overlay before enabling a new pair. It checks the declared two-to-six
 car roster against the asset snapshot and exported meshes. Single-player

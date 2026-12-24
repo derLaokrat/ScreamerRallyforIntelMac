@@ -102,6 +102,14 @@ class Pages(unittest.TestCase):
         self.assertEqual([row["value"] for row in page["rows"]], ["Manual", "High", "10", "Rookie", "On", "Off", "On", "Off", "Show"])
         self.assertEqual(page["selected"], 8)
 
+    def test_settings_without_the_detail_level(self):
+        for selected, shown in ((0, 0), (2, 1), (8, 7)):
+            reader = menu.Menus(Layout)
+            reader.tidy = True
+            page = Game(0x48846, 0x34).local(8, selected).put(0x13B074, 1, 2, 3, 0, 1, 1, 1, 1).read(reader)
+            self.assertNotIn("Detail level", text(page))
+            self.assertEqual((len(page["rows"]), page["selected"]), (8, shown))
+
     def test_high_scores(self):
         game = Game(0x48C8D, 0x130).local(0xD8, 4).local(0x110, 1).put(0x13B094, 0, 2, 1, 4)
         table = menu.TOTAL_TIMES + 2*0x20D0 + 1*0x4B0 + 1*menu.RECORD_SIZE
@@ -154,6 +162,11 @@ class Pages(unittest.TestCase):
         game = Game(0x42801, 0x28).local(-28, 1)
         self.assertEqual(game.read()["selected"], 1)
         self.assertEqual(game.put(menu.STEPS, 2).read()["screen"], "picture")
+
+    def test_a_game_for_two_only_passes_its_menu(self):
+        reader = menu.Menus(Layout)
+        reader.tidy = True
+        self.assertEqual(Game(0x42801, 0x28).local(-28, 0).read(reader)["screen"], "picture")
 
     def test_everything_else_keeps_the_original_picture(self):
         for game in (Game(0x46D01, 0x40), Game(0x41AFC, 0x15C).put(menu.MAIN, 9), Game(0x47E30, 0x100).local(0xD0, 3).put(0x13B058, 5),

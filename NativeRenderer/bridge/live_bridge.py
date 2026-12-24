@@ -62,7 +62,9 @@ MENU_LOADS=2.           # a page stays this long while the original changes over
 STILL_AFTER_NS=80_000_000    # a race takes a step every 30 ms
 CAPTURE_TRIES=60        # four a second, because reading all of the memory slows the game down
 TIDY_TRIES=20
-SPLIT_ROWS=200
+# 2379B: a view with this option has half of its 400 rows, less two for the line between them.
+OPTIONS,HALF,VIEW_ROWS=0xAE0,0x20,400
+SPLIT_ROWS=VIEW_ROWS//2-2
 
 
 def pair_owner(first,second):
@@ -72,9 +74,9 @@ def pair_owner(first,second):
 
 
 def split_projection(camera,view):
-    # Each 640 x 200 grid occupies 240 display lines. The vertical principal
+    # Half of the 400 rows occupies 240 display lines. The vertical principal
     # point uses the same SetView truncation as the main and rear grids.
-    camera.update(source_view=view,projection_source="Rally stacked 200-row grid",
+    camera.update(source_view=view,projection_source="Rally stacked 198-row grid",
                   projection=dict(width=640,height=240,fx=256.,fy=307.2,
                                   cx=319.,cy=int(SPLIT_ROWS*.65)*1.2,near=128.))
     return camera
@@ -181,7 +183,7 @@ class PoseFeed:
                 result.extend(self.effects.ranges())
             result += self.visibility.ranges(self.owner)
             if self.second_owner:
-                result.extend([(self.owner+HEIGHT,4),(self.second_owner+HEIGHT,4),
+                result.extend([(self.owner+HEIGHT,4),(self.owner+OPTIONS,4),(self.second_owner+HEIGHT,4),
                                (self.second_owner+CAMERA_STRUCTURE_OFFSET,MIRROR_SIZE)])
             elif self.mirror is not None:
                 result.extend(self.mirror.ranges())
@@ -198,12 +200,13 @@ class PoseFeed:
         """Use one frame-wait batch for both cameras, followed cars and poses."""
         other=self.second_owner
         if not other or not self.mirror:return None
-        if any(struct.unpack("<I",data[owner+HEIGHT])[0]!=SPLIT_ROWS for owner in (self.owner,other)):
-            return None
         raw=data[other+CAMERA_STRUCTURE_OFFSET]
+        followed,options,mode=struct.unpack_from("<3I",raw,FOLLOWED-CAMERA_STRUCTURE_OFFSET)
+        if (any(struct.unpack("<I",data[owner+HEIGHT])[0]!=VIEW_ROWS for owner in (self.owner,other))
+                or not options&struct.unpack("<I",data[self.owner+OPTIONS])[0]&HALF):
+            return None
         angles=struct.unpack_from("<3i",raw)
         position=struct.unpack_from("<3i",raw,12)
-        followed,mode=struct.unpack_from("<I4xI",raw,FOLLOWED-CAMERA_STRUCTURE_OFFSET)
         primary=struct.unpack("<I",data[self.owner+FOLLOWED])[0]
         if (mode>6 or value["camera_mode"]>6 or primary==followed or
                 any(abs(angle)>2048*1024 for angle in angles)):
@@ -639,7 +642,8 @@ class Session:
         attract=bool(pose.get("flags",0)&0x80)
         if phase=="race" and attract:phase="attract"
         if phase=="race" and age>.15:phase="paused"
-        split=bool(pose.get("flags",0)&SPLIT_SCREEN)
+        # The menus after such a race still have its flag.
+        split=pose.get("status")=="race" and bool(pose["flags"]&SPLIT_SCREEN)
         pair_ready=(split and phase=="race" and pose.get("second_camera") and self.overlay_raw is not None
                     and self.overlay_metadata and self.overlay_metadata.get("complete") is True
                     and not self.last_error and not self.jobs.error)
@@ -701,8 +705,7 @@ class Session:
             self.menu_sample=now
         elif 0<self.menu_sample-value["sample_monotonic_ns"]<100_000_000:value["sample_monotonic_ns"]=self.menu_sample
         if self.input.language=="de":
-            value.update(menu=menu and german.page(menu),race_hud=value["race_hud"] and german.instruments(value["race_hud"]),
-                         renderer_notice=german.notice(value["renderer_notice"]))
+            value.update(menu=menu and german.page(menu),renderer_notice=german.notice(value["renderer_notice"]))
         # These flags only allow the renderer to leave its last presentation
         # untouched. Never renew the timestamp, assets or HUD of a stale pose.
         waiting_for_race=(not ready and pose.get("status")=="race" and self.api.frame_sync

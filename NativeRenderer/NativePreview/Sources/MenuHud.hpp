@@ -50,14 +50,23 @@ inline const RaceHud::Fonts &fonts(){
     static const auto letters=[](std::vector<std::string> words){
         for(char c=' ';c<='~';c++)words.push_back(std::string(1,c));
         for(const char *more:{"–","−","…","’"})words.push_back(more);
+        if(RaceHud::german)for(const char *more:{"ä","ö","ü","Ä","Ö","Ü","ß"})words.push_back(more);
         return words;
     };
     static const auto capitals=[]{std::vector<std::string> all;for(char c='A';c<='Z';c++)all.push_back(std::string(1,c));all.push_back("–");return all;};
     // Whole words look better than single letters, so the large ones are known by name.
+    // The bridge translates its pages (german.py).
+    static const auto either=[](const std::vector<std::string> &english,const std::vector<std::string> &german,std::vector<std::string> same){
+        const auto &own=RaceHud::german?german:english;same.insert(same.end(),own.begin(),own.end());return same;
+    };
     static const std::vector<std::string> tokens[StyleCount]={
-        letters({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","League","Congratulations","Better luck next time","Standings",
-                 "Setup","Multiplayer","Pause","Result","China","Canada","Italy","Arizona","Sweden","Wales","Stadium","Motrail","Skendell","Kino","Sonell","Shield"}),
-        letters({}),{"China","Canada","Italy","Arizona","Sweden","Wales","Stadium","1st","2nd","3rd","4th","5th","6th"},
+        letters(either({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","League","Congratulations","Better luck next time","Standings",
+                        "Setup","Multiplayer","Result","Canada","Italy","Sweden","Stadium"},
+                       {"Hauptmenü","Dein Name","Strecke","Auto","Getriebe","Einstellungen","Bestzeiten","Liga","Glückwunsch","Nächstes Mal mehr Glück","Zwischenstand",
+                        "Abstimmung","Zu mehreren","Ergebnis","Kanada","Italien","Schweden","Stadion"},
+                       {"Pause","China","Arizona","Wales","Motrail","Skendell","Kino","Sonell","Shield"})),
+        letters({}),either({"Canada","Italy","Sweden","Stadium","1st","2nd","3rd","4th","5th","6th"},
+                           {"Kanada","Italien","Schweden","Stadion","Platz 1","Platz 2","Platz 3","Platz 4","Platz 5","Platz 6"},{"China","Arizona","Wales"}),
         letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),capitals(),capitals()};
     static const RaceHud::Fonts set={faces,tokens,StyleCount};
     return set;
@@ -156,9 +165,12 @@ public:
         if(all.empty())return 0;
         const int lines=((int)all.size()+columns-1)/columns;
         const bool levels=std::any_of(all.begin(),all.end(),[](const Fact &f){return f.level>=0;});
-        const float step=levels?104:86,column=(width-56)/columns,tall=lines*step+30;
+        const float step=levels?104:86,room=width-56,tall=lines*step+30;
+        // Two equal columns, unless something in the first needs more than its half.
+        float column=room/columns;
+        if(columns==2)for(size_t n=0;n<all.size();n+=2)column=std::max(column,std::min(length(all[n].value,Data)+30,room-160));
         box(x,y,width,tall,26,ink(tone));
-        for(size_t n=0;n<all.size();n++)figure(all[n],x+32+(n%columns)*column,y+18+(n/columns)*step,column-24);
+        for(size_t n=0;n<all.size();n++)figure(all[n],x+32+(n%columns)*column,y+18+(n/columns)*step,(n%columns?room-column:column)-24);
         return tall;
     }
     void figure(const Fact &fact,float x,float y,float width,Color c=white()){
@@ -222,7 +234,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     }
     if(v.screen=="finish"){
         // The place, or the time of a race against the clock.
-        const bool place=!v.title.empty() && !std::isdigit((unsigned char)v.title.back());
+        const bool place=!v.title.empty() && v.title.find(':')==std::string::npos;
         const float wide=600,tall=place?372:284,x=.5f*(w-wide),y=.40f*h-.5f*tall,each=(wide-60)/std::max<size_t>(v.facts.size(),1);
         s.box(x,y,wide,tall,32,ink(.56f));
         s.text(.5f*w,y+58,v.over,Over,white(.92f),.5f);

@@ -625,7 +625,7 @@ int main() {
     assert(paired.rearHidden.count("scene:2")&&paired.rearHidden.count("fx:3:0")&&!paired.hiddenInstanceIds.count("scene:2"));
     // Both cameras must use the stacked projection. A mirror, partial HUD
     // or missing second view can never become a full-screen primary camera.
-    NSDictionary *grid=@{@"width":@640,@"height":@240,@"fx":@256,@"fy":@307.2,@"cx":@319,@"cy":@156,@"near":@128};
+    NSDictionary *grid=@{@"width":@640,@"height":@240,@"fx":@256,@"fy":@307.2,@"cx":@319,@"cy":@153.6,@"near":@128};
     NSMutableDictionary *one=[primary mutableCopy],*two=[rearCamera mutableCopy];
     one[@"projection"]=grid;one[@"source_view"]=@"player_one";
     two[@"projection"]=grid;two[@"source_view"]=@"player_two";two[@"camera_mode"]=@5;
