@@ -47,7 +47,7 @@ jobs:
       - name: Add small pictures to the log, for readers who cannot open the archive
         run: |
           cd "$RUNNER_TEMP/renderer"
-          { ls layers/*/full-*/wide.png layers/*/hidden-*/wide.png layers/*/wall-*/wide.png layers/backdrop/*/wide.png layers/instruments/*/wide.png layers/wheels/*/wide.png
+          { ls layers/*/full-*/wide.png layers/*/hidden-*/wide.png layers/*/wall-*/wide.png layers/packs/*/wide.png layers/backdrop/*/wide.png layers/instruments/*/wide.png layers/wheels/*/wide.png
             ls strict/menus/*.png | awk 'NR % 2 == 0'
             for shots in strict/*/; do ls "$shots"*native.png | tail -1; done; } 2>/dev/null | while read -r picture; do
             sips -Z 800 -s format jpeg -s formatOptions 75 "$picture" --out "$RUNNER_TEMP/small.jpg" > /dev/null

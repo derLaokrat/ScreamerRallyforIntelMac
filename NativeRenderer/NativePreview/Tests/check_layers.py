@@ -8,9 +8,9 @@ reflection. An authored car with the same quirks is rendered from several sides,
 with and without the layer in question, and the pictures are compared. A wall
 right beside the camera has to reach the edge of a wide picture. A second part
 checks that the painted panoramas meet the ground of the original backdrop,
-a third one that the app's own instruments show the values of a race, and a
-last one that a car with flat wheels gets round ones, with wells around them.
-No game data is involved.
+a third one that the app's own instruments show the values of a race, the next
+one that a car with flat wheels gets round ones, with wells around them, and a
+last one that a private pack can bring larger pictures. No game data is involved.
 Needs a Mac with a Metal device, but no window.
 """
 import argparse
@@ -39,6 +39,7 @@ PANES = {'windshield': (0, [(200, 400, -180), (-200, 400, -215), (-220, 250, -38
 VIEWS = {'behind': (150, 420, 1500), 'far': (500, 500, 4200), 'front': (-350, 380, -1400), 'side': (1500, 350, 500),
          'flat': (700, 300, 2600), 'above': (-900, 600, -900)}
 SKY, GROUND = (80, 120, 230), (40, 150, 40)
+ENLARGED, WRONG_SIZE = 'e' * 64, 'f' * 64
 HOT = (255, 74, 36)
 RACE = {'lap': 2, 'laps': 3, 'cars': 6, 'place': 4, 'lap_time': 41.264, 'total_time': 113.58, 'best_lap': 72.316, 'best_total': None,
         'speed_kmh': 154.2, 'engine': .74, 'gear': 3, 'sectors': None, 'leader': 'scene:157', 'replay': False,
@@ -50,12 +51,12 @@ RACES = {'race': {}, 'messages': {'engine': .93, 'place': 1, 'messages': {'count
          'camera': {'camera': 'External', 'instruments': False}}
 
 
-def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False, wall=False):
+def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False, wall=False, picture=None):
     """A road, lowered on demand, and things that have to stay in front of the car."""
     mesh = Mesh()
     # Only a course with a picture to repaint gets a painted panorama.
     paving = mesh.texture(folder, 'textures/road.png', (64, 64), lambda x, y: (115, 115, 115, 255),
-                          china_digest('Road') if track == 2 else None) if paved else -1
+                          china_digest('Road') if track == 2 else picture) if paved else -1
     mesh.quad([(-half, road, 9000), (half, road, 9000), (half, road, -9000), (-half, road, -9000)], color=(1, 1, 1, 1) if paved else (.45, .45, .45, 1))
     mesh.batch(0, texture=paving)
     if obstacles:
@@ -268,6 +269,30 @@ def check_backdrop(picture):
     return {'edge': edge, 'ground_share': round(green, 3)}
 
 
+def packs(folder):
+    """Authored pictures in the place of private ones: a green road, and orange panes."""
+    larger = folder / 'RallyWorldHD'
+    larger.mkdir()
+    for digest, size in ((ENLARGED, 256), (WRONG_SIZE, 128)):       # for a road of 64 by 64
+        png(folder / 'road.png', size, size, lambda x, y: (50, 170, 50, 255))
+        subprocess.run(['sips', '-s', 'format', 'jpeg', str(folder / 'road.png'), '--out', str(larger / f'{digest}.jpg')],
+                       check=True, stdout=subprocess.DEVNULL)
+    cars = folder / 'RallyCarsHD'
+    cars.mkdir()
+    # The second picture of the car above are its panes, 16 by 16.
+    (cars / f'{1:064x}.rgba').write_bytes(bytes((250, 120, 0, 230)) * 128 * 128)
+    return larger, cars
+
+
+def check_packs(enlarged, wrong_size):
+    share = lambda picture, rows, columns, test: sum(test(picture[y * WIDTH + x]) for y in rows for x in columns) / (len(rows) * len(columns))
+    road, pane = (range(640, 700, 3), range(100, 1180, 7)), (range(405, 450, 3), range(610, 700, 5))
+    green, orange = (lambda c: c[1] > c[0] + 25 and c[1] > c[2] + 25), (lambda c: c[0] > c[2] + 40 and c[1] < c[0])
+    found = {'road': share(enlarged, *road, green), 'road of another size': share(wrong_size, *road, green), 'panes': share(enlarged, *pane, orange)}
+    good = found['road'] > .98 and found['road of another size'] == 0 and found['panes'] > .9
+    return found, [] if good else [f'packs: {found}']
+
+
 def check_instruments(name, race, picture, without):
     """The values have to be where they belong, and nothing else may change."""
     at = lambda x, y: round(y * HEIGHT / 1080) * WIDTH + round(x * WIDTH / 1920)
@@ -399,6 +424,17 @@ def main():
     report['wheels'], found = check_wheels(views['side'], Picture(paths['side']))
     problems += found
     print('wheels', json.dumps(report['wheels']), flush=True)
+    seen, paths = look(VIEWS['behind'], (0, 150, 0)), {}
+    for digest in (ENLARGED, WRONG_SIZE):
+        world(assets / f'road-{digest[0]}', track=5, paved=True, picture=digest)
+        paths[digest] = fixture(out / 'packs' / digest[0], assets, f'road-{digest[0]}', 'full', seen)
+    private = packs(out)
+    subprocess.run([str(binary), str(shader), '--hd-tracks', '--hd-cars', *map(str, paths.values())], check=True)
+    report['packs'], found = check_packs(*(Picture(paths[digest]) for digest in (ENLARGED, WRONG_SIZE)))
+    problems += found
+    print('packs', json.dumps(report['packs']), flush=True)
+    for folder in private:
+        shutil.rmtree(folder)
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     shutil.rmtree(out / 'Fonts')
     shutil.rmtree(out / 'RallyTracksHD')

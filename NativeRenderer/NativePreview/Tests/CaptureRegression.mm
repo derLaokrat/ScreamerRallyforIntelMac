@@ -104,8 +104,9 @@ int main(int argc, const char **argv) {
             if (argc < 3) throw std::runtime_error("Expected World.metal and prepared fixtures");
             PreviewRenderer *renderer = nil;
             for (int i = 2; i < argc; i++) @autoreleasepool {
-                if (std::string(argv[i]) == "--hd-tracks") {
-                    hdTracksRequested = true;
+                const std::string option = argv[i];
+                if (option == "--hd-tracks" || option == "--hd-cars") {
+                    (option == "--hd-tracks" ? hdTracksRequested : hdCarsRequested) = true;
                     continue;
                 }
                 NSString *path = @(argv[i]);
