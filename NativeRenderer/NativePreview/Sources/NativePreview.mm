@@ -2272,8 +2272,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             // two-sided rendering without disabling culling for the rest of a material.
             [e setCullMode:worldCullMode(s.cullBackFaces,b.doubleSided)];
             // Walls reach up to the eye. Cut off half a meter before it, as in the
-            // original, a wide picture shows at its edge what is behind them.
-            const bool closeWalls=isRally && s.extendedDistance && b.instance<0 && !b.blend && !b.alphaTest;
+            // original, a wide picture shows at its edge what is behind them. The
+            // cameras beside the course may stand close behind something, though.
+            const bool closeWalls=isRally && s.extendedDistance && viewMode!=1 && b.instance<0 && !b.blend && !b.alphaTest;
             [e setDepthClipMode:closeWalls?MTLDepthClipModeClamp:MTLDepthClipModeClip];
             auto palette=s.paletteTables.find(texture);
             if(b.grain>=0){
