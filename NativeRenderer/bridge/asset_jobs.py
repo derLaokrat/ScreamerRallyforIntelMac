@@ -79,7 +79,7 @@ class AssetJobs:
             scene_data=validate_scene(scene, self.current["ram_hash"])
             car_data = validate_scene(cars, self.current["ram_hash"])
             expected=self.current.get("roster",6)
-            if not 2<=expected<=6 or len(car_data.get("dynamic_instances", []))!=expected:
+            if not 1<=expected<=6 or len(car_data.get("dynamic_instances", []))!=expected:
                 raise ValueError("Captured race roster changed during asset extraction")
             self.ready = {"epoch":epoch,"scene":str(scene),"cars":str(cars),
                           "world_scene":str(scene),"cars_scene":str(cars),"ram_sha256":self.current["ram_hash"]}

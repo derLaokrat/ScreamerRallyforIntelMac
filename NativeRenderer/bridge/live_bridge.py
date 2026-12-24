@@ -29,6 +29,8 @@ from asset_jobs import AssetJobs, ShowJob, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
 from live_mirror import LiveMirror, FOLLOWED, HEIGHT, MODE, MIRROR_SIZE
 from live_display import DISPLAY_MAX_AGE_NS, fresh_display
+import german
+import menu_cleanup
 import menu_state
 import original_draw_distance
 import race_hud
@@ -59,6 +61,7 @@ COUNTDOWN_SHOWN=3.      # seconds of a race in which its loading page may still 
 MENU_LOADS=2.           # a page stays this long while the original changes over or loads
 STILL_AFTER_NS=80_000_000    # a race takes a step every 30 ms
 CAPTURE_TRIES=60        # four a second, because reading all of the memory slows the game down
+TIDY_TRIES=20
 SPLIT_ROWS=200
 
 
@@ -420,10 +423,10 @@ class PoseFeed:
         second=value.get("second_owner")
         split=bool(memory.rd32(memory.link(LINK["flags"],4))&SPLIT_SCREEN)
         if split!=bool(second):raise NotReady("Race layout changed during capture")
-        # A race against the clock has the player's car and that of the ghost.
-        fewer=split or bool(value["flags"]&race_result.CLOCK)
+        # Against the clock there is only the ghost, and nobody in a free run.
+        fewer=split or bool(value["flags"]&(race_hud.UNRANKED|race_hud.SECTORS))
         expected=value["car_count"] if fewer else 6
-        if not 2<=expected<=6 or len(cars)!=expected:
+        if not 1+split<=expected<=6 or len(cars)!=expected:
             raise NotReady("Race has not finished loading its car roster")
         if fewer:memory.metadata["rally_split_roster"]=expected
         owner=memory.pointer(memory.link(VIEW_CAMERAS,4));camera_address=owner+CAMERA_STRUCTURE_OFFSET
@@ -463,6 +466,7 @@ class Session:
         self.shown=(None,0.);self.menu_sample=0
         # The last known menu, and when a frame was complete or had anything new.
         self.page=None;self.finished=self.moved=0
+        self.tidy_tries=0
         self.assets=None;self.race_epoch=None;self.scene_key=None;self.previous_phase="loading"
         self.scene_owner=None;self.scene_cache_generation=None;self.capture_pending=False
         self.previous_attract=True
@@ -486,11 +490,23 @@ class Session:
             if stat.st_size>1024*1024:raise SnapshotError("Live layout exceeds1MiB")
             layout=Layout(json.loads(self.args.layout.read_text()))
             self.layout,self.feed=layout,PoseFeed(self.api,layout,allow_split=getattr(self.args,"hd_split",False))
-            self.keyboard.memory=layout
+            self.keyboard.memory=layout;self.tidy_tries=0
             self.layout_signature=signature;self.scene_key=self.race_epoch=None;self.assets=None
             self.scene_owner=self.scene_cache_generation=None;self.capture_pending=False
         except FileNotFoundError:
             pass
+
+    def tidy_menus(self):
+        """Once, as soon as the app draws the menus: take out what leads nowhere."""
+        if self.feed.menus.tidy or self.tidy_tries>=TIDY_TRIES or not self.input.own_instruments:return
+        self.tidy_tries+=1
+        try:
+            self.feed.menus.tidy=menu_cleanup.apply(self.api,self.layout)
+            if not self.feed.menus.tidy:
+                self.tidy_tries=TIDY_TRIES
+                print("Another version of the game: its menus stay complete",flush=True)
+        except (OSError,ValueError) as error:
+            if self.tidy_tries==TIDY_TRIES:print(f"The menus stay complete: {error}",flush=True)
 
     def unseen_scenery(self,now):
         """The mirror rectangle while the app draws the rest of a race itself.
@@ -684,6 +700,9 @@ class Session:
             value.update(self.stage(menu,now),sample_monotonic_ns=now)
             self.menu_sample=now
         elif 0<self.menu_sample-value["sample_monotonic_ns"]<100_000_000:value["sample_monotonic_ns"]=self.menu_sample
+        if self.input.language=="de":
+            value.update(menu=menu and german.page(menu),race_hud=value["race_hud"] and german.instruments(value["race_hud"]),
+                         renderer_notice=german.notice(value["renderer_notice"]))
         # These flags only allow the renderer to leave its last presentation
         # untouched. Never renew the timestamp, assets or HUD of a stale pose.
         waiting_for_race=(not ready and pose.get("status")=="race" and self.api.frame_sync
@@ -809,6 +828,7 @@ class Session:
                     if self.feed:
                         pose=self.read_pose()
                         self.handle_pose(pose,now)
+                        self.tidy_menus()
                 except NotReady:
                     if self.feed and self.feed.cache_generation!=self.scene_cache_generation:
                         self.assets=None

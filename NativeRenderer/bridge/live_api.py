@@ -59,6 +59,19 @@ class LiveAPI:
             raise SnapshotError("Short guest-memory read")
         return body
 
+    def replace(self, address, expected, data):
+        """Write where exactly the expected bytes stand. The emulator compares and writes in one step."""
+        if not isinstance(address, int) or address < 0 or not 0 < len(data) == len(expected) <= 4096 or address+len(data) > 16*1024*1024:
+            raise SnapshotError("Guest write is outside its bounds")
+        try:
+            self.request("PUT", f"/api/v1/memory/{address}", bytes(data), limit=65536, timeout=2,
+                         headers={"Content-Type": "application/octet-stream", "If-Match": base64.b64encode(expected).decode()})
+        except urllib.error.HTTPError as error:
+            if error.code == 412:
+                return False
+            raise
+        return True
+
     def marker(self, clock_address, pending_address, helper, translate_link):
         body, _ = self.request("GET", f"/api/v1/memory/{clock_address}/8",
                                headers={"Accept": "application/json"}, limit=65536)

@@ -70,7 +70,8 @@ The native batch must contain two distinct, bounded camera records in slots
 poses, effects and HUD. On a layout change the bridge retires the old roster
 and overlay before enabling a new pair. It checks the declared two-to-six
 car roster against the asset snapshot and exported meshes. Single-player
-captures still require six cars.
+captures require six cars, or two in a race against the clock: the ghost waits
+outside the render list until there is a lap to compare with.
 
 Metal draws two independently projected, forward-facing views and composes
 the shared overlay once. Each camera has its own car visibility and horizon.

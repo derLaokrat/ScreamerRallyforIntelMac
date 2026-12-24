@@ -45,11 +45,13 @@ MODES = (("arcade", "Arcade", "One race against five opponents"),
          ("clock", "Time attack", "Alone against the clock"),
          ("players", "Multiplayer", "Against a friend: one screen, a network or a serial cable"),
          ("gear", "Settings", "Gearbox, laps, opponents, sound and high scores"))
+TWO_PLAYERS = ("players", "Two players", "Two cars on a split screen")      # what is left of it, see menu_cleanup.py
 LAPS = ("1 lap", "3 laps", "5 laps", "10 laps")
 SETTINGS = (("Transmission", ("Automatic", "Manual")), ("Detail level", ("Low", "Medium", "High")),
             ("Laps", ("1", "3", "5", "10")), ("Arcade opponents", ("Rookie", "Normal", "Pro")),
             ("Multiplayer opponents", ("Off", "On")), ("Ghost car in time attack", ("On", "Off")),
             ("Damage", ("Off", "On")), ("Music", ("On", "Off")))
+DETAIL_LEVEL = 1                # its place among them
 SETUPS = ("Standard", "Custom 1", "Custom 2", "Custom 3", "Custom 4")
 # What the setup of a car consists of, with the place of its value in the record.
 PARTS = (("Handling", 0), ("Brakes", 5), ("Tire type", 2), ("Tire pressure", 1), ("Front suspension", 3), ("Rear suspension", 4))
@@ -97,6 +99,7 @@ class Menus:
     def __init__(self, layout):
         self.layout = layout
         self.records = ()       # the tables that the last picture showed
+        self.tidy = False       # menu_cleanup.py has taken some entries out
 
     def link(self, address, size=4):
         return self.layout.link(address, size)
@@ -157,8 +160,9 @@ class Menus:
         return TRACKS[check(self.value(0x13B058), len(TRACKS))]
 
     def main(self):
+        modes = [TWO_PLAYERS if self.tidy and mode[0] == TWO_PLAYERS[0] else mode for mode in MODES]
         return dict(title="Main menu", track=self.course()[1], night=True, selected=check(self.value(MAIN), len(MODES)),
-                    cards=[dict(icon=icon, text=text, note=note) for icon, text, note in MODES],
+                    cards=[dict(icon=icon, text=text, note=note) for icon, text, note in modes],
                     hints=[SIDEWAYS, SELECT, BACK])
 
     def name(self):
@@ -223,8 +227,12 @@ class Menus:
 
     def settings(self):
         rows = [dict(text=label, value=choices[check(self.value(0x13B074+4*n), len(choices))]) for n, (label, choices) in enumerate(SETTINGS)]
-        return dict(title="Settings", track=self.course()[1], night=True, rows=rows + [dict(text="High scores", value="Show")],
-                    selected=check(self.local(8), len(rows)+1), hints=[CHOOSE, ("enter", "Change"), BACK])
+        rows.append(dict(text="High scores", value="Show"))
+        chosen = check(self.local(8), len(rows))
+        if self.tidy:
+            del rows[DETAIL_LEVEL]
+            chosen -= chosen > DETAIL_LEVEL
+        return dict(title="Settings", track=self.course()[1], night=True, rows=rows, selected=chosen, hints=[CHOOSE, ("enter", "Change"), BACK])
 
     def scores(self):
         kind, mode, laps, place = (check(self.value(0x13B094+4*n), count) for n, count in enumerate((2, 3, 4, 7)))
@@ -326,8 +334,8 @@ class Menus:
                     hints=[("left", "right", "Change"), ("enter", "Done")] if editing else [("arrows", "Choose"), ("enter", "Change"), BACK])
 
     def multiplayer(self):
-        if self.value(STEPS):
-            return None
+        if self.tidy or self.value(STEPS):
+            return None         # it is only passed on the way to the names
         return dict(title="Multiplayer", track=self.course()[1], night=True, selected=check(self.local(-28), 3),
                     rows=[dict(text="Split screen"), dict(text="Network game"), dict(text="Serial cable")], hints=[CHOOSE, SELECT, BACK])
 
