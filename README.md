@@ -13,7 +13,12 @@ This is a fork of [ScreamerTrilogy](https://github.com/ronaldmannak/ScreamerTril
 
 Extras in Upgraded:
 
-- **HD scenery, interface and anti-aliasing**, a checkbox in the start window that is off at first. It brings new scenery artwork for all seven tracks, a sharper cockpit and HUD, and smoother edges.
+- **HD scenery, interface and anti-aliasing**, a checkbox in the start window that is off at first. It brings:
+  - new landscapes behind all seven tracks, painted to match the country they stand for
+  - walls and grounds with a finer grain: asphalt, gravel, grass, snow, masonry, rock and wood are lit by the sun, and it gets darker where a wall meets the ground
+  - instruments, race messages, menus and results in one plain look, set in [Manrope](https://github.com/sharanda/manrope), over the whole width of the screen and with the colored arrows of the original
+  - cars with round wheels, wheel wells and softer sheet metal
+  - smoother edges
 - **Conditions**, a menu during a race: Day (⌘1), Night (⌘2) and Fog (⌘3). They only change the look, not the handling.
 - **Rendering**, a menu for the resolution and for switching to the original picture.
 
@@ -51,12 +56,14 @@ Your files stay untouched. The imported copy, your saves and your settings live 
 - **Engine for Intel:** DOSBox Staging with its fast Intel recompiler and the same frame synchronization the renderer relies on. See the [engine notes](NativeRenderer/Tools/Engine/README.md#intel-macs).
 - **Faster 3dfx emulation:** the emulated card no longer draws scenery that nobody sees, and draws the rest faster. See [Rally speed](NativeRenderer/Tools/Engine/README.md#rally-speed).
 - **Metal on Intel and AMD graphics:** textures and shaders that also work without an Apple GPU.
+- **A new look for Upgraded:** the landscapes, walls, grounds, menus, instruments and car bodies described above. The artwork in this repository contains no pictures from the game, see the [artwork notes](NativeRenderer/RallyArtwork/PROMPTS.md).
+- **Wide pictures without gaps:** walls right beside the camera reach the edge of the screen, where the original cuts them off.
 - **Import straight from the CD image:** see the [importer notes](NativeRenderer/Importer/README.md).
 - **One command from source to disk image**, also used by the GitHub workflow.
 
 ## Status
 
-Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: the renderer draws a made-up race in a window, by day, at night, in fog and in split screen, and the pictures of the emulated 3dfx card are compared pixel by pixel. That Mac only has a virtual graphics card, so a real one can still behave differently.
+Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: the renderer draws a made-up race in a window, by day, at night, in fog and in split screen, followed by the menus and the results, and the pictures of the emulated 3dfx card are compared pixel by pixel. That Mac only has a virtual graphics card, so a real one can still behave differently.
 
 Real races have been run with the Intel engine and the app's background services on Linux, at about 32 of the 33 steps per second on two processor cores.
 

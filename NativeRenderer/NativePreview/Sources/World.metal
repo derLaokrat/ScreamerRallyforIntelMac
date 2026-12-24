@@ -469,7 +469,9 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
     float3 color=original.rgb;
     const float finer=float(chartInfo.z),strength=chartInfo.w?.35f:1.f;
     float3 low=base.sample(atlas,uv,level(1.5f+finer)).rgb;
-    float3 sharp=color+clamp((color-low)*.46f,-.11f,.11f);
+    // An enlarged picture has sharp edges of its own.
+    const float crisp=finer>0.f?.25f:1.f;
+    float3 sharp=color+crisp*clamp((color-low)*.46f,-.11f,.11f);
     float brightness=luminanceChina(low);
     // Return to the authored border on tiled surfaces. Neighboring assets
     // can have different crops, rotations and lighting.
@@ -488,7 +490,7 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         float4 mean=.25f*(left+right+top+bottom);
         float contrast=max(length(left.rgb-right.rgb),length(top.rgb-bottom.rgb));
         float mask=smoothstep(.015f,.12f,contrast)*(1.f-smoothstep(.32f,.73f,contrast));
-        float3 edge=clamp(.52f*(color-mean.rgb),-.064f,.064f);
+        float3 edge=crisp*clamp(.52f*(color-mean.rgb),-.064f,.064f);
         float green=smoothstep(.008f,.076f,low.g-max(low.r*.87f,low.b));
         float2 wall=float2(1,chartInfo.y),organic=float2(0,chartInfo.y);
         float3 grit=chinaTile(ground,wall,uv)-chinaTile(ground,wall,uv,3.4f);
@@ -613,7 +615,7 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         hd=mix(stones*(tint+.04f)/float3(.76f,.625f,.49f),sharp,.12f);
     }else if(role==18){
         // Retain the original wording on the player's machine.
-        hd=color+clamp(.8f*(color-low),-.14f,.14f);
+        hd=color+crisp*clamp(.8f*(color-low),-.14f,.14f);
     }
     output.write(float4(mix(color,hd,weight),original.a),gid);
 }

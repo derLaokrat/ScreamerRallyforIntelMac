@@ -83,7 +83,7 @@ The geometry suite also checks the [CPU stall limits](../../bridge/README.md#cpu
 
 ### Cars, instruments and landscapes
 
-`check_layers.py --output FRESH_FOLDER` draws authored pictures on a GPU without a window: the painting order of a car from six sides, the ground below each panorama, the app's own race instruments with known values, and a car whose flat wheels have to become round ones with wells around them. Compile `CarShape.cpp` as C++17 and run it without a display for the shape alone. `GroundMap.cpp` works the same way and checks the map that puts shade where walls meet the ground.
+`check_layers.py --output FRESH_FOLDER` draws authored pictures on a GPU without a window: the painting order of a car from six sides, a wall right beside the camera, the ground below each panorama, the app's own race instruments with known values, and a car whose flat wheels have to become round ones with wells around them. Compile `CarShape.cpp` as C++17 and run it without a display for the shape alone. `GroundMap.cpp` works the same way and checks the map that puts shade where walls meet the ground.
 
 ### Frame timing
 
