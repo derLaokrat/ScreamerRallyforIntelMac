@@ -1940,7 +1940,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 replacement->state->skyTexture=loadSky(*replacement->state,sky);
                 if(!replacement->state->skyTexture)throw std::runtime_error("Cannot load weather sky");
             }
-            [replacement warmUp];
+            if(!getenv("PROBE_NO_WARMUP"))[replacement warmUp];
             const double took=(nowSeconds()-began)*1000;
             dispatch_async(dispatch_get_main_queue(),^{
                 PreviewRenderer *r=weakSelf;if(!r)return;
@@ -1966,7 +1966,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:320 height:180 mipmapped:NO];
     d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;
     id<MTLTexture> picture=[state->device newTextureWithDescriptor:d];
+    const double began=nowSeconds();
     if(picture)[[self encodeTo:picture drawable:nil] waitUntilCompleted];
+    fprintf(stderr,"PROBE warm-up took %.0f ms\n",(nowSeconds()-began)*1000);
     // Nobody may give up this renderer before the last handler is through.
     for(int n=0;n<3;n++)dispatch_semaphore_wait(state->inFlight,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     for(int n=0;n<3;n++)dispatch_semaphore_signal(state->inFlight);
@@ -2131,6 +2133,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     const bool adaptive=s.hdAAActive && (s.livePath?s.liveNative && latest.mode=="race":true);
     double zoom=1;
     if(adaptive){std::lock_guard<std::mutex> guard(s.metricsLock);zoom=s.sceneScale.scale();}
+    if(adaptive && getenv("PROBE_TOGGLE"))zoom=SceneScale::steps[(int)(nowSeconds()*4)%4];
     s.shownScale=zoom;
     const double sceneWidth=round(target.width*zoom),sceneHeight=round(target.height*zoom);
     const float2 sceneShare={(float)(sceneWidth/target.width),(float)(sceneHeight/target.height)};
@@ -2717,11 +2720,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             State &ss=*strongSelf->state;std::lock_guard<std::mutex> guard(ss.metricsLock);
             if (completed.status==MTLCommandBufferStatusCompleted && completed.GPUEndTime>=completed.GPUStartTime){
                 const double took=(completed.GPUEndTime-completed.GPUStartTime)*1000;
+                if(took>150)fprintf(stderr,"PROBE %.2f picture took %.0f ms, scale %.1f, live %d\n",nowSeconds()-ss.started,took,zoom,drawable!=nil);
                 ss.gpuMs.add(took);figures->card=took;
                 if(adapting)ss.sceneScale.took(took,zoom,completed.GPUEndTime);
             }
             figures->encode=encoded;
-            if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors==1)fprintf(stderr,"Metal frame failed: %s\n",ss.lastGpuError.UTF8String);
+            if(completed.status==MTLCommandBufferStatusError){ss.gpuErrors++;ss.lastGpuError=completed.error.localizedDescription;if(ss.gpuErrors<4)fprintf(stderr,"PROBE %.2f Metal frame failed after %.0f ms, scale %.1f, live %d: %s\n",nowSeconds()-ss.started,(completed.GPUEndTime-completed.GPUStartTime)*1000,zoom,drawable!=nil,ss.lastGpuError.UTF8String);
                 // After repeated faults macOS ignores everything this process asks of the card.
                 if(++ss.gpuErrorsInARow==60){leaveDriverNote();dispatch_async(dispatch_get_main_queue(),^{
                     PreviewRenderer *r=weakSelf;if(r&&!r->state->startupError)r->state->startupError=

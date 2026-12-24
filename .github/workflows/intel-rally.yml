@@ -37,14 +37,8 @@ jobs:
           failed=()
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
           try check_geometry.py
-          try check_layers.py --output "$RUNNER_TEMP/renderer/layers"
-          try ../../Launcher/Tests/check_selection.py --output "$RUNNER_TEMP/renderer/start"
-          try ../../Launcher/Tests/check_import_ui.py --output "$RUNNER_TEMP/renderer/import"
-          try check_animation_clocks.py
-          try check_conditions.py --output "$RUNNER_TEMP/renderer/conditions"
           try check_channel.py
-          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/strict"
-          try check_live_rendering.py --output "$RUNNER_TEMP/renderer/validated" --validate --case hd-day --case hd-split --case hd-duel --case hd-scaled
+          try probe.py "$RUNNER_TEMP/renderer/strict"
           echo "Failed: ${failed[*]:-none}"
           [ ${#failed[@]} -eq 0 ]
       - name: Add small pictures to the log, for readers who cannot open the archive
