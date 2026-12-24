@@ -248,8 +248,11 @@ def check_cars(shots):
 
 
 def check_wall(picture):
-    """The original cuts half a meter before the eye. That showed what is behind the wall."""
-    edge = [picture[y * WIDTH + x] for y in range(20, HEIGHT - 20) for x in (WIDTH - 40, WIDTH - 3)]
+    """The original cuts half a meter before the eye. That showed what is behind the wall.
+
+    In this left-handed world, a larger x lies to the left.
+    """
+    edge = [picture[y * WIDTH + x] for y in range(20, HEIGHT - 20) for x in (3, 40, 150)]
     return round(sum(b > 60 and b > r + 40 and b > g + 40 for r, g, b in edge) / len(edge), 3)
 
 
