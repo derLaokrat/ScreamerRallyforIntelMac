@@ -637,13 +637,10 @@ static float3 menuSpline(texture2d<float> art,sampler wrap,float2 uv,float lod) 
 }
 static float3 menuPainting(texture2d<float> art,sampler wrap,constant MenuPainting &p,float2 at,float aspect) {
     if(p.look.w<=0.f)return float3(.045f,.053f,.069f);
-    float2 uv;
-    if(p.part.z>=aspect)uv=float2(.5f+(at.x-.5f)*aspect/p.part.z,p.part.x+at.y*p.part.y);
-    else {
-        const float share=p.part.z/aspect;
-        uv=float2(at.x,p.part.x+p.part.y*((1.f-share)*p.part.w+at.y*share));
-    }
-    uv.x+=p.look.z;
+    // The screen shows most of the painting and moves slowly from one side to
+    // the other. It never reaches the edges, which do not fit each other.
+    const float2 share=.93f*float2(min(1.f,aspect/p.part.z),min(1.f,p.part.z/aspect));
+    const float2 uv=float2(.5f+(at.x-.5f)*share.x+.48f*(1.f-share.x)*p.look.z,p.part.x+p.part.y*((1.f-share.y)*p.part.w+at.y*share.y));
     const float light=p.look.x*(.62f+.38f*smoothstep(0.f,.55f,at.x))*(.70f+.30f*(1.f-smoothstep(.62f,1.02f,at.y)))*(.86f+.14f*smoothstep(-.05f,.35f,at.y));
     return menuSpline(art,wrap,uv,p.look.y)*light;
 }

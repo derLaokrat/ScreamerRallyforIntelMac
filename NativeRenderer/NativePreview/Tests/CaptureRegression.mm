@@ -50,6 +50,7 @@ static void renderCapture(PreviewRenderer *renderer, NSString *path, LiveFrame f
     desc.storageMode = uploadStorage(s.device);  // Intel Macs have no shared textures
     desc.usage = MTLTextureUsageRenderTarget;
     id<MTLTexture> target = [s.device newTextureWithDescriptor:desc];
+    s.race.canvas.glyphs = nil;  // no letters for another size
     double deadline = nowSeconds() + 10;
     do {
         frame.sampleAt = frame.publishedAt = frame.pose.t = nowSeconds();

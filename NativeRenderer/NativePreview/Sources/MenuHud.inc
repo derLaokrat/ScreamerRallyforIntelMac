@@ -56,7 +56,7 @@ static std::optional<MenuHud::Values> menuFromJSON(id value) {
     if(NSDictionary *table=j[@"table"];[table isKindOfClass:NSDictionary.class]){
         MenuHud::Table t;t.selected=(int)number(table[@"selected"],-1,63,-1);
         for(NSArray *row in list(table[@"rows"],32,NSArray.class)){
-            std::array<std::string,4> cells;NSArray *items=list(row,4,NSString.class);
+            std::array<std::string,5> cells;NSArray *items=list(row,5,NSString.class);
             for(NSUInteger n=0;n<items.count;n++)cells[n]=text(items[n]);
             t.rows.push_back(cells);
         }
@@ -76,7 +76,7 @@ static std::optional<MenuHud::Values> menuFromJSON(id value) {
 }
 
 // Match the structures of the same names in World.metal.
-struct MenuPainting { float4 part,look; };      // rows of the painting and its shape; brightness, softness, drift, 0 without one
+struct MenuPainting { float4 part,look; };      // rows of the painting and its shape; brightness, softness, drift from -1 to 1, 0 without one
 struct MenuBackdrop { float4 view;MenuPainting now,before; };      // aspect of the screen, share of the new painting
 struct MenuPicture { float4 rect,part;float4 round; };
 
@@ -124,8 +124,8 @@ struct MenuPages {
         const float share=before.art?(float)std::clamp((nowSeconds()-changed)/.35,0.,1.):1.f;
         if(share>=1)before={};
         MenuBackdrop u={(float4){width/height,share,0,0},now.painting,before.painting};
-        // A full turn of the panorama takes a quarter of an hour.
-        const float drift=(float)fmod(nowSeconds()/900,1.);
+        // From one side to the other and back in five minutes.
+        const float drift=(float)sin(nowSeconds()*2*M_PI/300);
         u.now.look.z=u.before.look.z=drift;
         if(!now.art)u.now.look.w=0;
         if(!before.art)u.before.look.w=0;

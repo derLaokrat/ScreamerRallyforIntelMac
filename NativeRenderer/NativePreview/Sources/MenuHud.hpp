@@ -17,7 +17,7 @@ struct Card { std::string icon,text,note; };
 struct Hint { std::vector<std::string> keys; std::string text; };
 struct Dialog { std::string text; std::vector<std::string> options; int selected=0; };
 struct Grid { int cursor=0,typed=0; std::array<std::string,3> letters; };
-struct Table { std::vector<std::array<std::string,4>> rows; int selected=-1; };
+struct Table { std::vector<std::array<std::string,5>> rows; int selected=-1; };     // number, name, car, time, points
 struct Values {
     std::string screen,title,over;
     std::vector<Card> cards;
@@ -193,11 +193,14 @@ public:
     }
 };
 
+// These pages lie over a race, which stays in sight.
+inline bool overRace(const std::string &screen){return screen=="pause" || screen=="finish" || screen=="result";}
+
 inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float height){
     Sketch s(sheet,width,height);
     const float w=s.w,h=s.h,right=w-margin,foot=h-68;
     Page page;
-    const bool pause=v.screen=="pause";
+    const bool pause=v.screen=="pause",result=v.screen=="result";
 
     if(v.screen=="loading"){
         s.text(margin+4,h-250,v.over,Over,white(.9f));
@@ -217,6 +220,21 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         s.hints(v.hints,margin,foot);
         page.quads=s.p.finish();return page;
     }
+    if(v.screen=="finish"){
+        // The place, or the time of a race against the clock.
+        const bool place=!v.title.empty() && !std::isdigit((unsigned char)v.title.back());
+        const float wide=600,tall=place?372:284,x=.5f*(w-wide),y=.40f*h-.5f*tall,each=(wide-60)/std::max<size_t>(v.facts.size(),1);
+        s.box(x,y,wide,tall,32,ink(.56f));
+        s.text(.5f*w,y+58,v.over,Over,white(.92f),.5f);
+        s.text(.5f*w,y+(place?196:146),v.title,place?Big:Title,white(),.5f);
+        s.line(x+44,y+tall-122,x+wide-44,y+tall-122,2,white(.20f));
+        for(size_t n=0;n<v.facts.size();n++){
+            const float middle=x+30+(n+.5f)*each;
+            s.text(middle,y+tall-78,v.facts[n].label,Label,white(.80f),.5f);s.text(middle,y+tall-42,v.facts[n].value,Data,white(),.5f);
+        }
+        page.quads=s.p.finish();return page;
+    }
+    if(result)s.box(-4,-4,w+8,h+8,0,ink(.36f));
 
     // ---- where we are
     if(!v.over.empty())s.text(margin+3,112,v.over,Over,white(.9f));
@@ -298,18 +316,21 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         }
     }
     if(v.table){
-        const auto &t=*v.table;const float y0=v.choices.empty()?top:top+124,step=64;
-        const int all=(int)t.rows.size(),fits=std::max(1,(int)((foot-60-y0-24)/step)),shown=std::min(all,fits);
+        const auto &t=*v.table;const float y0=v.choices.empty()||result?top:top+124,step=result?58:64;
+        const int all=(int)t.rows.size(),fits=std::max(1,(int)((foot-(result?180:60)-y0-24)/step)),shown=std::min(all,fits);
         const int first=std::clamp(t.selected-shown/2,0,std::max(0,all-shown));
         const float wide=v.facts.empty()?w-2*margin:w-2*margin-column-24;
-        s.box(margin,y0,wide,shown*step+24,26,ink(tone));
+        const bool points=std::any_of(t.rows.begin(),t.rows.end(),[](const auto &row){return !row[4].empty();});
+        const float last=margin+wide-42,timed=last-(points?150:0);
+        if(shown)s.box(margin,y0,wide,shown*step+24,26,ink(tone));
         for(int n=0;n<shown;n++){
             const auto &row=t.rows[first+n];const float y=y0+12+(n+.5f)*step;const bool chosen=first+n==t.selected;
             if(chosen)s.box(margin+12,y-.5f*step+3,wide-24,step-6,17,hot());
             s.centred(margin+72,y,row[0],RowValue,white(chosen?1:.72f),1);
             s.centred(margin+112,y,row[1],Name,white());
-            s.centred(margin+.46f*wide,y,row[2],RowValue,white(chosen?1:.82f));
-            s.centred(margin+wide-42,y,row[3],RowValue,white(),1);
+            s.centred(margin+(points?.36f:.46f)*wide,y,row[2],RowValue,white(chosen?1:.82f));
+            s.centred(timed,y,row[3],RowValue,white(),1);
+            if(points)s.centred(last,y,row[4],RowValue,white(),1);
         }
         if(all>shown){
             const float x=margin+wide+12,tall=shown*step+24-32,part=tall*shown/all;
@@ -317,8 +338,8 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         }
     }
     if(!v.choices.empty()){
-        // Above a table these are its headings, elsewhere they are what to do next.
-        if(v.table)s.strip(v.choices,v.choice,v.at,margin,top,w-2*margin,70);
+        // Above a list of scores these are its headings, elsewhere they are what to do next.
+        if(v.table && !result)s.strip(v.choices,v.choice,v.at,margin,top,w-2*margin,70);
         else s.strip(v.choices,v.choice,v.at,margin,foot-150,std::min(w-2*margin,360.f*v.choices.size()));
     }
     s.hints(v.hints,margin,foot);

@@ -897,6 +897,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.frameWidth=[fb[@"width"] unsignedIntegerValue];frame.frameHeight=[fb[@"height"] unsignedIntegerValue];frame.frameStride=[fb[@"stride"] unsignedIntegerValue];
         frame.frameSequence=fb[@"sequence"]?[fb[@"sequence"] unsignedLongLongValue]:frame.seq;
     }
+    if(frame.rally)frame.menu=menuFromJSON(j[@"menu"]);
     NSDictionary *hud=j[@"hud"];
     if([hud isKindOfClass:NSDictionary.class]&&([hud[@"complete"] boolValue]||[hud[@"primary_hud_validated"] boolValue])){
         NSArray *rects=hud[@"rects"]?:@[];
@@ -923,12 +924,13 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         }
         NSNumber *revision=hud[@"layer_revision"]?:hud[@"sequence"];
         frame.hudSequence=revision?[revision unsignedLongLongValue]:frame.frameSequence;
-        if([hud[@"instruments"] isEqual:@NO])frame.raceHud=raceHudFromJSON(j[@"race_hud"],frame.raceLeader);
-        bool anyOverlay=!frame.hud.empty()||!frame.hudLayers.empty()||frame.raceHud;
+        // Then the app writes over the race: its instruments, or the results after the finish.
+        const bool own=[hud[@"instruments"] isEqual:@NO];
+        if(own)frame.raceHud=raceHudFromJSON(j[@"race_hud"],frame.raceLeader);
+        bool anyOverlay=!frame.hud.empty()||!frame.hudLayers.empty()||frame.raceHud||(own&&frame.menu);
         frame.hudComplete=[hud[@"complete"] boolValue]&&anyOverlay;
         frame.hudPrimaryValidated=[hud[@"primary_hud_validated"] boolValue]&&anyOverlay;
     }
-    if(frame.rally)frame.menu=menuFromJSON(j[@"menu"]);
     NSDictionary *camera=j[@"camera"];
     const bool rally=frame.rally &&
                      [j[@"is_split_screen"] isEqual:@NO] && [j[@"is_attract"] isEqual:@NO] &&
@@ -1124,6 +1126,7 @@ struct State {
     NSData *lastLiveData=nil; // owned by the serial poller
     std::mutex liveLock;
     std::deque<LiveFrame> liveFrames;
+    std::string liveParseProblem;
     uint64_t liveParseErrors=0,liveStates=0,inputSeq=0,framebufferSeq=UINT64_MAX;
     NSMutableSet<NSString *> *pressedKeys;
     NSMutableDictionary<NSNumber *,NSString *> *pressedCodes;
@@ -1691,7 +1694,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if(!s.liveFrames.empty()&&frame.sampleAt==s.liveFrames.back().sampleAt)s.liveFrames.back()=std::move(frame);
         else s.liveFrames.push_back(std::move(frame));
         while(s.liveFrames.size()>8)s.liveFrames.pop_front();s.liveStates++;
-    }catch(const std::exception &){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;}
+    }catch(const std::exception &error){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;s.liveParseProblem=error.what();}
 }
 - (void)publishInput {
     State &s=*state;if(!s.livePath||!s.inputPath||!s.liveEpoch.length)return;
@@ -1761,7 +1764,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         if(!texture)throw std::runtime_error("Failed to allocate framebuffer");
         [texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:pixels bytesPerRow:row];
         publish(texture);
-    }catch(const std::exception &){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;}
+    }catch(const std::exception &error){std::lock_guard<std::mutex> guard(s.liveLock);s.liveParseErrors++;s.liveParseProblem=error.what();}
 }
 - (void)requestPainting:(const MenuHud::Values &)menu {
     // Decoding one takes a while. The last one stays until the next is ready.
@@ -1961,11 +1964,11 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                                 !s.livePath || s.liveNative,s.liveSceneOnly,target.width,target.height);
     s.hdInterfaceActive=plan.interface && s.livePath && s.framebufferTexture &&
         (s.liveNative ? s.hdOverlay!=nil : s.hdMenu!=nil);
-    // A page over a race is its pause. A loading page gives way to the race.
+    // Its pause and its results lie over a race. A loading page gives way to it.
     const bool pages=s.livePath && latest.menu && !s.originalView && s.race.ready() && s.pages.ready();
     const bool stage=pages && s.liveNative && latest.mode=="stage";
     s.pagesActive=pages && (stage || !s.liveNative);
-    const bool pausing=pages && s.liveNative && latest.menu->screen=="pause";
+    const bool pausing=pages && s.liveNative && MenuHud::overRace(latest.menu->screen);
     s.hdAAActive=false;
     id<MTLTexture> worldTarget=target;
     if(plan.antialias && s.hdResolve){
@@ -2658,7 +2661,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"menu_pages"]=@{@"ready":@(s.pages.ready()),@"active":@(s.pagesActive),@"parts_drawn":@(s.pages.parts),@"paintings":@(s.pages.paintings),@"glyph_sheets":@(s.pages.canvas.builds)};
     result[@"sky_active"]=@(s.skyActive);result[@"hud_alpha_layers"]=@(s.hudTextures.count);result[@"backface_culling"]=@(s.cullBackFaces);result[@"game_aspect_ratio"]=s.renderHeight?@((double)s.renderWidth/s.renderHeight):@0;
     result[@"original_game_view_selected"]=@(s.originalView);result[@"partial_hud_opt_in"]=@(s.allowPartialHud);result[@"hud_coverage"]=s.liveNative&&s.livePartialHud?@"primary-instruments-only":@"complete-or-not-active";result[@"gpu_errors"]=@(s.gpuErrors);if(s.lastGpuError)result[@"last_gpu_error"]=s.lastGpuError;result[@"render_width"]=@(s.renderWidth);result[@"render_height"]=@(s.renderHeight);result[@"render_4k_selected"]=@(s.render4K);result[@"widescreen_selected"]=@(s.widescreen);result[@"extended_distance_selected"]=@(s.extendedDistance);result[@"active_far_plane"]=@(s.activeFarPlane);if(s.drawableWidth){result[@"drawable_width"]=@(s.drawableWidth);result[@"drawable_height"]=@(s.drawableHeight);}
-    if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
+    if(s.livePath){std::lock_guard<std::mutex> liveGuard(s.liveLock);result[@"live_states"]=@(s.liveStates);result[@"live_parse_errors"]=@(s.liveParseErrors);if(s.liveParseErrors)result[@"last_live_parse_error"]=[NSString stringWithUTF8String:s.liveParseProblem.c_str()]?:@"";result[@"live_state_age_ms"]=@(s.liveAge*1000);result[@"live_pose_age_ms"]=@(s.livePoseAge*1000);result[@"interpolation_delay_ms"]=@(s.liveDelay*1000);result[@"diagnostic_live_scene_only"]=@(s.liveSceneOnly);result[@"presentation_mode"]=s.liveNative?(s.liveSceneOnly?@"native-scene-only-diagnostic":@"native-world-with-original-HUD"):@"original-framebuffer-fallback";result[@"input_published_sequence"]=@(s.inputSeq);result[@"car_pose_source"]=@"live atomic game snapshots; id+model guards; delayed position/quaternion interpolation";result[@"physics_execution"]=@"external DOSBox game runtime; renderer never advances physics";}
     if(s.diagnosticCapture){result[@"diagnostic_capture_replay"]=@YES;result[@"physics_execution"]=@"none: immutable captured pose used for diagnostic comparison";}
     result[@"camera_hold_callbacks"]=@(s.cameraHolds);
     result[@"feed_hold_callbacks"]=@(s.feedHolds);

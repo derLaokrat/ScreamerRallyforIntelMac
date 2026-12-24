@@ -30,6 +30,7 @@ class Turntable(unittest.TestCase):
             self.assertTrue(all(3 <= min(part) and max(part) < count['vertices'] and len(part) % 3 == 0 for part in used))
             self.assertEqual(sum(map(len, used)), count['indices']-3)
             self.assertEqual({item['id'] for item in scene['effect_instances']}, {'table:0', 'shadow:0'})
+            self.assertTrue(all(0 <= item['model'] < 4096 for item in scene['effect_instances']))      # more than that, the app refuses
             picture = scene['textures'][1]
             pixels = (folder / picture['rgba_file']).read_bytes()
             self.assertEqual(len(pixels), 4*picture['width']*picture['height'])

@@ -21,7 +21,7 @@ from original_3dfx import RawAssets, archive_entry, png, require, write_array
 from rally import EXE_SHA256, export_night_cars, sha
 
 CARS = 5
-MODEL = 7000            # any numbers do, as long as cars and poses agree on them
+MODEL = 4000            # any numbers do that the app takes for a model, as long as cars and poses agree on them
 FIRST, APART = 0x10000, 0x1000
 COLORS = {0x173f9c: 0xedc, 0x173fa0: 0xedc, 0x173fa4: 0}
 

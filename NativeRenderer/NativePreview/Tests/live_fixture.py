@@ -380,8 +380,12 @@ def pages():
 
 
 PAUSE = {'screen': 'pause', 'title': 'Pause', 'rows': [{'text': text} for text in menu_state.PAUSE], 'selected': 1, 'hints': [menu_state.CHOOSE, menu_state.SELECT]}
-MENUS = [(4.0, 'menu', 'framebuffer', 0, False, page) for page in pages()] + [(6.0, 'race', 'race', 2, False), (4.0, 'race', 'race', 2, True, PAUSE),
-                                                                              (1e9, 'race', 'race', 2, True)]
+FINISH = {'screen': 'finish', 'title': '1st', 'over': 'Congratulations!', 'facts': [{'label': 'Total time', 'value': '3:24.81'}, {'label': 'Best lap', 'value': '1:06.40'}]}
+RESULT = {'screen': 'result', 'title': 'Result', 'over': 'Championship, Arizona', 'track': 5, 'night': False, 'choices': [{'text': 'Replay'}, {'text': 'Continue'}], 'choice': 1,
+          'table': {'rows': [[str(n + 1), 'ABC', menu_state.CARS[n % 5][0], menu_state.clock(204.81 + 2.3 * n), f'{(10, 6, 3, 1, 0, 0)[n]} pts'] for n in range(6)], 'selected': 0},
+          'facts': [{'label': 'Place', 'value': '1st of 6'}, *FINISH['facts']], 'hints': [menu_state.SIDEWAYS, menu_state.SELECT]}
+MENUS = [(4.0, 'menu', 'framebuffer', 0, False, page) for page in pages()] + [(6.0, 'race', 'race', 2, False), (4.0, 'race', 'race', 2, True, PAUSE), (3.0, 'race', 'race', 2, True),
+                                                                              (4.0, 'race', 'race', 2, False, FINISH), (1e9, 'race', 'race', 2, False, RESULT)]
 SCRIPTS = {'whole': SCRIPT, 'race': SCRIPT[-1:], 'split': [(1e9, 'race', 'race', 2, 'split')], 'menus': MENUS}
 
 
@@ -444,6 +448,8 @@ def publish(assets, session, seconds, condition='day', script=SCRIPT):
                          assets={'epoch': 'authored-scene', 'condition_variants': variants, **paths('cars', 'sky.png')},
                          hud={'schema': 'screamer-hud/v2', 'complete': True, 'layer_revision': 1, 'layers': layers,
                               'rects': [{'x': 161, 'y': 34, 'width': 320, 'height': 84, 'anchor': 'center'}] if mirror else []})
+            if page and page[0]['screen'] != 'pause':
+                state['hud'].update(instruments=False, layers=[])       # the results replace the original overlay
             if view == 1:
                 state['hidden_instance_ids'] = ['scene:157', 'shadow:0']
             if mirror:

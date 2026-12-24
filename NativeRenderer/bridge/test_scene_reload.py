@@ -25,7 +25,7 @@ def cached_feed():
                 'guest_address':0x400000,'billboard':False}]
     feed.owner=0x500000;feed.camera_address=feed.owner+0xa64
     feed.epoch_key=(2,0,2,6,0x600000,0x610000)
-    values={address:bytes(size) for address,size in feed.ranges()}
+    values={address:bytes(size) for address,size in feed.ranges()+feed.results.ranges()}
     values[a['helper']]=b'\x50\xa1'+struct.pack('<I',a['pending'])+bytes.fromhex('83f8037cf658c3')
     values[a['pending']]=struct.pack('<I',4)
     values[a['clocks']]=struct.pack('<2f',1,1.1)

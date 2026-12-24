@@ -32,6 +32,7 @@ from live_display import DISPLAY_MAX_AGE_NS, fresh_display
 import menu_state
 import original_draw_distance
 import race_hud
+import race_result
 import show_stage
 import sky_state
 from hud_layers import HudPublisher, MIRROR
@@ -141,7 +142,7 @@ class PoseFeed:
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
         self.effects=None;self.car_layout={};self.cars=[];self.camera_address=None;self.owner=None
-        self.menus=menu_state.Menus(layout)
+        self.menus=menu_state.Menus(layout);self.results=race_result.Results(layout)
         self.lap_lengths=[]
         self.visibility=ViewVisibility(RAM_SIZE)
         self.mirror=None
@@ -182,7 +183,7 @@ class PoseFeed:
         result += sky_state.ranges(self.layout)
         result += original_draw_distance.ranges(self.layout,'screamerrally')
         result += race_hud.ranges(self.layout)
-        if self.last_phase!="race":result += self.menus.ranges()
+        result += self.menus.ranges() if self.last_phase!="race" else self.results.ranges()
         # Two readers may start at the same address. The longer range serves both.
         longest={}
         for address,size in result:longest[address]=max(size,longest.get(address,0))
@@ -222,7 +223,7 @@ class PoseFeed:
 
     def read(self):
         self.attempts+=1
-        before=now_ns();ranges=self.ranges()
+        before=now_ns();ranges=self.ranges();racing=self.last_phase=="race"
         try:
             if self.api.native_batch is not False:
                 try:
@@ -336,7 +337,10 @@ class PoseFeed:
             self.invalidate();value["cache_generation"]=self.cache_generation
             return value
         value["camera_mode"]=struct.unpack("<I",data[self.owner+0xAE4])[0]
-        value["race_hud"]=race_hud.read(self.layout,data,data[a["cars"]],car_count,flags_value,value["camera_mode"],self.lap_lengths)
+        # After the finish the results take the place of the instruments.
+        if racing:value["menu"]=self.results.read(data,data[a["cars"]],car_count,flags_value)
+        if not value["menu"]:
+            value["race_hud"]=race_hud.read(self.layout,data,data[a["cars"]],car_count,flags_value,value["camera_mode"],self.lap_lengths)
         camera_data=data[self.camera_address]
         angles=struct.unpack_from("<3i",camera_data);position=struct.unpack_from("<3i",camera_data,12)
         if any(abs(angle)>2048*1024 for angle in angles):raise NotReady("Camera state is changing")
@@ -553,12 +557,13 @@ class Session:
         now=now_ns();status=pose.get("status");menu=pose.get("menu")
         changes={}
         if status=="race":
-            if not pose.get("race_hud") or pose["flags"]&(SPLIT_SCREEN|0x80):return
+            if not (pose.get("race_hud") or menu) or pose["flags"]&(SPLIT_SCREEN|0x80):return
             state=self.feed.idle()
             if isinstance(state,dict):menu=state;self.finished=now
             elif not menu:return
-            elif now-self.finished>150_000_000:
-                # Restart and exit leave the pause for a while without any frames.
+            elif now-self.finished>(150_000_000 if menu["screen"]=="pause" else 600_000_000):
+                # Restart and exit leave the pause for a while without any frames,
+                # and so does what follows the results.
                 menu=menu_state.loading(dict(track=pose.get("track_id")))
                 changes=dict(status="menu",camera=None,race_hud=None)
         elif status=="menu":
@@ -618,7 +623,8 @@ class Session:
         self.presenting=ready and not split
         # The app replaces the original overlay only while it asks for that, and
         # only with values: without them everything stays in the picture.
-        own_instruments=bool(self.input.own_instruments and not split and pose.get("race_hud"))
+        # The results after the finish count as such values, too.
+        own_instruments=bool(self.input.own_instruments and not split and (pose.get("race_hud") or pose.get("menu")))
         # The same for the menus. Films, the demonstration and pages that nobody
         # has decoded appear as they are, in a frame of their own.
         menu=None
@@ -626,7 +632,7 @@ class Session:
             if pose.get("status")=="race" and not attract:
                 # The countdown hides that the HD view may still be on its way.
                 # The app leaves this page as soon as it can show the race.
-                menu=pose.get("menu") if phase=="race" else None
+                menu=pose.get("menu") if phase=="race" and (ready or pose.get("race_hud")) else None
                 if not menu and 0<=pose.get("real_clock",-1)<COUNTDOWN_SHOWN and not self.jobs.error:
                     menu=menu_state.loading(dict(track=pose.get("track_id")))
             elif phase in ("menu","loading","attract"):menu=pose.get("menu") or menu_state.picture()
@@ -690,7 +696,7 @@ class Session:
             value["hud"]=self.hud_publisher.publish(self.overlay_raw,self.overlay_metadata,
                 mirror_enabled=not split and pose.get("mirror_enabled",False),
                 camera_mode=pose.get("camera_mode"),edge_anchors=not split,instruments=not own_instruments,
-                replay=bool(own_instruments and pose["race_hud"]["replay"]))
+                replay=bool(own_instruments and pose.get("race_hud") and pose["race_hud"]["replay"]))
         return value
 
     def input_loop(self):
