@@ -90,6 +90,7 @@ def main():
         code, report, log = run(binary, name, output, args.validate)
         keys = ('presentation_mode', 'native_split_active', 'native_world_frames', 'original_fallback_frames', 'gpu_errors',
                 'last_gpu_error', 'presented_fps', 'gpu_p95_ms', 'live_parse_errors', 'last_live_parse_error', 'hd_terrain_batches', 'hd_scenery_textures',
+                'hd_grains', 'hd_ground_map', 'hd_scene_load_ms',
                 'hd_sky_active', 'display_scheduler', 'render_width', 'render_height', 'menu_pages')
         print(f'== {name}: exit {code}', {k: report[k] for k in keys if k in report}, flush=True)
         problem = ('exit code' if code else 'nil argument' if 'STRICT: nil' in log else

@@ -696,7 +696,7 @@ class Session:
             value["hud"]=self.hud_publisher.publish(self.overlay_raw,self.overlay_metadata,
                 mirror_enabled=not split and pose.get("mirror_enabled",False),
                 camera_mode=pose.get("camera_mode"),edge_anchors=not split,instruments=not own_instruments,
-                replay=bool(own_instruments and pose.get("race_hud") and pose["race_hud"]["replay"]))
+                replay=bool(own_instruments and pose.get("race_hud") and pose["race_hud"]["replay"] and not pose["race_hud"]["camera"]))
         return value
 
     def input_loop(self):

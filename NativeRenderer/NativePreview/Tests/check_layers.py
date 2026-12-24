@@ -46,7 +46,8 @@ RACE = {'lap': 2, 'laps': 3, 'cars': 6, 'place': 4, 'lap_time': 41.264, 'total_t
         'messages': {'countdown': None, 'turn': None, 'gap': None, 'new_best_lap': False, 'wrong_way': False}}
 RACES = {'race': {}, 'messages': {'engine': .93, 'place': 1, 'messages': {'countdown': None, 'turn': 3, 'gap': -2.48, 'new_best_lap': True, 'wrong_way': True}},
          'clock': {'place': None, 'cars': 1, 'course': [], 'leader': None, 'sectors': [{'time': 12.31, 'best': 12.5}, {'time': None, 'best': 14.98}]*2,
-                   'messages': {'countdown': 2, 'turn': 4, 'gap': 1.36, 'new_best_lap': False, 'wrong_way': False}}}
+                   'messages': {'countdown': 2, 'turn': 4, 'gap': 1.36, 'new_best_lap': False, 'wrong_way': False}},
+         'camera': {'camera': 'External', 'instruments': False}}
 
 
 def world(folder, title='Screamer Rally: captured original track', track=1, road=0, half=6000, obstacles=False, paved=False, wall=False):
@@ -277,6 +278,12 @@ def check_instruments(name, race, picture, without):
         found[what] = round(value, 4)
         if not low <= value <= high:
             problems.append(f'{what} {value:.4f}')
+    if race.get('camera'):      # of a replay, from beside the course
+        name_of_camera = area(48, 936, 168, 96)
+        expect('camera', share(name_of_camera, white), .02, .3)
+        rest = set(range(0, WIDTH * HEIGHT, 7)) - set(area(40, 928, 200, 112))
+        expect('untouched', sum(not differ(picture[place], without[place], 2) for place in rest) / len(rest), 1)
+        return found, [f'{name}: {problem}' for problem in problems]
     dial, turn = (1726, 886), lambda part: math.radians(135 + 270 * part)
     ring = lambda part: at(dial[0] + 117 * math.cos(turn(part)), dial[1] + 117 * math.sin(turn(part)))
     expect('engine', share([ring(part / 50) for part in range(1, int(race['engine'] * 50) - 1)], hot if race['engine'] >= .8 else white), 1)

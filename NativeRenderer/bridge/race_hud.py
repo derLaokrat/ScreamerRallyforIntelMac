@@ -36,6 +36,10 @@ OUT_OF_RACE = 1         # the original hides its instruments for such a car
 QUIET = 0x10
 COUNTDOWN = 4           # three, two, one, go: a second each
 TURNS = 5               # left, right, hard left, hard right, two ways
+# The original writes these names below a replay. It hides the instruments
+# while the cameras beside the course follow the car.
+EXTERNAL = 1
+CAMERAS = {EXTERNAL: "External", 2: "In-car", 3: "Back", 4: "Bonnet", 6: "Near"}
 
 
 def ranges(layout):
@@ -74,12 +78,12 @@ def read(layout, data, cars, car_count, flags, camera_mode, lengths):
     Races over a network keep the original overlay as well, because it writes
     the names of the players into the picture.
     """
-    if flags & (SPLIT_SCREEN | ATTRACT | NETWORK) or camera_mode == 1 or not 1 <= car_count <= 8:
+    if flags & (SPLIT_SCREEN | ATTRACT | NETWORK) or not 1 <= car_count <= 8:
         return None
     number = lambda name: struct.unpack_from("<I", data[layout.link(LINK[name], 4)])[0]
     real = lambda name: struct.unpack_from("<f", data[layout.link(LINK[name], 4)])[0]
-    viewed, laps = number("viewed"), number("laps")
-    if viewed >= car_count or not 1 <= laps <= 99:
+    viewed, laps, replay = number("viewed"), number("laps"), number("replay") != 0
+    if viewed >= car_count or not 1 <= laps <= 99 or camera_mode == EXTERNAL and not replay:
         return None
     whole = lambda car, offset: struct.unpack_from("<i", cars, car*CAR_SIZE + offset)[0]
     value = lambda car, offset: struct.unpack_from("<f", cars, car*CAR_SIZE + offset)[0]
@@ -104,13 +108,13 @@ def read(layout, data, cars, car_count, flags, camera_mode, lengths):
         course.append(dict(share=share % 1 if share > 0 else 0., laps=share, own=car == viewed,
                            metres=(distance-value(viewed, DISTANCE))/UNITS_PER_METRE))
     leader = next((car for car in range(car_count) if car != viewed and whole(car, PLACE) == 1), None) if ranked else None
-    replay = number("replay") != 0
     return dict(lap=min(max(whole(viewed, LAPS_DONE), 0)+1, laps), laps=laps, cars=car_count,
                 place=place if ranked else None, lap_time=lap_time, total_time=total,
                 best_lap=record("best_lap"), best_total=record("best_total"),
                 speed_kmh=abs(speed)*KMH, engine=min(max(revs/limit, 0.), 1.), revs=revs, gear=gear,
                 sectors=sectors(layout, data) if flags & SECTORS else None, course=course,
                 leader=None if leader is None else f"scene:{whole(leader, BODY)}", replay=replay,
+                camera=CAMERAS.get(camera_mode) if replay else None, instruments=camera_mode != EXTERNAL,
                 messages=messages(layout, data, flags, number, real, value(viewed, DIRECTION)))
 
 

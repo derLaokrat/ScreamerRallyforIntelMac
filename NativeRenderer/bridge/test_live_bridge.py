@@ -482,7 +482,7 @@ class StateRegressionTests(unittest.TestCase):
         s=self.session
         s.overlay_raw=b'paired'
         s.overlay_metadata=dict(s.frame,complete=True)
-        values=dict(place=2,replay=False)
+        values=dict(place=2,replay=False,camera=None)
         pose=dict(self.pose,race_hud=values)
         with patch("live_bridge.now_ns",return_value=1_020_000_000),patch.object(s.hud_publisher,'publish') as publish:
             publish.return_value={"complete":True}
@@ -493,7 +493,9 @@ class StateRegressionTests(unittest.TestCase):
             self.assertEqual(drawn(),(None,False))
             s.input.own_instruments=True
             self.assertEqual(drawn(),(values,False))
+            # The original label stays only for a camera without a known name.
             self.assertEqual(drawn(dict(race_hud=dict(values,replay=True)))[1],True)
+            self.assertEqual(drawn(dict(race_hud=dict(values,replay=True,camera="Back")))[1],False)
             # Without values, as after the finish, the original picture has them.
             self.assertEqual(drawn(dict(race_hud=None)),(None,False))
             self.assertEqual(drawn(dict(flags=0x41,second_camera={"position":[2,3,4]})),(None,False))

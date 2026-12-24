@@ -32,6 +32,8 @@ static std::optional<RaceHud::Values> raceHudFromJSON(id value,std::string &lead
     for(NSDictionary *car in list(@"course"))v.course.push_back({number(car,@"share",0,1,0),(bool)[car[@"own"] boolValue]});
     for(NSDictionary *part in list(@"sectors"))v.sectors.push_back({number(part,@"time",0,1e6,0),number(part,@"best",0,1e6,0)});
     if([j[@"leader"] isKindOfClass:NSString.class] && [j[@"leader"] length]<=128)leader=[j[@"leader"] UTF8String];
+    if([j[@"camera"] isKindOfClass:NSString.class] && [j[@"camera"] length]<=16)v.camera=[j[@"camera"] UTF8String];
+    v.instruments=![j[@"instruments"] isEqual:@NO];
     NSDictionary *messages=j[@"messages"];
     if([messages isKindOfClass:NSDictionary.class]){
         v.countdown=(int)number(messages,@"countdown",0,3,-1);

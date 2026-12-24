@@ -78,7 +78,8 @@ def split_overlay(data,width=WIDTH,height=HEIGHT,stride=None,edge_anchors=True,
     connected row that reaches out of an instrument's area.
 
     Without instruments, the app writes everything over the race itself, from
-    the values behind it (race_hud). Then only the label of a replay stays.
+    the values behind it (race_hud). Then only the label of a replay stays,
+    and only for a camera whose name race_hud does not know.
     """
     stride=stride or width*4
     if (width,height)!=(WIDTH,HEIGHT) or stride<width*4 or stride>65536 or len(data)!=stride*height:

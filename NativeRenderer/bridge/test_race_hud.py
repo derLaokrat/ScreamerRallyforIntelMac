@@ -151,6 +151,17 @@ class Messages(unittest.TestCase):
         self.assertTrue(read(replay=1)["replay"])
         self.assertFalse(read()["replay"])
 
+    def test_the_cameras_of_a_replay_have_names(self):
+        names = {camera: read(camera=camera, replay=1)["camera"] for camera in range(1, 8)}
+        self.assertEqual(names, {1: "External", 2: "In-car", 3: "Back", 4: "Bonnet", 5: None, 6: "Near", 7: None})
+        self.assertIsNone(read()["camera"])
+
+    def test_no_instruments_from_beside_the_course(self):
+        self.assertFalse(read(camera=1, replay=1)["instruments"])
+        self.assertTrue(read(camera=3, replay=1)["instruments"])
+        self.assertTrue(read()["instruments"])
+        self.assertIsNone(read(camera=1))
+
 
 if __name__ == "__main__":
     unittest.main()

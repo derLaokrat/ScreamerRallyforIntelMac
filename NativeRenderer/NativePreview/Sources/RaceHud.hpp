@@ -28,6 +28,8 @@ struct Values {
     double gap=0;                               // seconds behind, negative ahead
     bool leaderSeen=false;                      // where the first car is on screen, in pixels
     float leaderX=0,leaderY=0;
+    std::string camera;                         // its name, in a replay
+    bool instruments=true;                      // not from beside the course
 };
 
 struct Color { float r,g,b,a; };
@@ -61,7 +63,7 @@ inline const Face &face(int style){
 // Everything the instruments ever write, so that the sheet is drawn once.
 inline const std::vector<std::string> &tokens(int style){
     static const auto digits=[](std::vector<std::string> more){for(char c='0';c<='9';c++)more.push_back(std::string(1,c));return more;};
-    static const std::vector<std::string> all[StyleCount]={{"Position","Lap","This lap"},digits({}),digits({"/"}),digits({":","."}),
+    static const std::vector<std::string> all[StyleCount]={{"Position","Lap","This lap","Replay"},digits({}),digits({"/","External","In-car","Back","Bonnet","Near"}),digits({":","."}),
         {"Best","Total","km/h","A","B","C","D","E"},digits({":",".","–"}),digits({}),digits({"R","N"}),digits({}),{"1"},
         digits({"Wrong way","Best lap",":","."}),digits({":",".","+","−"}),{"1","2","3","GO"}};
     return all[style];
@@ -229,6 +231,15 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
     Painter p(sheet,width,height);
     const float k=p.scale();
     const bool ranked=v.place>0,against=!v.sectors.empty();
+
+    // ---- which camera shows a replay, at the bottom left
+    if(!v.camera.empty()){
+        const float inside=std::max(p.length("Replay",Label),p.length(v.camera,Count));
+        p.box(p.left(48),p.bottom(144),(inside+48)*k,96*k,24,ink(boxTone));
+        p.text(p.left(72),p.bottom(110),"Replay",Label,white(.92f));
+        p.text(p.left(72),p.bottom(72),v.camera,Count,white());
+    }
+    if(!v.instruments)return p.finish();
 
     // ---- place and lap, at the left
     if(ranked||!against){
