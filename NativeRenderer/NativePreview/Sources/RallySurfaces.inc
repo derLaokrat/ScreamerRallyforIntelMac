@@ -357,8 +357,8 @@ static Stuff rallyStuff(int track,NSString *digest,bool ground) {
 }
 
 // Matches the structure of the same name in World.metal.
-struct RallySurface { float4 first,second,sun,rules; };
-struct RallyGrain { RallySurface look;id<MTLTexture> one=nil,two=nil; };
+struct RallySurface { float4 first,second,sun,rules,map,heights; };
+struct RallyGrain { RallySurface look;Stuff stuff=Stuff::Plain;id<MTLTexture> one=nil,two=nil,above=nil; };
 
 static float4 grainValues(const StuffLook &look) {return (float4){1/look.tile,look.relief,look.contrast,look.gloss};}
 
@@ -385,13 +385,46 @@ static std::vector<RallyGrain> rallyGrains(int track,NSDictionary *scene,std::ve
             if(!one)continue;
             const bool bare=stuff==Stuff::Grass || stuff==Stuff::Heath || stuff==Stuff::Sand || stuff==Stuff::Sandstone;
             const float3 sun=simd_normalize(track==6?(float3){.2f,.95f,.2f}:(float3){.46f,.72f,.52f});
-            RallyGrain grain;grain.one=one;grain.two=two;
+            RallyGrain grain;grain.stuff=stuff;grain.one=one;grain.two=two;
             grain.look={grainValues(look),grainValues(cover),(float4){sun.x,sun.y,sun.z,track==6?.2f:.55f},
-                        (float4){track==1?2.f:bare?0.f:1.f,look.uneven,cover.uneven,0}};
+                        (float4){track==1?2.f:bare?0.f:1.f,look.uneven,cover.uneven,0},(float4){},(float4){}};
             number=numbers.emplace(stuff,(int)grains.size()).first;
             grains.push_back(grain);
         }
         b.grain=number->second;
     }
     return grains;
+}
+
+// Where walls stand on the ground. Reads the triangles at once and draws the
+// map of the course beside the rest of the loading.
+static std::future<RallyGround::Map> rallyGroundMap(const std::vector<RallyGrain> &grains,const std::vector<Batch> &batches,
+                                                    const Vertex *vertices,const uint32_t *indices) {
+    std::vector<RallyGround::Triangle> grounds,walls;
+    if(!grains.empty())for(const auto &b:batches){
+        if(b.instance>=0 || b.blend || b.alphaTest || b.s1Reflection || b.texture<0 || !b.placements.empty())continue;
+        const Stuff stuff=b.grain<0?Stuff::Plain:grains.at((size_t)b.grain).stuff;
+        const bool ground=b.groundDetail && stuff!=Stuff::Plain && stuff!=Stuff::Masonry && stuff!=Stuff::Wood && stuff!=Stuff::Plaster;
+        for(size_t n=b.first;n+2<size_t(b.first)+b.count;n+=3){
+            auto corner=[&](size_t k){const auto &v=vertices[indices[n+k]];return RallyGround::Corner{v.x,v.y,v.z};};
+            const RallyGround::Triangle triangle={corner(0),corner(1),corner(2)};
+            walls.push_back(triangle);
+            if(ground)grounds.push_back(triangle);
+        }
+    }
+    return std::async(std::launch::async,[grounds=std::move(grounds),walls=std::move(walls)]{return RallyGround::build(grounds,walls);});
+}
+
+static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &map,id<MTLDevice> device) {
+    if(map.empty())return;
+    auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Unorm width:(NSUInteger)map.width height:(NSUInteger)map.height mipmapped:NO];
+    descriptor.storageMode=uploadStorage(device);
+    id<MTLTexture> above=[device newTextureWithDescriptor:descriptor];
+    if(!above)return;
+    [above replaceRegion:MTLRegionMake2D(0,0,(NSUInteger)map.width,(NSUInteger)map.height) mipmapLevel:0 withBytes:map.pixels.data() bytesPerRow:(NSUInteger)map.width*4];
+    for(auto &grain:grains){
+        grain.above=above;
+        grain.look.map=(float4){map.left,map.top,1/(map.texel*map.width),1/(map.texel*map.height)};
+        grain.look.heights=(float4){map.lowest,map.range,1,110};
+    }
 }

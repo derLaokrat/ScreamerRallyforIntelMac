@@ -11,6 +11,7 @@
 #include <deque>
 #include <memory>
 #include <map>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -29,6 +30,7 @@ using simd::float2; using simd::float3; using simd::float4; using simd::float4x4
 #include "RaceHud.hpp"
 #include "MenuHud.hpp"
 #include "RallyShape.hpp"
+#include "RallyGround.hpp"
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36, "Scene vertex layout must remain 36 bytes");
 struct Uniforms { float4x4 matrix; float4 eye; float4 options; float4x4 model; float4x4 reflectionWorldToView; float4 reflectionScroll; ConditionsUniforms conditions; };
@@ -1323,6 +1325,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         for(size_t n=0;n<loaded.size();++n)appendTexture(items[n],folder,loaded[n]);
     };
     appendTextures(j[@"textures"],base);
+    std::future<RallyGround::Map> groundMap;
     if(hdTracksRequested && [s.sceneName isEqual:@"Screamer Rally: captured original track"]){
         for(auto &batch:s.batches){
             if(!rallyTerrain(batch,vv,indices) || (NSUInteger)batch.texture>=s.textures.count)continue;
@@ -1332,6 +1335,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             ++s.hdTerrainBatches;
         }
         s.grains=rallyGrains(rallyTrack(j),j,s.batches,loader);
+        groundMap=rallyGroundMap(s.grains,s.batches,vv,indices);
     }
     for(const Batch &b:s.batches)if(b.texture>=0 && b.texture>=(NSInteger)s.textures.count)throw std::runtime_error("Texture index out of bounds");
     if(cars){
@@ -1456,6 +1460,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     id<MTLLibrary> library=source ? shaderLibrary(s.device,source,shaderOptions,&error) : nil;
     if (!library) throw std::runtime_error([[NSString stringWithFormat:@"Metal shader compilation failed: %@",error.localizedDescription] UTF8String]);
     s.scenery=prepareRallyScenery(j,s.batches,s.textures,s.queue,library,loader);
+    if(groundMap.valid())rallyShade(s.grains,groundMap.get(),s.device);
     MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];pd.label=@"Rally world";
     pd.vertexFunction=[library newFunctionWithName:@"worldVertex"];pd.fragmentFunction=[library newFunctionWithName:@"worldFragment"];
     pd.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;pd.depthAttachmentPixelFormat=pd.stencilAttachmentPixelFormat=depthFormat;
@@ -2272,6 +2277,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 [e setRenderPipelineState:s.terrainPipeline];
                 [e setFragmentTexture:grain.one atIndex:1];
                 [e setFragmentTexture:grain.two atIndex:2];
+                [e setFragmentTexture:grain.above?:s.whiteTexture atIndex:3];
                 [e setFragmentSamplerState:s.terrainSampler atIndex:1];
                 [e setFragmentBytes:&grain.look length:sizeof(grain.look) atIndex:4];
             }else if(b.glassEnvironment>=0){
@@ -2630,6 +2636,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"hd_scenery_textures"]=@(s.scenery.materials);
     result[@"hd_enlarged_textures"]=@(s.scenery.enlarged);
     result[@"hd_grains"]=@(s.grains.size());
+    result[@"hd_ground_map"]=@(!s.grains.empty() && s.grains.front().above!=nil);
     result[@"hd_scene_load_ms"]=@(s.sceneLoadMs);
     result[@"hd_sky_active"]=@(s.hdSkyActive);
     result[@"hd_terrain_batches"]=@(s.hdTerrainBatches);

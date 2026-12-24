@@ -380,6 +380,7 @@ struct RallySurface {
     float4 first,second;    // two grains: tiles per unit, relief, contrast, gloss
     float4 sun;             // where the light comes from, and its share
     float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are
+    float4 map,heights;     // RallyGround.hpp: its place and size; lowest, range, 1 with a map, a step off a wall
 };
 static float rallyLight(float3 n,float4 sun) {
     return (1.f-sun.w)*(.60f+.40f*n.y)+sun.w*max(dot(n,sun.xyz),0.f);
@@ -396,9 +397,19 @@ static float3 rallyGrain(texture2d<float> grain,sampler tile,float2 at,float2 dx
     const float3 r=rough*2.f-1.f;
     return g+uneven*float3(-r.g,r.r,r.b);
 }
+// Less of the sky reaches the foot of a wall, and the ground in front of it.
+static float rallyContact(texture2d<float> above,constant RallySurface &s,float3 place,float3 n,bool ground) {
+    if(s.heights.z<=0.f)return 1.f;
+    constexpr sampler between(coord::normalized,filter::linear,address::clamp_to_edge);
+    const float2 from=ground?place.xz:place.xz+n.xz*s.heights.w;
+    const float2 here=above.sample(between,(from-s.map.xy)*s.map.zw,level(0.f)).rg;
+    const float height=place.y-(s.heights.x+here.x*s.heights.y);
+    if(ground)return 1.f-.36f*here.y*(1.f-smoothstep(90.f,220.f,abs(height)));
+    return 1.f-.48f*exp(-max(height,0.f)/140.f)*smoothstep(-300.f,-80.f,height);
+}
 fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms &u [[buffer(1)]],
         texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
-        sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
+        texture2d<float> above [[texture(3)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
         constant Contacts &contacts [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
     const float3 albedo=base.sample(picture,v.uv).rgb,place=v.relativeWorld+u.eye.xyz,toward=normalize(v.relativeWorld);
     const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
@@ -429,6 +440,7 @@ fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant Uniforms 
         const float shine=sun.w*powr(saturate(dot(facet,halfway)),26.f)+.35f*powr(1.f-saturate(-dot(facet,toward)),5.f);
         rgb+=look.w*shine*dot(v.color.rgb,float3(.3f,.6f,.1f));
     }
+    rgb*=rallyContact(above,s,place,n,ground);
     if(ground && contacts.info.x>0.f)rgb*=1.f-.38f*tireContact(place,contacts);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,u.conditions),1.f);
 }

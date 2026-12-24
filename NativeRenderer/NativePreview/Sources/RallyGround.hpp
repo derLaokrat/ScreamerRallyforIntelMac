@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+// A map of a course from above, with the height of the ground and how close the
+// next wall stands. Walls and grounds darken where they meet, as everything does
+// that keeps the light of the sky from each other. Nothing of the system here.
+namespace RallyGround {
+
+struct Corner { float x,y,z; };
+struct Triangle { Corner a,b,c; };
+struct Map {
+    int width=0,height=0;
+    float left=0,top=0,texel=0;             // the place of the first pixel, and units per pixel
+    float lowest=0,range=1;                 // heights are stored as shares of this range
+    std::vector<uint16_t> pixels;           // two each: height and closeness of a wall
+    bool empty()const{return pixels.empty();}
+};
+
+inline Corner normal(const Triangle &t){
+    const float ux=t.b.x-t.a.x,uy=t.b.y-t.a.y,uz=t.b.z-t.a.z,vx=t.c.x-t.a.x,vy=t.c.y-t.a.y,vz=t.c.z-t.a.z;
+    const Corner n={uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx};const float l=std::sqrt(n.x*n.x+n.y*n.y+n.z*n.z);
+    return l>0?Corner{n.x/l,n.y/l,n.z/l}:Corner{0,0,0};
+}
+
+inline Map build(const std::vector<Triangle> &grounds,const std::vector<Triangle> &walls,int most=2048){
+    Map map;
+    float low[3]={1e30f,1e30f,1e30f},high[3]={-1e30f,-1e30f,-1e30f};
+    for(const auto &t:grounds)for(const Corner &c:{t.a,t.b,t.c}){
+        const float p[3]={c.x,c.y,c.z};
+        for(int n=0;n<3;n++){low[n]=std::min(low[n],p[n]);high[n]=std::max(high[n],p[n]);}
+    }
+    if(grounds.empty() || !(high[0]>low[0]) || !(high[2]>low[2]))return map;
+    const float rim=600;
+    map.texel=std::max({(high[0]-low[0]+2*rim)/most,(high[2]-low[2]+2*rim)/most,48.f});
+    map.left=low[0]-rim;map.top=low[2]-rim;
+    map.width=std::max(1,(int)std::ceil((high[0]-low[0]+2*rim)/map.texel));map.height=std::max(1,(int)std::ceil((high[2]-low[2]+2*rim)/map.texel));
+    map.lowest=low[1]-10;map.range=std::max(high[1]-low[1]+20,1.f);
+    const int w=map.width,h=map.height;const size_t count=(size_t)w*h;
+    const float none=-1e30f;
+    std::vector<float> heights(count,none);
+    // The highest ground at the middle of each pixel, and a bit around it.
+    for(const auto &t:grounds){
+        const Corner n=normal(t);
+        if(std::fabs(n.y)<.45f)continue;
+        const float ax=(t.a.x-map.left)/map.texel,az=(t.a.z-map.top)/map.texel,bx=(t.b.x-map.left)/map.texel,bz=(t.b.z-map.top)/map.texel,
+                    cx=(t.c.x-map.left)/map.texel,cz=(t.c.z-map.top)/map.texel;
+        const float area=(bx-ax)*(cz-az)-(cx-ax)*(bz-az);
+        if(area==0)continue;
+        const int x0=std::max(0,(int)std::floor(std::min({ax,bx,cx})-.5f)),x1=std::min(w-1,(int)std::ceil(std::max({ax,bx,cx})+.5f)),
+                  z0=std::max(0,(int)std::floor(std::min({az,bz,cz})-.5f)),z1=std::min(h-1,(int)std::ceil(std::max({az,bz,cz})+.5f));
+        for(int z=z0;z<=z1;z++)for(int x=x0;x<=x1;x++){
+            float u=((bx-x-.5f)*(cz-z-.5f)-(cx-x-.5f)*(bz-z-.5f))/area,v=((cx-x-.5f)*(az-z-.5f)-(ax-x-.5f)*(cz-z-.5f))/area,q=1-u-v;
+            const float out=std::max({-u,-v,-q,0.f});
+            if(out>.02f)continue;
+            float &at=heights[(size_t)z*w+x];at=std::max(at,u*t.a.y+v*t.b.y+q*t.c.y);
+        }
+    }
+    // Around the ground its height goes on, for the walls that stand at its edge.
+    for(int pass=0;pass<6;pass++){
+        std::vector<float> next=heights;
+        for(int z=0;z<h;z++)for(int x=0;x<w;x++)if(heights[(size_t)z*w+x]==none){
+            float sum=0;int found=0;
+            for(int j=std::max(0,z-1);j<=std::min(h-1,z+1);j++)for(int i=std::max(0,x-1);i<=std::min(w-1,x+1);i++){
+                const float at=heights[(size_t)j*w+i];if(at!=none){sum+=at;found++;}
+            }
+            if(found)next[(size_t)z*w+x]=sum/found;
+        }
+        heights.swap(next);
+    }
+    // Where walls touch it: every point of a wall close above the ground counts.
+    std::vector<float> close(count,0);
+    for(const auto &t:walls){
+        const Corner n=normal(t);
+        if(std::fabs(n.y)>.45f)continue;
+        const float longest=std::max({std::hypot(t.b.x-t.a.x,t.b.z-t.a.z),std::hypot(t.c.x-t.b.x,t.c.z-t.b.z),std::hypot(t.a.x-t.c.x,t.a.z-t.c.z)});
+        const int steps=std::min(4096,(int)std::ceil(longest/(map.texel*.5f))+1);
+        const Corner corners[3]={t.a,t.b,t.c};
+        // The lower edge of the triangle above each place on the map.
+        for(int k=0;k<3;k++){
+            const Corner &p=corners[k],&q=corners[(k+1)%3];
+            for(int s=0;s<=steps;s++){
+                const float f=(float)s/steps,x=p.x+(q.x-p.x)*f,y=p.y+(q.y-p.y)*f,z=p.z+(q.z-p.z)*f;
+                const int i=(int)std::floor((x-map.left)/map.texel),j=(int)std::floor((z-map.top)/map.texel);
+                if(i<0 || j<0 || i>=w || j>=h)continue;
+                const float ground=heights[(size_t)j*w+i];
+                if(ground!=none && y>ground-300 && y<ground+90)close[(size_t)j*w+i]=1;
+            }
+        }
+    }
+    // Soften, in both directions, twice.
+    std::vector<float> line(std::max(w,h));
+    for(int pass=0;pass<2;pass++){
+        for(int z=0;z<h;z++){float *row=close.data()+(size_t)z*w;for(int x=0;x<w;x++)line[x]=.25f*row[std::max(0,x-1)]+.5f*row[x]+.25f*row[std::min(w-1,x+1)];std::copy(line.begin(),line.begin()+w,row);}
+        for(int x=0;x<w;x++){for(int z=0;z<h;z++)line[z]=.25f*close[(size_t)std::max(0,z-1)*w+x]+.5f*close[(size_t)z*w+x]+.25f*close[(size_t)std::min(h-1,z+1)*w+x];for(int z=0;z<h;z++)close[(size_t)z*w+x]=line[z];}
+    }
+    map.pixels.resize(count*2);
+    for(size_t n=0;n<count;n++){
+        const float share=heights[n]==none?0:std::clamp((heights[n]-map.lowest)/map.range,0.f,1.f);
+        map.pixels[2*n]=(uint16_t)std::lround(share*65535);
+        map.pixels[2*n+1]=(uint16_t)std::lround(std::clamp(close[n]*2.1f,0.f,1.f)*65535);
+    }
+    return map;
+}
+
+} // namespace RallyGround

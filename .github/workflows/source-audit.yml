@@ -41,6 +41,10 @@ jobs:
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/CarShape.cpp -o "$RUNNER_TEMP/car-shape"
           "$RUNNER_TEMP/car-shape"
+      - name: Check the map of the ground on an authored course
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror NativeRenderer/NativePreview/Tests/GroundMap.cpp -o "$RUNNER_TEMP/ground-map"
+          "$RUNNER_TEMP/ground-map"
 
   native-math:
     name: macOS projection, car motion and native geometry
