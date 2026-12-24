@@ -186,7 +186,7 @@ static SkyUniforms skyUniforms(const Sky &sky,const Eye &eye) {
         const float width=sky.painting.width,height=sky.painting.height;
         u.painting=(float4){sky.horizon,width/height*sky.turns/(2*(float)M_PI),1,sky.turns};
     }
-    const auto back=simd_transpose(viewRotation(eye));const auto &p=eye.projection;
+    const float4x4 back=simd_transpose(viewRotation(eye));const auto &p=eye.projection;
     const float x=1/p.columns[0].x,y=1/p.columns[1].y;
     u.right=back*(float4){x,0,0,0};u.up=back*(float4){0,y,0,0};u.ahead=back*(float4){p.columns[2].x*x,p.columns[2].y*y,-1,0};
     return u;
