@@ -728,6 +728,8 @@ class Session:
                 if not menu and 0<=clock and clock+age<COUNTDOWN_SHOWN and not self.jobs.error:
                     menu=menu_state.loading(dict(track=pose.get("track_id")))
             elif phase in ("menu","loading","attract"):menu=pose.get("menu") or menu_state.picture()
+        huds=pose.get("race_huds") if ready and own_instruments else None
+        if huds and menu and menu.get("screen")=="pause":huds=race_hud.behind_pause(huds)
         assets=dict(self.assets) if ready else None
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))
@@ -741,7 +743,7 @@ class Session:
                "diagnostic_native_attract":self.diagnostic_native_attract,
                "race_state":pose.get("race_state"),"player_telemetry":pose.get("player_telemetry"),
                "race_hud":pose.get("race_hud") if ready and own_instruments else None,"menu":menu,
-               "race_huds":pose.get("race_huds") if ready and own_instruments else None,
+               "race_huds":huds,
                "original_hidden":bool(self.view and self.view.missing(now)),
                "camera_mode":pose.get("camera_mode"),"mirror_camera":pose.get("mirror_camera"),
                "second_camera":pose.get("second_camera") if split and ready else None,

@@ -544,6 +544,12 @@ class StateRegressionTests(unittest.TestCase):
             self.assertEqual(drawn(race_hud=None,**split),(None,False))
             both=[dict(player=1),dict(player=2)]
             self.assertEqual(drawn(race_hud=None,race_huds=both,**split),(both,None))
+            # A pause has a page of its own in the middle, with its keys below.
+            both=[dict(player=n,place=n,name="ABC",course=[1],leader="scene:7",messages=dict(gap=1.5,turn=2)) for n in (1,2)]
+            paused=drawn(race_hud=None,race_huds=both,menu=dict(screen="pause"),**split)[0]
+            self.assertEqual([(p["place"],p["name"],p["course"],p["leader"],p["messages"]["gap"],p["messages"]["turn"]) for p in paused],
+                             [(1,None,[],None,None,None),(2,None,[],None,None,None)])
+            self.assertEqual(both[0]["name"],"ABC")
             self.assertIsNone(s.state(dict(pose,status="paused"))["race_hud"])
 
     def test_the_original_stops_drawing_only_behind_a_race_that_the_app_draws(self):

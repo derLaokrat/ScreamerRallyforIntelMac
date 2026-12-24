@@ -248,6 +248,12 @@ def pair(layout, data, cars, car_count, flags, lengths, duel):
     return both
 
 
+def behind_pause(both):
+    """What two players still have to see during a pause. Its page needs the middle and the lower edge."""
+    quiet = dict(countdown=None, turn=None, gap=None, new_best_lap=False, wrong_way=False)
+    return [dict(values, name=None, course=[], leader=None, messages=quiet) for values in both]
+
+
 def sectors(layout, data):
     """The five parts of a lap against the clock: this lap and the record."""
     own, best = (data[layout.link(address, 5*TIME_TEXT)] for address in (SECTOR_TEXTS, SECTOR_RECORDS))
