@@ -61,9 +61,13 @@ struct Bend {
     float distance;        // along the line, from the start to the end of this bend
 };
 
-struct LinePoint {
-    double x, z;
-    double angle;          // direction of travel
+/// A place on the racing line. Every bend has two arcs.
+struct OnLine {
+    int bend = 0, arc = 0;
+    float part = 0;        // of the arc that lies behind, 0 ... 1
+    float x = 0, z = 0;
+    float caution = 0;
+    float angle = 0;       // direction of travel
 };
 
 /// The smooth line the course is measured along. One bend counts as one step of progress.
@@ -72,25 +76,25 @@ class Line {
     explicit Line(std::vector<Bend> bends = {}, Vec3 start = {}) : bends_(std::move(bends)), start_(start) {}
     Vec3 start() const { return start_; }
     int size() const { return int(bends_.size()); }
-    LinePoint at(double progress) const;
-    double distance(double progress) const;
-    double length() const { return bends_.empty() ? 0 : bends_.back().distance; }
-    float caution(double progress) const { return bends_[int(progress) % size()].caution; }
+    int length() const { return bends_.empty() ? 0 : int(bends_.back().distance); }
+    float caution(int bend) const { return bends_[bend].caution; }
 
-    /// The point about `way` further on.
-    LinePoint ahead(double progress, double way) const;
-    /// The progress of the point nearest to a place, looked for from the last known one on.
-    /// `rounds` tells whether the start line was passed: 1 forwards, -1 backwards.
-    double nearest(double progress, Vec3 place, int& rounds) const;
+    /// The place after so many bends of a round.
+    OnLine at(float bends) const;
+    /// How far that is, for a place between two whole bends.
+    float distance(int bend, float share) const;
+    /// The place about `way` further on.
+    OnLine ahead(OnLine from, float way) const;
+    /// The bends to the point nearest to a place, looked for from the last known one on. `rounds`
+    /// tells whether the start line was passed: 1 forwards, -1 backwards.
+    Real nearest(float bends, Vec3 place, int& rounds) const;
 
  private:
     struct Arc {
-        double x[3], z[3];
-        double t;
+        float x[3], z[3];
     };
-    Arc arc(double progress) const;
-    static LinePoint point(const Arc& arc);
-    Vec3 mark(double progress) const;
+    Arc arc(const OnLine& p) const;
+    void find(OnLine& p) const;
 
     std::vector<Bend> bends_;
     Vec3 start_;  // where the cars line up
@@ -100,10 +104,10 @@ class Course {
  public:
     static std::unique_ptr<Course> load(const std::string& path);
 
-    std::optional<Footing> footing(double x, double z) const;
-    bool on_road(double x, double z) const;
-    const Border* border(double x, double z) const;          // the nearest one, null far away
-    std::optional<double> direction(double x, double z) const;
+    std::optional<Footing> footing(Spot place) const;
+    bool on_road(Spot place) const { return find(place, nullptr); }
+    const Border* border(Spot place) const;                  // the nearest one, null far away
+    std::optional<float> direction(Spot place) const;
 
     const RoadKind& kind(int index) const { return kinds_[index]; }
     const Line& line() const { return line_; }
@@ -113,28 +117,36 @@ class Course {
     int best_pressure(int tyres) const { return best_pressure_[tyres]; }
 
  private:
-    struct Triangle {
-        float x[3], y[3], z[3];
+    /// A course is laid out of pieces of road, as a toy track is. Many pieces have the same shape.
+    struct Shape {
+        int32_t radius, x, z;      // a circle around all of it
+        uint32_t faces, face_count;
+    };
+    /// Three corners, or four that make two triangles.
+    struct Face {
+        int32_t corners, x[4], y[4], z[4];
+        bool holds(Spot p, int a, int b, int c) const;
+        bool near(Spot p) const;
+    };
+    struct Piece {
+        int32_t shape, x, y, z;
+        int32_t turn;              // 2048 make a full one
         int32_t kind;
-        int32_t piece;     // the piece of road it belongs to
-        bool holds(double px, double pz) const;
     };
     struct Tile {
-        uint32_t triangles, triangle_count, borders, border_count, ways, way_count;
+        uint32_t pieces, piece_count, borders, border_count, ways, way_count;
     };
-    static constexpr int kTiles = 256;
-    static constexpr double kTileSize = 8192;
-    static constexpr double kOrigin = 0x100000;
+    static constexpr int kTiles = 256, kTileBits = 13, kOrigin = 0x100000;
 
-    const Tile* tile(int column, int row) const;
-    const Triangle* triangle(double& x, double& z) const;
+    const Tile* tile(Spot place, int columns, int rows) const;
+    bool find(Spot place, Footing* footing) const;
     template <class Point>
-    const Point* nearest(const std::vector<Point>& points, uint32_t Tile::*first, uint32_t Tile::*count, double x,
-                         double z) const;
+    const Point* nearest(const std::vector<Point>& points, uint32_t Tile::*first, uint32_t Tile::*count, Spot place) const;
 
     std::vector<RoadKind> kinds_;
-    std::vector<Triangle> triangles_;
-    std::vector<uint32_t> order_;  // the triangles of each tile, in the order they count
+    std::vector<Shape> shapes_;
+    std::vector<Face> faces_;
+    std::vector<Piece> pieces_;
     std::vector<Border> borders_;
     std::vector<Way> ways_;
     std::vector<Tile> tiles_;

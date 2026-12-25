@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "course.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -9,192 +10,215 @@ namespace rally {
 
 // MARK: - the racing line
 
-namespace {
-/// Three control points in a row make one arc of the line; each bend has two arcs.
-double blend(const double p[3], double t) {
-    const double first = (1 - t) * (1 - t) * 0.5, last = t * t * 0.5;
-    return p[0] * first + p[1] * (1 - first - last) + p[2] * last;
+/// Three control points in a row make one arc of the line.
+Line::Arc Line::arc(const OnLine& p) const {
+    const Bend &a = bends_[p.bend], &b = bends_[(p.bend + 1) % size()];
+    if (p.arc == 0) return {{a.x0, a.x1, b.x0}, {a.z0, a.z1, b.z0}};
+    return {{a.x1, b.x0, b.x1}, {a.z1, b.z0, b.z1}};
 }
 
-/// How far along a piece from a to b a place lies: 0 at a, 1 at b.
-double along(double x, double z, double ax, double az, double bx, double bz) {
-    const double dx = bx - ax, dz = bz - az, size = dx * dx + dz * dz;
-    return size == 0 ? 0 : ((x - ax) * dx + (z - az) * dz) / size;
-}
-}  // namespace
+/// The point on the map that belongs to a place on the line, and the direction there.
+void Line::find(OnLine& p) const {
+    const Arc a = arc(p);
+    const auto curve = [](const float c[3], Real first, Real last) {
+        return float(first * c[0] + (1 - (first + last)) * c[1] + last * c[2]);
+    };
+    const auto first = [](Real t) { return (1 - t) * (1 - t) * 0.5; };
+    const Real t = p.part;
+    p.x = curve(a.x, first(t), t * t * 0.5);
+    p.z = curve(a.z, first(t), t * t * 0.5);
+    const float here = bends_[p.bend].caution, next = bends_[(p.bend + 1) % size()].caution;
+    p.caution = float((p.arc + t) * (next - here) * 0.5 + here);
 
-Line::Arc Line::arc(double progress) const {
-    const int count = size();
-    int bend = int(std::floor(progress));
-    double t = (progress - bend) * 2;
-    bend = ((bend % count) + count) % count;
-    const Bend &a = bends_[bend], &b = bends_[(bend + 1) % count];
-    if (t < 1) return {{a.x0, a.x1, b.x0}, {a.z0, a.z1, b.z0}, t};
-    return {{a.x1, b.x0, b.x1}, {a.z1, b.z0, b.z1}, t - 1};
-}
-
-LinePoint Line::point(const Arc& a) {
-    const double x = blend(a.x, a.t), z = blend(a.z, a.t);
-    return {x, z, heading(blend(a.x, a.t + 0.002) - x, blend(a.z, a.t + 0.002) - z)};
-}
-
-LinePoint Line::at(double progress) const { return point(arc(progress)); }
-
-double Line::distance(double progress) const {
-    const int bend = int(progress);
-    const double before = bend > 0 ? bends_[bend - 1].distance : 0;
-    return before + (bends_[bend].distance - before) * (progress - bend);
+    // The direction is that to a point a little further on.
+    const Real beyond = t + 0.002f;
+    const float u = float(beyond);
+    const Real dx = Real(curve(a.x, first(u), beyond * u * 0.5)) - p.x;
+    const Real dz = Real(curve(a.z, first(u), beyond * u * 0.5)) - p.z;
+    const Real size = std::sqrt(dz * float(dz) + dx * float(dx));
+    const float to_x = float(float(dx) * (1 / size)), to_z = float(float(dz) * (1 / size));
+    const float turn = float(std::acos(Real(to_x)));
+    p.angle = to_z > 0 ? turn + kQuarterTurn : kFullTurn + kQuarterTurn - turn;
+    while (p.angle >= kFullTurn) p.angle -= kFullTurn;
 }
 
-LinePoint Line::ahead(double progress, double way) const {
-    double start = std::floor(progress * 2) / 2;
-    Arc a = arc(progress);
+OnLine Line::at(float bends) const {
+    const int count = size(), bend = int(Real(count) + bends);
+    OnLine p;
+    p.bend = bend % count;
+    p.part = float((Real(bends) - (bend - count)) * 2);
+    if (p.part >= 1) p.part -= 1, p.arc = 1;
+    find(p);
+    return p;
+}
+
+float Line::distance(int bend, float share) const {
+    const Real before = bend > 0 ? bends_[bend - 1].distance : 0;
+    return float(Real(bends_[bend].distance) * share + (1 - Real(share)) * before);
+}
+
+OnLine Line::ahead(OnLine p, float way) const {
+    Spot last{int(p.x), int(p.z)};
     for (;;) {
-        const double dx = (a.x[0] - 2 * a.x[1] + a.x[2]) * a.t + a.x[1] - a.x[0];
-        const double dz = (a.z[0] - 2 * a.z[1] + a.z[2]) * a.t + a.z[1] - a.z[0];
-        const double speed = std::hypot(dx, dz), t = a.t + way / (speed > 0 ? speed : 1);
-        if (t < 1) {
-            // This can be a little before the arc begins. Then the arc is prolonged backwards.
-            a.t = t;
-            return point(a);
-        }
-        start = start + 0.5 >= size() ? 0 : start + 0.5;
-        const Arc next = arc(start);
-        way -= std::hypot(blend(next.x, 0) - blend(a.x, a.t), blend(next.z, 0) - blend(a.z, a.t));
-        a = next;
+        const Arc a = arc(p);
+        const auto speed_of = [&](const float c[3]) { return (Real(c[0]) - Real(c[1]) * 2 + c[2]) * p.part + c[1] - c[0]; };
+        const Real dx = speed_of(a.x), dz = speed_of(a.z);
+        const float speed = float(double(std::sqrt(Real(double(dx * dx + dz * dz)))));
+        p.part = float(Real(way) / (speed == 0 ? 1 : speed) + p.part);
+        if (p.part < 1) break;
+        p.part = 0;
+        if (p.arc == 1) p.bend = (p.bend + 1) % size();
+        p.arc = 1 - p.arc;
+        find(p);
+        const Real ex = Real(p.x) - last.x, ez = Real(p.z) - last.z;
+        way = float(way - Real(double(std::sqrt(Real(double(ex * ex + ez * ez))))));
+        last = {int(p.x), int(p.z)};
     }
-}
-
-Vec3 Line::mark(double progress) const {
-    const LinePoint p = at(progress);
-    const int bend = ((int(std::floor(progress)) % size()) + size()) % size();
-    const float here = bends_[bend].caution, next = bends_[(bend + 1) % size()].caution;
-    return {float(p.x), float(here + (progress - std::floor(progress)) * (next - here)), float(p.z)};
+    find(p);
+    return p;
 }
 
 /// Looks at the piece of the last time and at its two neighbours, and goes on to a nearer one.
 /// What was measured before is not measured again on the way. That is why a car on a side road
 /// keeps its place on the main one until both meet, as in the original. There the numbers for
 /// the computer drivers also stand where a height should be.
-double Line::nearest(double progress, Vec3 place, int& rounds) const {
+Real Line::nearest(float start, Vec3 place, int& rounds) const {
     const int count = size();
-    double start = std::trunc(progress * 2) / 2;
     Vec3 p[4];
-    double part[4] = {}, away[3];
-    const auto measure = [&](int i) {
-        const Vec3 a = p[i] * float(1 - part[i]), b = p[i + 1] * float(part[i]);
-        away[i] = rally::length(Vec3{place.x - a.x - b.x, place.y - a.y - b.y, place.z - a.z - b.z});
+    float part[4] = {};
+    Real away[3];
+    const auto mark = [&](float bends) {
+        const OnLine there = at(bends);
+        return Vec3{there.x, there.caution, there.z};
     };
-    for (int i = 0; i < 4; ++i) p[i] = mark(start + (i - 1) * 0.5);
+    // At a corner two pieces are equally near, and the last bit decides. So every number is cut
+    // here where the original did it, which is not the same at first and on the way.
+    const auto measure = [&](int i, bool first) {
+        const Vec3 a = p[i] * (1 - Real(part[i])), b = p[i + 1] * part[i];
+        const Real y = Real(place.y) - a.y, z = Real(place.z) - a.z;
+        const Real dx = Real(place.x - a.x) - b.x, dy = (first ? y : float(y)) - b.y, dz = float((first ? z : float(z)) - b.z);
+        away[i] = float(std::sqrt(dx * float(dx) + dy * float(dy) + dz * dz));
+    };
+    for (int i = 0; i < 4; ++i) p[i] = mark(start + float(i - 1) * 0.5f);
     for (int i = 0; i < 3; ++i) {
-        part[i] = std::clamp(along(place.x, place.z, p[i].x, p[i].z, p[i + 1].x, p[i + 1].z), 0.0, 1.0);
-        measure(i);
+        part[i] = std::clamp(along(place, p[i], p[i + 1]), 0.0f, 1.0f);
+        measure(i, true);
     }
     rounds = 0;
     for (int tries = 0; tries < 4 * count; ++tries) {
         if (away[1] <= away[0] && away[1] <= away[2]) break;
         if (away[1] <= away[0]) {
-            start += 0.5;
+            start += 0.5f;
             std::copy(p + 1, p + 4, p);
             std::copy(part + 1, part + 4, part);
             p[3] = mark(start + 1);
-            measure(2);
+            measure(2, false);
         } else {
-            start -= 0.5;
+            start -= 0.5f;
             std::copy_backward(p, p + 3, p + 4);
             std::copy_backward(part, part + 3, part + 4);
-            p[0] = mark(start - 0.5);
-            measure(0);
+            p[0] = mark(start - 0.5f);
+            measure(0, false);
         }
-        if (start < 0) start += count, rounds = -1;
-        else if (start >= count) start -= count, rounds = 1;
+        if (start < 0) start += float(count), rounds = -1;
+        else if (start >= float(count)) start -= float(count), rounds = 1;
     }
-    return start + std::min(part[1], 0.99) / 2;
+    return std::min(part[1], 0.99f) * Real(0.5) + start;
 }
 
 // MARK: - the ground
 
-bool Course::Triangle::holds(double px, double pz) const {
-    for (int i = 0; i < 3; ++i) {
-        const int j = (i + 1) % 3;
-        if ((double(x[i]) - x[j]) * (pz - z[i]) + (double(z[j]) - z[i]) * (px - x[i]) < 0) return false;
-    }
-    return true;
+bool Course::Face::near(Spot p) const {
+    const auto [left, right] = std::minmax_element(x, x + corners);
+    const auto [front, back] = std::minmax_element(z, z + corners);
+    return p.x >= *left && p.x <= *right && p.z >= *front && p.z <= *back;
 }
 
-const Course::Tile* Course::tile(int column, int row) const {
+/// Whether a place lies in the triangle of three of the corners.
+bool Course::Face::holds(Spot p, int a, int b, int c) const {
+    const auto inside = [&](int i, int j) {
+        return (x[i] - x[j]) * (p.z - z[i]) + (z[j] - z[i]) * (p.x - x[i]) >= 0;
+    };
+    return inside(a, b) && inside(b, c) && inside(c, a);
+}
+
+const Course::Tile* Course::tile(Spot place, int columns, int rows) const {
+    const int column = ((place.x + kOrigin) >> kTileBits) + columns, row = ((place.z + kOrigin) >> kTileBits) + rows;
     if (column < 0 || row < 0 || column >= kTiles || row >= kTiles) return nullptr;
     const int32_t index = grid_[row * kTiles + column];
     return index < 0 ? nullptr : &tiles_[index];
 }
 
-/// The piece of road under a point. Seams between two pieces can leave a hair's breadth open.
-/// So each piece also gets a chance for the places up to 4 cm further on, before the next one
-/// is asked. The point moves there with it.
-const Course::Triangle* Course::triangle(double& x, double& z) const {
-    x = unit(x);
-    z = unit(z);
-    const Tile* here = tile(int(std::floor((x + kOrigin) / kTileSize)), int(std::floor((z + kOrigin) / kTileSize)));
-    if (!here) return nullptr;
-    const uint32_t* order = &order_[here->triangles];
-    for (uint32_t first = 0, end = 0; first < here->triangle_count; first = end) {
-        const int piece = triangles_[order[first]].piece;
-        while (end < here->triangle_count && triangles_[order[end]].piece == piece) ++end;
-        for (int nudge = 0; nudge < 20; nudge += 4) {
-            for (uint32_t i = first; i < end; ++i) {
-                const Triangle& t = triangles_[order[i]];
-                if (!t.holds(x + nudge, z + nudge)) continue;
-                x += nudge;
-                z += nudge;
-                return &t;
+/// The road under a place: first in its own tile, then in those around. Seams between two pieces
+/// can leave a hair's breadth open. So each piece also gets a chance for the places up to 4 cm
+/// further on, before the next one is asked.
+bool Course::find(Spot place, Footing* footing) const {
+    static constexpr int kAround[][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
+    for (const auto [columns, rows] : kAround) {
+        const Tile* here = tile(place, columns, rows);
+        for (uint32_t n = 0; here && n < here->piece_count; ++n) {
+            const Piece& piece = pieces_[here->pieces + n];
+            const Shape& shape = shapes_[piece.shape];
+            const Spot from{place.x - piece.x, place.z - piece.z};
+            const int dx = from.x - shape.x, dz = from.z - shape.z;
+            if (dx * dx + dz * dz > shape.radius * shape.radius) continue;
+
+            const float angle = float(Real(piece.turn) / 1024 * kHalfTurn);
+            Spot p = seen_from(angle, from);
+            for (int tries = 0; tries < 5; ++tries, p.x += 4, p.z += 4) {
+                for (uint32_t f = 0; f < shape.face_count; ++f) {
+                    const Face& face = faces_[shape.faces + f];
+                    if (!face.near(p)) continue;
+                    const int b = face.holds(p, 0, 1, 2) ? 1 : face.corners == 4 && face.holds(p, 0, 2, 3) ? 2 : 0;
+                    if (b == 0) continue;
+                    if (!footing) return true;
+
+                    const int ax = face.x[0] - face.x[b], bx = face.x[0] - face.x[b + 1];
+                    const int ay = face.y[0] - face.y[b], by = face.y[0] - face.y[b + 1];
+                    const int az = face.z[0] - face.z[b], bz = face.z[0] - face.z[b + 1];
+                    const int nx = ay * bz - az * by, ny = bx * az - ax * bz, nz = ax * by - ay * bx;
+                    if (ny == 0) continue;
+                    const int rise = -((p.x - face.x[b]) * nx + (p.z - face.z[b]) * nz) / ny;
+                    const Spot slope = seen_from(-angle, {nx, nz});
+                    *footing = {float(rise + face.y[b] + piece.y), {float(slope.x), float(ny), float(slope.z)}, piece.kind};
+                    return true;
+                }
             }
         }
     }
-    return nullptr;
+    return false;
 }
 
-std::optional<Footing> Course::footing(double x, double z) const {
-    const Triangle* t = triangle(x, z);
-    if (!t) return std::nullopt;
-    const double ax = double(t->x[0]) - t->x[1], ay = double(t->y[0]) - t->y[1], az = double(t->z[0]) - t->z[1];
-    const double bx = double(t->x[0]) - t->x[2], by = double(t->y[0]) - t->y[2], bz = double(t->z[0]) - t->z[2];
-    const double nx = ay * bz - az * by, ny = bx * az - ax * bz, nz = ax * by - ay * bx;
-    if (ny == 0) return std::nullopt;
-    const double rise = -((x - t->x[1]) * nx + (z - t->z[1]) * nz) / ny;
-    return Footing{unit(rise) + t->y[1], {float(nx), float(ny), float(nz)}, t->kind};
+std::optional<Footing> Course::footing(Spot place) const {
+    Footing found;
+    return find(place, &found) ? std::optional(found) : std::nullopt;
 }
-
-bool Course::on_road(double x, double z) const { return triangle(x, z) != nullptr; }
 
 // MARK: - borders and direction
 
 template <class Point>
-const Point* Course::nearest(const std::vector<Point>& points, uint32_t Tile::*first, uint32_t Tile::*count, double x,
-                             double z) const {
-    const int column = int(std::floor((x + kOrigin) / kTileSize)), row = int(std::floor((z + kOrigin) / kTileSize));
+const Point* Course::nearest(const std::vector<Point>& points, uint32_t Tile::*first, uint32_t Tile::*count,
+                             Spot place) const {
     const Point* best = nullptr;
-    double best_distance = std::numeric_limits<double>::max();
-    for (int r = row - 1; r <= row + 1; ++r) {
-        for (int c = column - 1; c <= column + 1; ++c) {
-            const Tile* t = tile(c, r);
-            if (!t) continue;
-            for (uint32_t i = t->*first, end = i + t->*count; i < end; ++i) {
-                const double dx = points[i].x - x, dz = points[i].z - z, distance = dx * dx + dz * dz;
-                if (distance < best_distance) best_distance = distance, best = &points[i];
+    int least = std::numeric_limits<int>::max();
+    for (int rows = -1; rows <= 1; ++rows) {
+        for (int columns = -1; columns <= 1; ++columns) {
+            const Tile* here = tile(place, columns, rows);
+            for (uint32_t n = 0; here && n < here->*count; ++n) {
+                const Point& point = points[here->*first + n];
+                const int dx = int(point.x) - place.x, dz = int(point.z) - place.z, away = dx * dx + dz * dz;
+                if (away < least) least = away, best = &point;
             }
         }
     }
     return best;
 }
 
-const Border* Course::border(double x, double z) const {
-    return nearest(borders_, &Tile::borders, &Tile::border_count, x, z);
-}
+const Border* Course::border(Spot place) const { return nearest(borders_, &Tile::borders, &Tile::border_count, place); }
 
-std::optional<double> Course::direction(double x, double z) const {
-    const Way* way = nearest(ways_, &Tile::ways, &Tile::way_count, x, z);
-    if (!way) return std::nullopt;
-    return way->angle;
+std::optional<float> Course::direction(Spot place) const {
+    const Way* way = nearest(ways_, &Tile::ways, &Tile::way_count, place);
+    return way ? std::optional(way->angle) : std::nullopt;
 }
 
 // MARK: - reading a course
@@ -223,13 +247,14 @@ class Reader {
 
 std::unique_ptr<Course> Course::load(const std::string& path) {
     Reader in(path);
-    if (in.count() != 0x33455352) return nullptr;  // "RSE3"
+    if (in.count() != 0x34455352) return nullptr;  // "RSE4"
     auto course = std::make_unique<Course>();
     course->track_ = int(in.count());
     course->best_pressure_ = in.list<int32_t>();
     course->kinds_ = in.list<RoadKind>();
-    course->triangles_ = in.list<Triangle>();
-    course->order_ = in.list<uint32_t>();
+    course->shapes_ = in.list<Shape>();
+    course->faces_ = in.list<Face>();
+    course->pieces_ = in.list<Piece>();
     course->borders_ = in.list<Border>();
     course->ways_ = in.list<Way>();
     course->tiles_ = in.list<Tile>();

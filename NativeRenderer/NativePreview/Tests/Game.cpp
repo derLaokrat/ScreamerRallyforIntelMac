@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The whole game core without a screen: from a name to a record, and once more against the ghost.
 // The computer's driver sits at the keys. Game LIBRARY SOUNDS EMPTY-FOLDER
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <vector>
 #include "game.hpp"
+#include "race.hpp"
 using namespace rally;
 
 struct Robot {
@@ -89,8 +91,32 @@ struct Robot {
     }
 };
 
+// Every number of a race of six cars with all their damage, to the last bit. The driving model was
+// compared with the original on another computer. The same sum means that this one calculates alike.
+uint64_t sum_of_a_race(const std::string &library) {
+    const auto course = Course::load(library + "/course-0/course.rally");
+    const Garage garage = Garage::load(library + "/cars/cars.rally");
+    Race::Options options;
+    options.opponents = {0, 1, 2, 3, 4};
+    options.demo = options.damages = true;
+    Race race(*course, garage, options, Records{});
+    uint64_t sum = 14695981039346656037u;
+    for (int step = 0; step < 2000; ++step) {
+        race.step({});
+        for (const Racer &racer : race.racers()) {
+            const Motion &m = racer.car.now;
+            for (const float v : {m.place.x, m.place.y, m.place.z, m.heading, m.pitch, m.roll, m.speed, racer.car.rpm, racer.car.steer})
+                sum = (sum ^ std::bit_cast<uint32_t>(v)) * 1099511628211u;
+        }
+    }
+    return sum;
+}
+
 int main(int, char **words) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    const uint64_t sum = sum_of_a_race(words[1]);
+    printf("six cars, 60 seconds, all numbers together: %016llx\n", (unsigned long long)sum);
+    assert(sum == 0x59390d55966f5156);
     std::string total, lap;
     {
         Robot p(words[1], words[2], words[3]);

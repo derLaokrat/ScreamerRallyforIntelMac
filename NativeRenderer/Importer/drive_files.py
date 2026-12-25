@@ -2,7 +2,7 @@
 """What a race has to know about a course and the cars, read from the files of the game.
 
 course_files.py makes the picture of a course. This module reads what cars drive on:
-the triangles of the road with their kind (asphalt, gravel, snow ...), its borders and
+the pieces of the road with their kind (asphalt, gravel, snow ...), its borders and
 its direction, the line of the computer drivers, the notes of the co-driver and the
 cameras beside the course. For the cars it is what they can do, and where their wheels
 belong. The game in Rally/ loads both files, course.rally and cars.rally.
@@ -19,10 +19,8 @@ import struct
 
 from original_3dfx import archive_entry, require
 
-COURSE, CARS = 0x33455352, 0x33475352           # RSE3 and RSG3
+COURSE, CARS = 0x34455352, 0x33475352           # RSE4 and RSG3
 CELL, MIDDLE, CELLS = 8192, 0x100000, 256
-SEAM = 17                                       # units that a wheel may look beyond a cell
-NEIGHBOURS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1))   # in this order
 NOTHING = (0, 0xFFFFFFFF)
 STRIDE = 100.                                   # the line is measured in strides of 25 cm
 NAMES = ('Motrail', 'Skendell', 'Kino', 'Sonell', 'Shield')
@@ -36,82 +34,66 @@ def table(text, name):
 
 
 class Road:
-    """The road of one course, cut into the cells of its map."""
+    """A road that is laid out of pieces, as a toy track is, with its borders and its direction, cell by cell of the map."""
 
-    def __init__(self, data, models):
-        self.map, self.models = data, models
-        size, count = struct.unpack_from('<2I', models)
-        require(0 < count <= 4096 and 8+4*count+size == len(models), 'Another bank of models')
-        self.bases = [8+4*count+base for base in struct.unpack_from(f'<{count}I', models, 8)]
-        self.shapes, self.first = {}, {}
-        self.triangles, self.bounds = [], []
-        self.pieces, self.borders, self.ways = {}, {}, {}
-        for column, row, cell in self.cells():
-            pieces, _, ways, borders, _, count, _, way_count, border_count = struct.unpack_from('<9I', data, cell)
-            self.pieces[column, row] = [self.piece(pieces+64*n) for n in range(count)]
-            self.borders[column, row] = [struct.unpack_from('<f2i', data, borders+28*n) for n in range(border_count)]
-            self.ways[column, row] = [struct.unpack_from('<f2i', data, ways+12*n) for n in range(way_count)]
+    def __init__(self):
+        self.shapes, self.faces, self.pieces, self.cells = array('i'), array('i'), array('i'), array('I')
+        self.borders, self.ways, self.grid = array('f'), array('f'), array('i', [-1])*(CELLS*CELLS)
 
-    def cells(self):
-        for row, line in enumerate(struct.unpack_from(f'<{CELLS}I', self.map)):
-            if line not in NOTHING:
-                for column, cell in enumerate(struct.unpack_from(f'<{CELLS}I', self.map, line)):
-                    if cell not in NOTHING:
-                        yield column, row, cell
+    def shape(self, circle, faces):
+        """What many pieces can have in common: a circle around it (radius, x, z) and its faces with three or four corners.
+        Four of them make two triangles. Returns the number of the shape."""
+        self.shapes.extend((*circle, len(self.faces)//13, len(faces)))
+        for corners in faces:
+            places = [*corners, (0, 0, 0)][:4]
+            self.faces.extend((len(corners), *(place[axis] for axis in range(3) for place in places)))
+        return len(self.shapes)//5-1
 
-    def shape(self, model):
-        """The triangles of a piece of road, as it was built."""
-        if model not in self.shapes:
-            bank, base = self.models, self.bases[model]
-            part = base+struct.unpack_from('<I', bank, base+0x18)[0]
-            count, corners, order = struct.unpack_from('<I', bank, part+0x14)[0], *struct.unpack_from('<I', bank, part+0x1C), *struct.unpack_from('<I', bank, part+0x28)
-            shape = []
+    def cell(self, row, column, pieces, borders, ways):
+        """Pieces: shape, x, y, z, turn, kind. Borders and ways: direction, x, z."""
+        self.grid[row*CELLS+column] = len(self.cells)//6
+        self.cells.extend((len(self.pieces)//6, len(pieces), len(self.borders)//3, len(borders), len(self.ways)//3, len(ways)))
+        for data, ones in (self.pieces, pieces), (self.borders, borders), (self.ways, ways):
+            for one in ones:
+                data.extend(one)
+
+    def lists(self):
+        return [(len(data)//size, data.tobytes()) for data, size in ((self.shapes, 5), (self.faces, 13), (self.pieces, 6), (self.borders, 3), (self.ways, 3), (self.cells, 6), (self.grid, 1))]
+
+
+def read_road(data, models):
+    """The road of one course, from its map and the bank of its models."""
+    size, count = struct.unpack_from('<2I', models)
+    require(0 < count <= 4096 and 8+4*count+size == len(models), 'Another bank of models')
+    bases = [8+4*count+base for base in struct.unpack_from(f'<{count}I', models, 8)]
+    road, known = Road(), {}
+
+    def shape(model):
+        if model not in known:
+            base = bases[model]
+            part = base+struct.unpack_from('<I', models, base+0x18)[0]
+            radius, x, _, z = struct.unpack_from('<i3h', models, part)
+            count, corners, order = (struct.unpack_from('<I', models, part+at)[0] for at in (0x14, 0x1C, 0x28))
+            faces = []
             for n in range(count):
-                polygon = part+struct.unpack_from('<H', bank, part+order+2*n)[0]
-                size = 4 if struct.unpack_from('<h', bank, polygon+6)[0] == 4 else 3
-                v = [struct.unpack_from('<3h', bank, base+corners+at) for at in struct.unpack_from(f'<{size}H', bank, polygon+8)]
-                shape += [(v[0], v[1], v[2])] + ([(v[0], v[2], v[3])] if size == 4 else [])
-            self.shapes[model] = shape
-        return self.shapes[model]
+                polygon = part+struct.unpack_from('<H', models, part+order+2*n)[0]
+                size = 4 if struct.unpack_from('<h', models, polygon+6)[0] == 4 else 3
+                faces.append([struct.unpack_from('<3h', models, base+corners+at) for at in struct.unpack_from(f'<{size}H', models, polygon+8)])
+            known[model] = road.shape((radius, x, z), faces)
+        return known[model]
 
-    def piece(self, at):
-        """One piece where it lies. Two cells can share it. Returns the numbers of its triangles."""
-        if at not in self.first:
-            model, _, x, y, z, _, turn, _ = struct.unpack_from('<8i', self.map, at)
-            kind, = struct.unpack_from('<i', self.map, at+0x3C)
-            angle, number, begin = turn*math.pi/1024, len(self.first), len(self.triangles)
-            c, s = math.cos(angle), math.sin(angle)
-            for corners in self.shape(model):
-                placed = [(p[0]*c-p[2]*s+x, p[1]+y, p[2]*c+p[0]*s+z) for p in corners]
-                self.triangles.append((placed, kind, number))
-                across, along = [p[0] for p in placed], [p[2] for p in placed]
-                self.bounds.append((min(across), max(across), min(along), max(along)))
-            self.first[at] = range(begin, len(self.triangles))
-        return self.first[at]
+    def piece(at):
+        model, _, x, y, z, _, turn, *_, kind = struct.unpack_from('<16i', data, at)
+        return shape(model), x, y, z, turn, kind
 
-    def grid(self):
-        """For every cell which triangles, borders and ways count there, nearest cells first."""
-        order, borders, ways, cells, grid = array('I'), array('f'), array('f'), array('I'), array('i', [-1])*(CELLS*CELLS)
-        wanted = sorted({(c+x, r+z) for c, r in self.pieces for x in (-1, 0, 1) for z in (-1, 0, 1)})
-        for column, row in wanted:
-            if not (0 <= column < CELLS and 0 <= row < CELLS):
-                continue
-            left, top, before = column*CELL-MIDDLE, row*CELL-MIDDLE, (len(order), len(borders), len(ways))
-            right, bottom = left+CELL+SEAM, top+CELL+SEAM
-            for x, z in NEIGHBOURS:
-                for piece in self.pieces.get((column+x, row+z), ()):
-                    for n in piece:
-                        low, high, near, far = self.bounds[n]
-                        if high >= left and low <= right and far >= top and near <= bottom:
-                            order.append(n)
-            for one in self.borders.get((column, row), ()):
-                borders.extend(one)
-            for one in self.ways.get((column, row), ()):
-                ways.extend(one)
-            if (len(order), len(borders), len(ways)) != before:
-                grid[row*CELLS+column] = len(cells)//6
-                cells.extend((before[0], len(order)-before[0], before[1]//3, (len(borders)-before[1])//3, before[2]//3, (len(ways)-before[2])//3))
-        return order, borders, ways, cells, grid
+    for row, line in enumerate(struct.unpack_from(f'<{CELLS}I', data)):
+        for column, cell in enumerate(struct.unpack_from(f'<{CELLS}I', data, line) if line not in NOTHING else ()):
+            if cell not in NOTHING:
+                pieces, _, ways, borders, _, count, _, way_count, border_count = struct.unpack_from('<9I', data, cell)
+                road.cell(row, column, [piece(pieces+64*n) for n in range(count)],
+                          [struct.unpack_from('<f2i', data, borders+28*n) for n in range(border_count)],
+                          [struct.unpack_from('<f2i', data, ways+12*n) for n in range(way_count)])
+    return road
 
 
 def nodes(data):
@@ -170,7 +152,7 @@ def export_drive(game_root, track, output):
     """The course as a car feels it."""
     root, name = Path(game_root), f'MAP{track+1}'
     archive = root/f'DATA/{name}.DAT'
-    road = Road(*(archive_entry(root/f'GFX/{name}2.DAT', name+part)[0] for part in ('H.MMP', 'H.UNR')))
+    road = read_road(*(archive_entry(root/f'GFX/{name}2.DAT', name+part)[0] for part in ('H.MMP', 'H.UNR')))
     text = archive_entry(archive, name+'DAT.DTR')[0].decode('latin-1')
     facts = table(text, 'TRACK_DATA')           # depth, two backgrounds, two colours of dust, then what is of use here
     require(len(facts) == 14+6*9, 'Other data of a course than expected')
@@ -181,11 +163,8 @@ def export_drive(game_root, track, output):
     bends = array('f', [value for node, far in zip(line, distances(line)) for value in (*node[5:7], *node[8:10], node[3], far)])
     cameras = archive_entry(archive, f'CAMERAS{track+1}.MCM')[0]
     stands = struct.unpack_from('<I', cameras)[0]
-    order, borders, ways, cells, grid = road.grid()
-    faces = b''.join(struct.pack('<9f2i', *(p[axis] for axis in range(3) for p in corners), kind, number) for corners, kind, number in road.triangles)
     views = [struct.unpack_from('<3i3fif', cameras, 4+32*n) for n in range(stands)]
-    write(Path(output)/'course.rally', (COURSE, track), (3, struct.pack('<3i', *map(int, pressures))), (max(known)+1, kinds), (len(road.triangles), faces),
-          (len(order), order.tobytes()), (len(borders)//3, borders.tobytes()), (len(ways)//3, ways.tobytes()), (len(cells)//6, cells.tobytes()), (len(grid), grid.tobytes()),
+    write(Path(output)/'course.rally', (COURSE, track), (3, struct.pack('<3i', *map(int, pressures))), (max(known)+1, kinds), *road.lists(),
           (1, struct.pack('<3f', line[0][1], 0, line[0][2])), (len(bends)//6, bends.tobytes()),
           (len(notes), b''.join(struct.pack('<2fi', *node[1:4]) for node in notes)), (stands, b''.join(struct.pack('<6fif', *view) for view in views)))
 

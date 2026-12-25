@@ -6,120 +6,116 @@ namespace rally {
 
 namespace {
 
-constexpr double kDriveSpeed = 111;         // km/h to units per second
-constexpr double kHillPull = 0.8 * 9.81 * kMetre;
-constexpr double kStandstill = 300, kCreeping = 1000;
+constexpr float kDriveSpeed = 111;          // km/h to units per second
+constexpr float kStandstill = 300, kCreeping = 1000;
 
-double worn(double damage) { return std::max(damage - 1, 0.0); }
+float worn(float damage) { return std::max(damage - 1, 0.0f); }
 
 /// How far a wheel's push on the road differs from what it would do rolling freely, and the
 /// new place of its corner.
-double drive_wheel(Car& car, int corner, double direction, const Step& step) {
+float drive_wheel(Car& car, int corner, float direction, const Step& step) {
     const CarData& data = *car.data;
     Wheel& wheel = car.now.wheel[corner];
-    const double dx = std::sin(direction), dz = -std::cos(direction);
-    const double grip = step.course.kind(wheel.road).grip[data.tyres];
+    const Real time = step.time, grip = step.course.kind(wheel.road).grip[data.tyres];
+    const float dx = float(std::sin(Real(direction))), dz = float(-std::cos(Real(direction)));
 
     // The old speed, plus the pull of a slope.
-    const Vec3 old = car.now.velocity[corner];
-    const double steep = length(wheel.normal), pull = steep > 0 ? kHillPull * step.time / steep : 0;
-    const float vx = float(old.x + wheel.normal.x * std::abs(dx) * pull);
-    const float vz = float(old.z + wheel.normal.z * std::abs(dz) * pull);
+    const Vec3 uphill = unit_length(wheel.normal);
+    Vec3 old = car.now.velocity[corner];
+    old.x = float(Real(std::abs(dx)) * uphill.x * 0.8 * 9.81 * kMetre * time + old.x);
+    old.z = float(Real(std::abs(dz)) * uphill.z * 0.8 * 9.81 * kMetre * time + old.z);
 
     // Split into rolling and sliding sideways.
-    const double along = vx * dx + vz * dz;
-    const double side_x = vx - along * dx, side_z = vz - along * dz;
-    double rolling = std::abs(along);
-    if (std::abs(wrap(heading(along * dx, along * dz) - car.now.heading)) > kPi / 2) rolling = -rolling;
+    const Real along = Real(old.x) * dx + Real(old.z) * dz;
+    const Vec3 roll{float(dx * along), 0, float(dz * along)}, side{old.x - roll.x, 0, old.z - roll.z};
+    float rolling = float(length(roll)), wanted = car.gear > 0 ? car.now.drive_speed * kDriveSpeed : rolling;
+    if (std::abs(wrap(Real(heading(roll.x, roll.z)) - car.now.heading)) > kQuarterTurn) rolling = -rolling;
 
     // Sideways: the better the tyre holds, the less of the slide is left.
-    const double shift = (car.gear == 0 ? 1.0 : car.throttle) * car.turn_brake * 0.3 - car.straighten;
-    const double hold = data.cornering[corner] * (1 - worn(car.damage.wheel[corner]) * 0.2);
-    const double slide =
-        std::max(1 - (is_front(corner) ? hold + shift : hold - shift) * grip * data.grip * step.time, 0.0);
+    const Real foot = car.gear == 0 ? 1 : car.throttle;
+    const float shift = float(foot * car.turn_brake * 0.3 - car.straighten);
+    const Real hold = (1 - worn(car.damage.wheel[corner]) * Real(0.2)) * data.cornering[corner];
+    const float slide = std::max(
+        float(1 - (is_front(corner) ? hold + shift : hold - shift) * grip * data.grip * time), 0.0f);
 
     // Along: the engine pulls the wheel, the wheel pulls the car, up to what the road takes.
-    double wanted = car.gear > 0 ? car.now.drive_speed * kDriveSpeed : std::abs(along);
-    float back = float(rolling);
-    if (back < 0) step.smooth.follow(back, 0, 10);
-    rolling = back;
-    wanted = (1 - car.brake) * (wanted * slide + (1 - slide) * rolling);
-    const double slip = std::abs(wanted - rolling);
-    const double limit = (1 + car.brake) * grip * 1500 * data.grip;
-    if (slip <= limit) {
+    if (rolling < 0) step.smooth.follow(rolling, 0, 10);
+    wanted = float((1 - Real(slide)) * rolling + Real(slide) * wanted);
+    const Real pull = (1 - Real(car.brake)) * wanted, apart = pull - rolling;
+    const double limit = double((1 + Real(car.brake)) * (grip * 1500 * data.grip));
+    if (std::abs(apart) <= limit) {
+        wanted = float(pull);
         wheel.jolt = 0;
     } else {
-        wanted = sign(wanted - rolling) * limit * 0.5 + rolling;
+        wanted = float(Real(sign(apart)) * float(limit * Real(0.5)) + rolling);
         const Vec3 at = car.now.corner[corner];
-        wheel.jolt = float(int(double(at.x) + at.y) & 15);
+        wheel.jolt = float(int(Real(at.x) + at.y) & 15);
     }
-    const double gain = (car.rpm * 0.6 / data.max_rpm + 0.7) * step.time * 5 * data.drive[corner];
-    rolling = gain < 1 ? rolling + (wanted - rolling) * gain : wanted;
-    double drive_x = dx * rolling, drive_z = dz * rolling;
+    const float gain = float(time * 5 * data.drive[corner] * (car.rpm * Real(0.6) / data.max_rpm + 0.7));
+    rolling = gain < 1 ? float((Real(wanted) - rolling) * gain + rolling) : wanted;
+    Vec3 push{dx * rolling, 0, dz * rolling};
 
     // What the slide loses pushes the car forwards.
-    const double force = std::abs(rolling);
-    if (car.gear != 0 && force > 0) {
-        const double lost = std::hypot(side_x, side_z) * (1 - slide);
-        const double share = data.automatic ? 0.3 : car.rpm / data.max_rpm * 0.3 + 0.15;
-        drive_x *= 1 + lost * share / force;
-        drive_z *= 1 + lost * share / force;
+    const Vec3 left = side * slide;
+    const Real force = length(push);
+    if (car.gear != 0 && force > 0 && std::abs(wrap(Real(heading(left.x, left.z)) - heading(side.x, side.z))) < 1) {
+        const Real lost = length(left - side);
+        push = push * (1 + lost * (data.automatic ? Real(0.3) : Real(car.rpm) / data.max_rpm * 0.3 + 0.15) / force);
     }
 
     // Only wheels on the ground can do all this.
-    const double on = car.now.grounded, off = 1 - on;
-    Vec3 speed{float((drive_x + side_x * slide) * on + vx * off), float(old.y * off),
-               float((drive_z + side_z * slide) * on + vz * off)};
-    if (car.throttle < 0.1f || car.gear == 0) {
-        const double size = length(speed);
+    const Real on = car.now.grounded;
+    Vec3 speed = (push + left) * on + old * (1 - on);
+    if (car.throttle < 0.1 || car.gear == 0) {
+        const Real size = length(speed);
         if (size < kStandstill) speed = {};
-        else if (size < kCreeping) speed = speed * float(1 - std::min(step.time * 2, 1.0));
+        else if (float(size) < kCreeping) speed = speed * (1 - Real(std::min(step.time * 2, 1.0f)));
     }
-    const Vec3 from = car.before.corner[corner];
-    car.now.corner[corner] = {float(from.x + speed.x * step.time), float(from.y + speed.y * step.time),
-                              float(from.z + speed.z * step.time)};
-    return slip;
+    car.now.corner[corner] = car.before.corner[corner] + speed * time;
+    return float(std::abs(apart));
 }
 
 /// Grip of the road for the whole car: springs that suit the road hold better.
-double road_grip(const Car& car, const Step& step) {
-    double grip = 0, roughness = 0;
-    for (const Wheel& wheel : car.now.wheel) {
-        const RoadKind& kind = step.course.kind(wheel.road);
-        grip += kind.grip[car.data->tyres] * 0.25;
-        roughness += kind.roughness * 0.25;
+float road_grip(const Car& car, const Step& step) {
+    Real grip = 0, roughness = 0;
+    for (int i : {kFrontRight, kFrontLeft, kRearRight, kRearLeft}) {
+        const RoadKind& kind = step.course.kind(car.now.wheel[i].road);
+        grip += kind.grip[car.data->tyres];
+        roughness += kind.roughness;
     }
-    const double misfit = roughness - (4 - car.data->suspension);
-    const double cost = car.computer ? 0.05 : 0.1;
-    return grip + (misfit <= 0 ? misfit * cost : -2 * misfit * cost);
+    const float all = float(grip * 0.25), misfit = float(roughness * 0.25 - (4 - Real(car.data->suspension)));
+    const Real cost = car.computer ? 0.05 : 0.1;
+    return float(all + (misfit <= 0 ? misfit * cost : -2 * misfit * cost));
 }
 
 }  // namespace
 
 void move_on_tyres(Car& car, const Step& step) {
     const CarData& data = *car.data;
-    const double grip = road_grip(car, step);
+    const float grip = road_grip(car, step);
     car.before = car.now;
 
     // A car that slides less than its driver steers pulls itself straight.
-    const bool with_slide = car.drift * car.steer >= 0 && std::abs(car.drift) >= 0.01f;
-    const bool hands_still = std::abs(car.steer) <= data.max_steer * 0.1;
+    const bool with_slide = car.drift * car.steer >= 0 && std::abs(car.drift) >= 0.01;
+    const bool hands_still = std::abs(car.steer) <= data.max_steer * Real(0.1);
     car.straighten = 0;
     if ((with_slide || hands_still) && car.now.grounded >= 1) {
-        const double ahead = std::abs(std::cos(car.drift)) - 0.7;
-        if (ahead > 0)
-            car.straighten = float(grip * data.straighten * std::min(car.now.speed / data.top_speed, 1.0f) * ahead);
+        const float ahead = float(std::abs(std::cos(Real(car.drift))) - 0.7f);
+        const float pace = std::min(car.now.speed / data.top_speed, 1.0f);
+        if (ahead > 0) car.straighten = float(Real(grip) * data.straighten * pace * ahead);
     }
 
-    const double front = car.now.heading + car.steer_now, rear = car.now.heading;
-    const double slip = drive_wheel(car, kFrontRight, front, step) + drive_wheel(car, kFrontLeft, front, step) +
-                        drive_wheel(car, kRearRight, rear, step) + drive_wheel(car, kRearLeft, rear, step);
-    car.traction = float(1 - slip * 0.25 / (data.top_speed * kDriveSpeed));
+    const float front = car.now.heading + car.steer_now, rear = car.now.heading;
+    float slip = drive_wheel(car, kFrontRight, front, step);
+    slip += drive_wheel(car, kFrontLeft, front, step);
+    slip += drive_wheel(car, kRearRight, rear, step);
+    const Real all_slip = Real(slip) + drive_wheel(car, kRearLeft, rear, step);
+    car.traction = float(1 - all_slip * 0.25 / (Real(data.top_speed) * kDriveSpeed));
 
     body_from_corners(car, step);
     corners_from_body(car);
-    if (const auto direction = step.course.direction(car.now.place.x, car.now.place.z))
-        car.road_direction = float(*direction);
+    const Spot here{int(car.now.place.x), int(car.now.place.z)};
+    car.road_direction = step.course.direction(here).value_or(car.road_direction);
 }
 
 }  // namespace rally

@@ -14,13 +14,13 @@ void shift_gear(Car& car, int by) {
     if (gear < 0 || gear > data.gears || car.shift_pause > 0) return;
     car.gear = gear;
     car.shift_pause = kShiftTime;
-    car.rpm = float(car.rpm * 0.3 +
-                    car.now.drive_speed / data.top_speed * data.gear_ratio[gear] * 0.7 * data.max_rpm);
+    car.rpm = float(data.gear_ratio[gear] * Real(0.7) * data.max_rpm * (Real(car.now.drive_speed) / data.top_speed) +
+                    car.rpm * Real(0.3));
 }
 
 void choose_gear(Car& car, const Step& step, int shift) {
     const CarData& data = *car.data;
-    if (data.automatic) car.shift_pause = std::max(float(car.shift_pause - step.clock), 0.0f);
+    if (data.automatic) car.shift_pause = std::max(car.shift_pause - step.clock, 0.0f);
     if (!step.started) {
         car.gear = 0;
     } else if (!data.automatic && !car.computer) {
@@ -31,11 +31,11 @@ void choose_gear(Car& car, const Step& step, int shift) {
             car.gear = 1;
             car.shift_pause = kShiftTime;
         }
-        const double push = car.throttle * 0.1;
+        const Real push = car.throttle * 0.1;
         const bool firm = car.now.grounded >= 1;
-        if (car.rpm > data.max_rpm * 0.8 - push) {
+        if (car.rpm > data.max_rpm * Real(0.8) - push) {
             if (firm && std::abs(car.traction) > 0.89) shift_gear(car, 1);
-        } else if (car.rpm < data.max_rpm * 0.55 + push && car.gear > 1 && firm) {
+        } else if (car.rpm < data.max_rpm * Real(0.55) + push && car.gear > 1 && firm) {
             shift_gear(car, -1);
         }
     }
@@ -45,32 +45,39 @@ void choose_gear(Car& car, const Step& step, int shift) {
 
 void run_engine(Car& car, const Step& step, int shift) {
     const CarData& data = *car.data;
+    Motion& now = car.now;
     choose_gear(car, step, shift);
-    const double max = data.max_rpm, top = data.top_speed, ratio = data.gear_ratio[car.gear];
-    double rpm = std::min(double(car.rpm), max * 1.1);
+    const Real max = data.max_rpm, top = data.top_speed, ratio = data.gear_ratio[car.gear];
+    float& rpm = car.rpm;
+    rpm = std::min(rpm, float(double(max * 1.1)));
 
     // The road turns the engine ...
-    if (car.gear != 0 && car.now.grounded > 0) {
-        const double share = std::min(step.time * 4 * std::abs(car.traction), 1.0);
-        rpm = (1 - share) * rpm + max / top * std::abs(std::cos(car.drift)) * share * car.now.speed * ratio;
+    if (car.gear != 0 && now.grounded > 0) {
+        const double share = std::min(double(Real(step.time) * 4 * std::abs(car.traction)), 1.0);
+        rpm = float(share * Real(now.speed) * std::abs(std::cos(Real(car.drift))) * (max / top) * ratio +
+                    (1 - Real(float(share))) * rpm);
     }
     // ... and the throttle does.
-    const double x = rpm / max * (car.gear == 0 ? 1.5 : 1.6) - 1 + ratio * 0.22;
-    double torque = (1 - x * x) * ratio * ratio * 0.8;
+    const Real x = float(rpm / max) * Real(car.gear == 0 ? 1.5 : 1.6) - 1 + ratio * 0.22;
+    float torque = float((1 - x * x) * (ratio * ratio) * 0.8);
     if (torque < 0) torque *= 2;
-    const double push = torque * max * car.throttle * data.power * (1 - std::max(car.damage.engine - 1, 0.0f) * 0.3);
-    double drag = max * 0.2;
-    if (car.gear != 0) drag += ratio * 0.5 * car.traction * car.now.grounded * max * car.now.speed / top;
-    rpm = std::clamp(rpm + (push - drag) * step.time, 0.0, car.now.grounded > 0 ? max * 0.98 : max);
-    car.rpm = float(rpm);
+    const Real broken = std::max(car.damage.engine - 1, 0.0f);
+    const float push = float((1 - broken * 0.3) * (torque * max * car.throttle * data.power));
+    float drag = car.gear == 0 ? 0 : float(ratio * 0.5 * car.traction * now.grounded * max * now.speed / top);
+    drag = float(max * 0.2 + drag);
+    rpm = std::max(float((Real(push) - drag) * step.time + rpm), 0.0f);
+    rpm = std::min(rpm, now.grounded > 0 ? float(double(max * 0.98)) : data.max_rpm);
 
     if (car.gear == 0) {
-        car.now.drive_speed = car.now.speed;
+        now.drive_speed = now.speed;
     } else {
-        // Computer drivers hold back a little, and more so when somebody wants to pass.
-        const double hold_back = (car.computer ? car.handicap : 0) + (car.behind ? 2.5 : 0);
-        if (car.now.grounded > 0) car.now.drive_speed = float(top / max * (rpm / ratio) - hold_back);
-        if (car.now.drive_speed < 10 && car.throttle < 0.1f) car.now.drive_speed = 0;
+        if (now.grounded > 0) {
+            now.drive_speed = float(rpm / ratio * (top / max));
+            // Computer drivers hold back a little, and more so when somebody wants to pass.
+            if (car.behind) now.drive_speed -= 2.5f;
+            if (car.computer) now.drive_speed -= car.handicap;
+        }
+        if (now.drive_speed < 10 && car.throttle < 0.1) now.drive_speed = 0;
     }
 }
 
@@ -87,12 +94,13 @@ void turn_wheel(Car& car, const Controls& controls) {
 
 void steer(Car& car, const Step& step) {
     // The faster, the less the front wheels turn; more throttle takes some away too.
-    const double calm = 4 * car.now.speed / car.data->top_speed + 2;
-    double turn = (1.6 - car.throttle * 0.6) * car.steer / calm * std::pow(std::cos(car.drift), 4);
+    const Real calm = Real(car.now.speed) * 4 / car.data->top_speed + 2;
+    const Real c = std::cos(Real(car.drift)), square = c * c;
+    float turn = float(car.steer / calm * (1.6 - car.throttle * Real(0.6)) * (square * square));
     // Into the slide it takes more.
-    if (car.drift * turn > 0) turn *= 1 + std::abs(std::sin(car.drift)) * 1.5;
-    if (car.computer) car.steer_now = float(turn);
-    else step.smooth.follow(car.steer_now, turn, int(21 - car.data->suspension * 5));
+    if (car.drift * turn > 0) turn = float((std::abs(std::sin(Real(car.drift))) * 1.5 + 1) * turn);
+    if (car.computer) car.steer_now = turn;
+    else step.smooth.follow(car.steer_now, turn, int(21 - Real(car.data->suspension) * 5));
     if (car.parked) {
         car.steer_now = car.steer = car.throttle = car.turn_brake = 0;
         car.brake = 1;

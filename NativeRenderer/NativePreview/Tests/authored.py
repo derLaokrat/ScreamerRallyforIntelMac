@@ -226,37 +226,33 @@ def drive(folder, track, half=3000):
     """The road for the wheels, with a wall on both sides, and the way of the computer drivers."""
     middle = [(round(x), round(z), turn) for x, z, turn in oval(POINTS)]
     line = middle[::4][:-1]
-    road = drive_files.Road.__new__(drive_files.Road)
-    road.triangles, road.bounds, road.pieces, road.borders, road.ways = [], [], {}, {}, {}
-    cell = lambda x, z: (math.floor((x + drive_files.MIDDLE) / drive_files.CELL), math.floor((z + drive_files.MIDDLE) / drive_files.CELL))
+    cell = lambda x, z: (math.floor((z + drive_files.MIDDLE) / drive_files.CELL), math.floor((x + drive_files.MIDDLE) / drive_files.CELL))
     beside = lambda point, far: (round(point[0] + far * math.cos(point[2])), 0, round(point[1] + far * math.sin(point[2])))
+    road, cells = drive_files.Road(), {}
     for number, (a, b) in enumerate(zip(middle, middle[1:])):
-        begin = len(road.triangles)
-        right, left, right_too, left_too = beside(a, -half), beside(a, half), beside(b, -half), beside(b, half)
-        for corners in ((right, left, left_too), (right, left_too, right_too)):
-            road.triangles.append((corners, (number + 8) % 16 // 8, number))
-            across, along = [p[0] for p in corners], [p[2] for p in corners]
-            road.bounds.append((min(across), max(across), min(along), max(along)))
         between = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, a[2] + math.remainder(b[2] - a[2], 2 * math.pi) / 2
-        road.pieces.setdefault(cell(*between[:2]), []).append(range(begin, begin + 2))
-        road.ways.setdefault(cell(*between[:2]), []).append((between[2], round(between[0]), round(between[1])))
+        x, z = round(between[0]), round(between[1])
+        corners = [(p[0] - x, 0, p[2] - z) for p in (beside(a, -half), beside(a, half), beside(b, half), beside(b, -half))]
+        shape = road.shape((math.ceil(max(math.hypot(p[0], p[2]) for p in corners)), 0, 0), [corners])
+        here = cells.setdefault(cell(x, z), ([], [], []))
+        here[0].append((shape, x, 0, z, 0, (number + 8) % 16 // 8))
+        here[2].append((between[2], x, z))
         for far in (-.9 * half, .9 * half):
-            x, _, z = beside(between, far)
-            road.borders.setdefault(cell(x, z), []).append((between[2], x, z))
+            at, _, to = beside(between, far)
+            cells.setdefault(cell(at, to), ([], [], []))[1].append((math.pi - between[2], at, to))     # borders count the other way round
+    for place, lists in sorted(cells.items()):
+        road.cell(*place, *lists)
     ways = []
     for number, (x, z, heading) in enumerate(line):
         further = (number + 1) % len(line)
         onward = math.dist((x, z), line[further][:2]) / 2
         ways.append((1, x, z, 0, further, x, z, 0, round(x + onward * math.sin(heading)), round(z - onward * math.cos(heading)), 0, 0, 0, 0))
     bends = [value for node, far in zip(ways, drive_files.distances(ways)) for value in (*node[5:7], *node[8:10], node[3], far)]
-    order, borders, directions, cells, grid = road.grid()
-    faces = b''.join(struct.pack('<9f2i', *(p[axis] for axis in range(3) for p in corners), kind, piece) for corners, kind, piece in road.triangles)
     # Asphalt, and dirt that raises dust: grip on three kinds of tyres, roughness, dust, its spread, two sounds.
     kinds = struct.pack('<3f6i', 1.4, 1.3, 1.2, 0, 1, 63, 0, 1, 0) + struct.pack('<3f6i', 1.2, 1.6, 1.5, 2, 5, 63, 0, 3, 0)
     stands = b''.join(struct.pack('<6fif', x, 900, -4000 - 6000 * n, 0, 0, 0, 0, 0) for n, x in enumerate((1800, -1800) * 4))
-    drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), (len(road.triangles), faces),
-                      (len(order), order.tobytes()), (len(borders) // 3, borders.tobytes()), (len(directions) // 3, directions.tobytes()), (len(cells) // 6, cells.tobytes()),
-                      (len(grid), grid.tobytes()), (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),
+    drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), *road.lists(),
+                      (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),
                       (2, struct.pack('<2fi2fi', 0, -20000, 0, 0, -40000, 3)), (8, stands))
 
 

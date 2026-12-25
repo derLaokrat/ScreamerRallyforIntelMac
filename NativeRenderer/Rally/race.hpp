@@ -15,7 +15,7 @@ namespace rally {
 
 /// One step of the game, on the watch. The cars move for a tenth longer, as they always did.
 inline constexpr double kTick = 0.03;
-inline constexpr float kMovement = 0.033f;
+inline constexpr float kMovement = 0.03299998f;
 inline constexpr double kCountdown = 3;
 /// Stands for a time that nobody has driven yet.
 inline constexpr double kNoTime = 3599.999;
@@ -82,7 +82,7 @@ struct Racer {
     bool in_tunnel = false;
     int skid = 0;              // 0 ... 100: how much the tyres scream
     double distance = 0;       // on the way so far, at the end of the last step
-    double coast = 0;          // after the finish: seconds until the brakes
+    float coast = 0;           // after the finish: seconds until the brakes
     double dust = 0;           // seconds since the last cloud
 };
 
@@ -199,6 +199,7 @@ class Race {
     std::vector<Spark> sparks_;
     std::vector<double> first_;                      // when the leader was through with each sector
     double clock_ = 0;
+    float beat_ = 0;                                 // the same as the original counts it: the computer drivers go by it
     bool started_ = false;
     int made_ = 0;
     uint32_t seed_ = 1;

@@ -23,9 +23,17 @@ Whoever uses it (`game.hpp`) hands in keys by their names, clicks by the number 
 
 ## True to the original
 
-The formulas are those of 1997, function by function. The code is new: names instead of addresses, one file for each matter, no global state. Each function was compared with the original. Both calculated the same moments of real races on all seven courses, with and without damage, up to 36,000 times each. For engine, steering, walls, the order of the field and the pace of the opponents there was no difference. In the rest up to two results in a hundred differ by a rounding, mostly by a single step of 2.5 mm. Collisions happen at the same moment and send the cars the same way, to the millimeter.
+The cars drive exactly as in 1997. The code is new: names instead of addresses, one file for each matter, no global state. But it makes the same sums in the same order, and it rounds where the original did: it calculates with the 80 bits of the old maths processor, which Intel Macs still have, and cuts a number to 32 bits when it is put away (`Real` in `math.hpp`).
 
-Some oddities are part of how the game feels, so they are kept on purpose: springs that are pressed too far read into the next line of their table, and the dirt in the stadium has a roughness that no other ground has.
+This was compared with the program of 1997 itself. Every function got the same input as the original, 9.5 million times on six courses, and gave the same result to the last bit. Then whole races ran side by side on all seven courses, with the same keys: six cars, three laps, collisions and all. From the first seconds until long after the finish, every car was at the same place in every step, with the same speed, gear and revs. In Sweden this holds once the last of the three mistakes below is put back for the test. `NativePreview/Tests/Game.cpp` checks on every machine that it still calculates these numbers.
+
+Three things differ on purpose, because they were mistakes of the original:
+
+- A blow while a wheel was more than worn out made the old program read numbers that had nothing to do with springs. A car could be thrown away at millions of km/h. Now the spring just gives way.
+- A blow against one side of the tail counted up to eight times as much as one against the other.
+- A car on a stretch without any known direction, as there are some in Sweden, got the direction of another car, and opponents braked for nothing. Now it keeps its own.
+
+Other oddities are part of how the game feels, so they are still there: springs that are pressed too far read into the next line of their table, and the dirt in the stadium has a roughness that no other ground has.
 
 The same keys always make the same race. A replay is therefore no recording of places: the race is driven once more, from the keys of every step.
 

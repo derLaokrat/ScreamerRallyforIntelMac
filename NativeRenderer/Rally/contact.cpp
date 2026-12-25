@@ -9,94 +9,104 @@ namespace {
 /// The two corners of each side of a car, see Side.
 constexpr int kEnds[kSides][2] = {{kRearRight, kFrontRight}, {kFrontRight, kFrontLeft}, {kFrontLeft, kRearLeft}, {kRearLeft, kRearRight}};
 /// The body reaches this much further than the wheels.
-constexpr double kReach = 1.4;
-constexpr double kNever = 2;
+constexpr float kReach = 1.4f;
+constexpr float kNever = 2;
 
 using Outline = std::array<Vec3, kCorners>;
 
-Vec3 middle(const Outline& corner) {
-    return (corner[0] + corner[2] + corner[1] + corner[3]) * 0.25;
+/// The last bit depends on which corner is added last.
+Vec3 middle(const Outline& corner, size_t last = kRearRight) {
+    return (corner[kFrontLeft] + corner[kFrontRight] + corner[kRearLeft + kRearRight - last] + corner[last]) * 0.25;
 }
 
-Outline outline(const Motion& motion) {
-    const Vec3 centre = middle(motion.corner);
+/// The corners of the body. `cut`: rounded once more on the way, as the original does it for the
+/// car whose corners it moves.
+Outline outline(const Motion& motion, Vec3 centre, bool cut = false) {
     Outline all;
-    for (size_t i = 0; i < kCorners; ++i) all[i] = (motion.corner[i] - centre) * kReach + centre;
+    for (size_t i = 0; i < kCorners; ++i) {
+        const Vec3 at = motion.corner[i];
+        const auto out = [](float corner, float from) { return (Real(corner) - from) * kReach; };
+        const Real x = out(at.x, centre.x), y = out(at.y, centre.y);
+        all[i] = {float((cut ? float(x) : x) + centre.x), float((cut ? float(y) : y) + centre.y),
+                  float(out(at.z, centre.z)) + centre.z};
+    }
     return all;
 }
 
 /// When a point on its way from p0 to p1 meets a side on its way from a0-b0 to a1-b1: 0 ... 1, or never.
-double crossing(Vec3 p0, Vec3 p1, Vec3 a0, Vec3 a1, Vec3 b0, Vec3 b1) {
-    const Vec3 a = a1 - a0, b = b1 - b0, both = a + b;
+float crossing(Vec3 p0, Vec3 p1, Vec3 a0, Vec3 a1, Vec3 b0, Vec3 b1) {
+    const Vec3 way = p1 - p0, a = a1 - a0, b = b1 - b0;
     // The side keeps its mean direction and moves as far as its faster end.
-    const double ex = ((double(b0.x) - a0.x) + (double(b1.x) - a1.x)) * 0.5, ez = ((double(b0.z) - a0.z) + (double(b1.z) - a1.z)) * 0.5;
-    const double far = std::max(length(a), length(b)), all = length(both);
-    const double vx = all == 0 ? 0 : both.x / all * far, vz = all == 0 ? 0 : both.z / all * far;
-    const double qx = (double(a0.x) + b0.x + a1.x + b1.x) * 0.25 - (ex + vx) * 0.5;
-    const double qz = (double(a0.z) + b0.z + a1.z + b1.z) * 0.25 - (ez + vz) * 0.5;
-    const double px = double(p1.x) - p0.x, pz = double(p1.z) - p0.z;
-    const double det = (vx - px) * ez + (pz - vz) * ex;
+    const Vec3 side = between(a0, b0, a1, b1);
+    const float far = std::max(float(std::sqrt(Real(a.x * a.x + a.y * a.y + a.z * a.z))),
+                               float(std::sqrt(Real(b.x) * b.x + b.y * b.y + b.z * b.z)));
+    const Vec3 move = unit_length(a + b) * far;
+    const auto half = [](float one, float other) { return float((Real(one) + other) * 0.5); };
+    const Vec3 three = a0 + b0 + a1;
+    const float qx = float((Real(three.x) + b1.x) * 0.25 - half(side.x, move.x));
+    const float qz = float((Real(three.z) + b1.z) * 0.25) - half(side.z, move.z);
+    const float det = float((Real(way.z) - move.z) * side.x + (Real(move.x) - way.x) * side.z);
     if (det == 0) return kNever;
-    const double when = ((p0.x - qx) * ez + (qz - p0.z) * ex) / det;
-    if (when < 0 || when > 1) return kNever;
-    if (ex == 0 && ez == 0) return kNever;
-    const double where = ex == 0 ? ((pz - vz) * when + p0.z - qz) / ez : ((px - vx) * when + p0.x - qx) / ex;
+    const float when = float(((Real(p0.x) - qx) * side.z + (Real(qz) - p0.z) * side.x) / det);
+    if (when < 0 || when > 1 || (side.x == 0 && side.z == 0)) return kNever;
+    const float where = side.x == 0 ? float(((Real(way.z) - move.z) * when + p0.z - qz) / side.z)
+                                    : float(((Real(way.x) - move.x) * when + p0.x - qx) / side.x);
     return where < 0 || where > 1 ? kNever : when;
 }
 
 /// Back to a moment within the step.
-void turn_back(Car& car, double share) {
+void turn_back(Car& car, float share) {
     Motion& now = car.now;
     const Motion& old = car.before;
-    const auto between = [&](double a, double b) { return a * share + b * (1 - share); };
-    now.place = {unit(between(now.place.x, old.place.x)), unit(between(now.place.y, old.place.y)), unit(between(now.place.z, old.place.z))};
-    now.pitch = float(wrap(between(now.pitch, old.pitch)));
-    now.heading = float(wrap(between(now.heading, old.heading)));
-    now.roll = float(wrap(between(now.roll, old.roll)));
+    const float rest = 1 - share;
+    const auto mixed = [&](float a, float b) { return Real(b) * rest + Real(a) * share; };
+    const auto angle = [&](float a, float b) { return wrap(Real(a * share) + b * rest); };
+    now.place = {unit(mixed(now.place.x, old.place.x)), unit(mixed(now.place.y, old.place.y)), unit(mixed(now.place.z, old.place.z))};
+    now.pitch = angle(now.pitch, old.pitch);
+    now.heading = angle(now.heading, old.heading);
+    now.roll = angle(now.roll, old.roll);
     for (size_t i = 0; i < kCorners; ++i) {
-        const Vec3 a = now.corner[i], b = old.corner[i];
-        now.corner[i] = {float(between(a.x, b.x)), float(between(a.y, b.y)), float(between(a.z, b.z))};
-        now.wheel[i].height = unit(between(now.wheel[i].height, old.wheel[i].height));
-        now.wheel[i].spring = float(between(now.wheel[i].spring, old.wheel[i].spring));
+        now.corner[i] = now.corner[i] * share + old.corner[i] * rest;
+        now.wheel[i].height = unit(mixed(now.wheel[i].height, old.wheel[i].height));
+        now.wheel[i].spring = float(mixed(now.wheel[i].spring, old.wheel[i].spring));
     }
 }
 
 /// What a blow does to one of the two: it is pushed away, and it turns.
 void bounce(Car& car, Vec3 place, Vec3 speed) {
     Motion& now = car.now;
-    const Vec3 centre = middle(now.corner), way = place - centre;
-    const double far = length(way);
-    const Vec3 to = far == 0 ? Vec3{} : way * (1 / far);
-    const double direction = heading(to.x, to.z);
-    const Vec3 along = to * (double(speed.x) * to.x + double(speed.y) * to.y + double(speed.z) * to.z), across = speed - along;
+    const Vec3 centre = middle(now.corner), to = unit_length(place - centre);
+    const float direction = heading(to.x, to.z);
+    const Vec3 along = to * (Real(speed.y) * to.y + Real(speed.x) * to.x + Real(speed.z) * to.z), across = speed - along;
     for (size_t i = 0; i < kCorners; ++i) {
         const Vec3 arm = now.corner[i] - centre;
-        const double turn = heading(arm.x, arm.z) - direction, share = (1 - std::abs(wrap(turn)) / kPi) * 0.3;
-        const double c = std::cos(turn), s = std::sin(turn);
-        now.velocity[i].x += float(along.x + (across.x * c - across.z * s) * share);
-        now.velocity[i].z += float(along.z + (across.x * s + across.z * c) * share);
+        const float there = heading(arm.x, arm.z);
+        const float share = float((1 - std::abs(wrap(Real(there) - direction) * Real(float(1 / kPi)))) * 0.3);
+        const Real c = std::cos(Real(there) - direction), s = std::sin(Real(there) - direction);
+        now.velocity[i].x += along.x + float(c * across.x - s * across.z) * share;
+        now.velocity[i].z += along.z + float((c * across.z + s * across.x) * share);
     }
 }
 
 /// How far to push so that no corner of `points` is inside `box` any more, in lengths of (x, z).
-double overlap(const Outline& points, const Outline& box, double x, double z) {
-    double most = 0;
+float overlap(const Outline& points, const Outline& box, float x, float z) {
+    float most = 0;
     for (const Vec3& p : points) {
         bool inside = true;
-        double first = 0;
+        Real first = 0;
         for (int side = 0; side < kSides; ++side) {
             const Vec3 a = box[size_t(kEnds[side][0])], e = box[size_t(kEnds[side][1])] - a, d = p - a;
-            const double beside = double(d.z) * e.x - double(d.x) * e.z + double(d.y) * e.y;
+            const Real beside = Real(d.z) * e.x - Real(d.x) * e.z + Real(d.y) * e.y;
             if (side == 0) first = beside;
             else if (beside * first < 0) inside = false;
         }
         if (!inside) continue;
         for (const auto& ends : kEnds) {
-            const Vec3 a = box[size_t(ends[0])], e = box[size_t(ends[1])] - a;
-            const double det = e.z * x - z * e.x;
+            const Vec3 a = box[size_t(ends[0])], b = box[size_t(ends[1])], e = b - a;
+            const float det = float((Real(b.z) - a.z) * x - Real(z) * e.x);
             if (det == 0) continue;
-            const double dx = double(a.x) - p.x, dz = double(p.z) - a.z;
-            const double push = (dz * e.x + dx * e.z) / det, where = (dz * x + dx * z) / det;
+            const Real dx = Real(a.x) - p.x, dz = Real(p.z) - a.z, share = 1 / Real(det);
+            const float push = float((dx * e.z + dz * e.x) * share), where = float((dx * z + dz * x) * share);
             if (where >= 0 && where <= 1) most = std::max(most, push);
         }
     }
@@ -106,18 +116,23 @@ double overlap(const Outline& points, const Outline& box, double x, double z) {
 }  // namespace
 
 std::optional<Blow> collide(std::span<Car* const> cars, const Step& step) {
-    double when = kNever;
+    float when = kNever;
     int one = 0, other = 0, corner = 0, side = 0;
-    std::vector<Outline> now, before;
-    for (const Car* car : cars) now.push_back(outline(car->now)), before.push_back(outline(car->before));
+    std::vector<Outline> before, now, points;
+    for (const Car* car : cars) {
+        const Vec3 centre = middle(car->now.corner);
+        before.push_back(outline(car->before, middle(car->before.corner)));
+        now.push_back(outline(car->now, centre));
+        points.push_back(outline(car->now, centre, true));
+    }
     for (size_t i = 0; i < cars.size(); ++i) {
         for (size_t j = 0; j < cars.size(); ++j) {
-            const double near = unit((cars[i]->data->length + cars[j]->data->length) * 2);
+            const float near = (cars[i]->data->length + cars[j]->data->length) * 2;
             if (i == j || length(middle(cars[j]->now.corner) - middle(cars[i]->now.corner)) >= near) continue;
             for (int c = 0; c < kCorners; ++c) {
                 for (int s = 0; s < kSides; ++s) {
                     const size_t a = size_t(kEnds[s][0]), b = size_t(kEnds[s][1]), p = size_t(c);
-                    const double t = crossing(before[i][p], now[i][p], before[j][a], now[j][a], before[j][b], now[j][b]);
+                    const float t = crossing(before[i][p], points[i][p], before[j][a], now[j][a], before[j][b], now[j][b]);
                     if (t < when) when = t, one = int(i), other = int(j), corner = c, side = s;
                 }
             }
@@ -134,8 +149,11 @@ std::optional<Blow> collide(std::span<Car* const> cars, const Step& step) {
     // The corner of one meets the side of the other between its two ends.
     const size_t a = size_t(kEnds[side][0]), b = size_t(kEnds[side][1]);
     const Vec3 place = x.now.corner[size_t(corner)], speed = x.now.velocity[size_t(corner)];
-    const double to_a = length(y.now.corner[a] - place), to_b = length(y.now.corner[b] - place), where = to_a / (to_a + to_b);
-    const Vec3 from_a = y.now.velocity[a] * (1 - where), from_b = y.now.velocity[b] * where, against = speed - from_a - from_b;
+    const float to_a = float(length(y.now.corner[a] - place)), to_b = float(length(y.now.corner[b] - place));
+    const float where = to_a * float(1 / (Real(to_a) + to_b));
+    const Vec3 from_a = y.now.velocity[a] * (1 - Real(where)), from_b = y.now.velocity[b] * where;
+    const Vec3 against{float(Real(speed.x) - from_a.x - from_b.x), float(Real(speed.y) - from_a.y - from_b.y),
+                       speed.z - from_a.z - from_b.z};
 
     Blow blow;
     blow.when = when, blow.one = one, blow.other = other;
@@ -143,7 +161,7 @@ std::optional<Blow> collide(std::span<Car* const> cars, const Step& step) {
     blow.place = place;
     blow.speed = sum(speed, from_a, from_b) * 0.5;
     hurt(x, step, is_front(corner) ? kSideFront : kSideBack, corner, 1, blow.force);
-    hurt(y, step, Side(side), int(where >= 0.5 ? b : a), std::abs(where - 0.5) * 2, blow.force);
+    hurt(y, step, Side(side), int(where >= 0.5f ? b : a), float(std::abs(Real(where) - 0.5) * 2), blow.force);
     bounce(x, place, against * -1);
     bounce(y, place, against);
     return blow;
@@ -153,10 +171,10 @@ void keep_apart(std::span<Car* const> cars) {
     for (size_t i = 0; i < cars.size(); ++i) {
         for (size_t j = i + 1; j < cars.size(); ++j) {
             Car &x = *cars[i], &y = *cars[j];
-            const Vec3 way = middle(y.now.corner) - middle(x.now.corner);
+            const Vec3 here = middle(x.now.corner, kRearLeft), there = middle(y.now.corner, kRearLeft), way = there - here;
             if (std::hypot(way.x, way.y) >= x.data->length + y.data->length) continue;
-            const Outline first = outline(x.now), second = outline(y.now);
-            const double much = std::max(overlap(first, second, -way.x, -way.z), overlap(second, first, way.x, way.z));
+            const Outline first = outline(x.now, here), second = outline(y.now, there);
+            const float much = std::max(overlap(first, second, -way.x, -way.z), overlap(second, first, way.x, way.z));
             if (much <= 0) continue;
             const Vec3 push = Vec3{way.x, 0, way.z} * much;
             for (size_t c = 0; c < kCorners; ++c) {
@@ -168,8 +186,8 @@ void keep_apart(std::span<Car* const> cars) {
             const auto gap = [](Vec3 a, Vec3 b) { return std::hypot(double(a.x) - b.x, double(a.z) - b.z); };
             if (gap(x.now.corner[kFrontRight], y.now.corner[kFrontLeft]) + gap(x.now.corner[kFrontLeft], y.now.corner[kFrontRight]) >= x.data->width * 3) continue;
             for (Car* car : {&x, &y}) {
-                car->slide_angle = float(wrap(car->now.heading - kPi / 5));
-                car->slide_side = sign(wrap(car->slide_angle - car->now.heading));
+                car->slide_angle = wrap(Real(car->now.heading) - kHalfTurn / 5);
+                car->slide_side = sign(wrap(Real(car->slide_angle) - car->now.heading));
             }
         }
     }

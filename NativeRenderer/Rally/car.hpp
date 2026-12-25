@@ -93,6 +93,7 @@ struct Damage {
     std::array<float, kCorners> wheel{};  // 0 ... 2
     std::array<float, kSides> side{};     // 0 ... 1
     std::array<bool, kSides> torn{};      // parts that hang loose
+    std::array<int, kCorners> spring_calm{};  // of a wheel that was hit; 0 = as it was set up
 };
 
 /// Where a car is on its way round the course.
@@ -101,9 +102,10 @@ struct Progress {
     int laps = 0;              // the most of them so far
     int sector = 0;            // fifths of a round since the start
     int sectors = 0;           // the most of them so far
-    double line = 0;           // place on the racing line, in bends of this round
-    double distance = 0;       // all the way from the start
-    double aside = 0;          // from the line, to the left
+    OnLine point;              // of the racing line that is nearest
+    float line = 0;            // the same in bends since the start
+    float distance = 0;        // all the way from the start
+    float aside = 0;           // from the line, to the left
     int place = 1;             // in the race
     bool done = false;         // over the line for the last time
 };
@@ -164,13 +166,13 @@ struct Car {
 /// The step all cars take together.
 struct Step {
     const Course& course;
-    double time;               // of the movement
-    double clock;              // on the watch
+    float time;                // of the movement
+    float clock;               // on the watch
     bool started = false;      // the lights are out
     bool damages = false;
     float damage_factor = 1;
     Smoothing smooth;
-    Step(const Course& c, double movement, double watch) : course(c), time(movement), clock(watch), smooth(movement) {}
+    Step(const Course& c, float movement, float watch) : course(c), time(movement), clock(watch), smooth(movement) {}
 };
 
 // One step, in this order.
@@ -186,11 +188,11 @@ void steer(Car& car, const Step& step);
 /// Follows the car along the line. Returns 1 or -1 when it passed the start, else 0.
 int measure_progress(Car& car, const Step& step);
 /// The computer at the wheel of one of the cars. `race_clock` counts from the start of the countdown.
-void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& step, double race_clock, bool careful);
+void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& step, float race_clock, bool careful);
 
 // Parts of a step.
 /// A corner that hits hard breaks something. `sideways`: 0 the side takes it all ... 1 the corner does.
-void hurt(Car& car, const Step& step, Side side, int corner, double sideways, double force);
+void hurt(Car& car, const Step& step, Side side, int corner, float sideways, float force);
 void corners_from_body(Car& car);
 void body_from_corners(Car& car, const Step& step);
 void rest_on_springs(Car& car, const Step& step);

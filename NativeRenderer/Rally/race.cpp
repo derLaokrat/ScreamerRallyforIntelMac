@@ -102,9 +102,10 @@ void Race::step(const Controls& first, const Controls& second) {
     }
     const int before = int(clock_);
     clock_ += kTick;
+    beat_ += float(kTick);
     take_places(cars_);
-    hold_back(cars_, garage_.rules.pace[size_t(options_.level)], clock_);
-    const bool start = !started_ && clock_ > kCountdown;
+    hold_back(cars_, garage_.rules.pace[size_t(options_.level)], beat_);
+    const bool start = !started_ && beat_ > kCountdown;
     if (start) started_ = true;
     for (Player& player : players_) {
         player.happened.started = start;
@@ -152,7 +153,7 @@ void Race::meet(const Step& step) {
         throw_sparks(blow->force, blow->place, blow->speed);
         for (size_t n = 0; n < players_.size(); ++n)
             if (size_t(blow->one) == n || size_t(blow->other) == n) players_[n].happened.bump = blow->force;
-        const double left = (1 - blow->when) * step.time;
+        const float left = float((1 - blow->when) * step.time);
         if (left > kShortest) {
             Step rest(course_, left, step.clock);
             rest.started = step.started, rest.damages = step.damages, rest.damage_factor = step.damage_factor;
@@ -170,10 +171,11 @@ void Race::measure(Racer& racer, const Step& step) {
     Car& car = racer.car;
     Progress& p = car.progress;
     if (started_ && !p.done) {
-        racer.times.total += step.clock;
-        racer.times.lap += step.clock;
+        racer.times.total += kTick;
+        racer.times.lap += kTick;
     }
-    car.shaken = std::max(float(car.shaken - step.clock), 0.0f);
+    car.shaken = std::max(car.shaken - step.clock, 0.0f);
+    racer.coast = std::max(racer.coast - step.clock, 0.0f);
     Player* player = player_of(racer);
     const Controls controls = player ? player->controls : Controls{};
     const int gear = car.gear;
@@ -184,13 +186,13 @@ void Race::measure(Racer& racer, const Step& step) {
     const int rounds = measure_progress(car, step);
     p.lap += rounds;
     // The line is crossed somewhere between two steps.
-    const double way = p.distance - racer.distance, beyond = p.distance - course_.line().length() * p.lap;
-    const double late = rounds > 0 && way > 0 ? std::clamp(beyond / way, 0.0, 1.0) * step.clock : 0;
+    const double way = p.distance - racer.distance, beyond = p.distance - double(course_.line().length()) * p.lap;
+    const double late = rounds > 0 && way > 0 ? std::clamp(beyond / way, 0.0, 1.0) * kTick : 0;
     racer.distance = p.distance;
     const bool lap = p.lap > p.laps && !p.done;
     if (lap) racer.times.lap -= late;
 
-    const int size = course_.line().size(), sector = int((double(size) * p.lap + p.line) * kSectors / size);
+    const int size = course_.line().size(), sector = int(Real(p.line) * kSectors / size);
     if (sector != p.sector) {
         const int before = p.sector;
         p.sector = sector;
@@ -207,17 +209,16 @@ void Race::measure(Racer& racer, const Step& step) {
 void Race::take_wheel(Racer& racer, const Step& step) {
     Car& car = racer.car;
     const int number = int(&racer - racers_.data());
+    const bool careful = options_.opponents.empty();
     if (car.progress.done) {
         // Over the line the computer takes the wheel, and stops.
-        drive_by_computer(car, number, cars_, step, clock_, true);
-        if (racer.coast > 0) {
-            racer.coast -= step.clock;
-        } else {
+        drive_by_computer(car, number, cars_, step, beat_, careful);
+        if (racer.coast == 0) {
             car.brake = 1;
             car.throttle = 0;
         }
     } else if (car.computer || options_.demo) {
-        drive_by_computer(car, number, cars_, step, clock_, false);
+        drive_by_computer(car, number, cars_, step, beat_, careful);
     } else {
         turn_wheel(car, player_of(racer)->controls);
     }
@@ -284,7 +285,8 @@ void Race::new_lap(Racer& racer, double late) {
     p.done = true;
     times.total -= late;
     // The first ones roll out a little further than those behind them.
-    racer.coast = racers_.size() > 1 ? 0.2 * double(int(racers_.size()) - p.place) : ghost_ && times.total < ghost_->total ? 0.2 : 0;
+    const int behind = racers_.size() > 1 ? int(racers_.size()) - p.place : ghost_ && times.total < ghost_->total;
+    racer.coast = float(behind * Real(0.2));
     if (!player) return;
     player->happened.finished = true;
     player->finished_at = clock_;
@@ -397,7 +399,7 @@ Vec3 Race::place_of(const Racer& racer, const Puff& puff) const {
 }
 
 void Race::throw_sparks(double force, Vec3 place, Vec3 speed) {
-    const int count = std::min(int(force * kUnitsPerSecondToKmh * 30 / 60), int(kMostSparks));
+    const int count = std::min(int(force / kMetre * 3.6 * 30 / 60), int(kMostSparks));
     for (int i = 0; i < count && sparks_.size() < kMostSparks; ++i) {
         const auto scatter = [&](int range) { return float(random() % range - range / 2); };
         Spark s;

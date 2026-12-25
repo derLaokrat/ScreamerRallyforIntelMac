@@ -64,16 +64,17 @@ CarData prepare(const Model& m, const Setup& setup, const Rules& rules, const Co
     d.automatic = automatic;
     d.power = 1;
     d.straighten = m.straighten;
-    d.grip = float((1.1 - std::abs(course.best_pressure(d.tyres) - setup.pressure) * 0.05) * m.grip);
-    d.top_speed = float(m.top_speed * 1.12 + (setup.pressure - 2) - rules.slower[d.tyres]);
+    d.grip = float((1.1 - Real(std::abs(course.best_pressure(d.tyres) - setup.pressure)) * 0.05) * m.grip);
+    d.top_speed = float(m.top_speed * Real(1.12)) + float(setup.pressure - 2 - rules.slower[d.tyres]);
+    d.max_steer = float((Real(setup.handling - 2) * 0.15 + 0.7) * m.steer);
     // The computer may turn the wheels a little further.
-    d.max_steer = float(((setup.handling - 2) * 0.15 + 0.7) * m.steer * (computer ? 1.3 : 1));
+    if (computer) d.max_steer = float(d.max_steer * Real(1.3));
     d.front_brake = setup.brakes * 0.25f;
     d.suspension = (setup.front_springs + setup.rear_springs) * 0.5f;
-    const double gain = m.all_wheels() ? 0.01 : 0.005;
+    const float gain = m.all_wheels() ? 0.01f : 0.005f;
     for (int i = 0; i < kCorners; ++i) {
         const int softer = 2 - (is_front(i) ? setup.front_springs : setup.rear_springs);
-        d.cornering[i] = float(m.cornering[i] + softer * gain);
+        d.cornering[i] = float(softer * Real(gain) + m.cornering[i]);
         d.drive[i] = m.drive[i];
         d.spring_rest[i] = d.spring_range[i] = m.spring + softer * 5;
         d.spring_calm[i] = m.calm + softer * 5;
@@ -89,7 +90,7 @@ void place_on_grid(Car& car, const Step& step, int slot, int row) {
     const CarData& data = *car.data;
     const Line& line = step.course.line();
     const Vec3 start = line.start();
-    const double angle = step.course.direction(start.x, start.z).value_or(0);
+    const double angle = step.course.direction({int(start.x), int(start.z)}).value_or(0);
     const double side = (slot % 2 * 2 - 1) * 1000.0, back = row * 2000.0;
     const double x = start.x + std::sin(angle + kPi / 2) * side + std::sin(angle + kPi) * back;
     const double z = start.z - std::cos(angle + kPi / 2) * side - std::cos(angle + kPi) * back;

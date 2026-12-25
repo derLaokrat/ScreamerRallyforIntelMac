@@ -21,6 +21,6 @@ struct Pace {
 void take_places(std::span<Car* const> cars);
 
 /// Every eight seconds the computer's cars learn anew how fast they may be.
-void hold_back(std::span<Car* const> cars, const Pace& pace, double race_clock);
+void hold_back(std::span<Car* const> cars, const Pace& pace, float race_clock);
 
 }  // namespace rally
