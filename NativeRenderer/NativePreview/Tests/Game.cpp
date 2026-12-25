@@ -159,6 +159,15 @@ void dust(const std::string &library) {
     assert(clouds > 100 && clods > 10 && most < Dust::most);
 }
 
+// A course with notes that nobody can hear gets some from its line: here both ends of an oval.
+void notes(const std::string &library) {
+    const auto written = Course::load(library + "/course-0/course.rally"), made = Course::load(library + "/course-6/course.rally");
+    assert(written->notes().size() == 2 && written->notes()[0].turn == Turn::Left && written->notes()[1].turn == Turn::HardRight);
+    assert(made->notes().size() == 2 && made->notes()[0].turn == made->notes()[1].turn);
+    assert(made->notes()[0].turn == Turn::HardLeft || made->notes()[0].turn == Turn::HardRight);
+    for (const Note &note : made->notes()) printf("a note at %.0f %.0f: %d\n", note.x, note.z, int(note.turn));
+}
+
 int main(int, char **words) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     for (const bool arcade : {true, false}) {
@@ -167,6 +176,7 @@ int main(int, char **words) {
         assert(sum == (arcade ? 0x59390d55966f5156 : 0x8a8fae071e272634));
     }
     dust(words[1]);
+    notes(words[1]);
     std::string total, lap;
     {
         Robot p(words[1], words[2], words[3]);

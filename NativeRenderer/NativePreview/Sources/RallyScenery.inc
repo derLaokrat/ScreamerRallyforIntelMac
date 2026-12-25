@@ -15,6 +15,8 @@ struct PictureRequest {
     PictureRole role=PictureRole::None;
     bool grained=false;                         // the screen adds the finest detail to it
     id<MTLTexture> colors=nil,outline=nil;      // from the private pack: the same picture, larger
+    // Nothing is enlarged more than four times. What is larger was painted anew and has all its details.
+    bool painted()const{return colors && colors.width>4*base.width;}
 };
 
 // What to do with the picture of a surface. Only in China every picture has a
@@ -25,9 +27,10 @@ static PictureRole sceneryRole(int track,id picture,const Batch &b) {
 }
 
 // The optional private pack has the pictures of the courses enlarged, under the
-// digests of the originals. Image files multiply colors by their opacity, so
+// digests of the originals. With the number of a course before it (4-digest) it
+// is for that one alone. Image files multiply colors by their opacity, so
 // trees, people and fences bring their outline as a second picture.
-static void findEnlarged(std::vector<PictureRequest> &requests,const std::vector<id> &pictures,id<MTLDevice> device) {
+static void findEnlarged(std::vector<PictureRequest> &requests,const std::vector<id> &pictures,int track,id<MTLDevice> device) {
     NSString *folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyWorldHD"];
     PictureRequest *all=requests.data();const __strong id *about=pictures.data();
     MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:device];
@@ -35,7 +38,9 @@ static void findEnlarged(std::vector<PictureRequest> &requests,const std::vector
         PictureRequest &request=all[n];
         NSString *digest=pictureDigest(about[n]);
         if(!digest || request.base.width<16 || request.base.height<16)return;
-        NSString *name=[folder stringByAppendingPathComponent:digest],*outline=[name stringByAppendingPathExtension:@"mask.png"];
+        NSString *name=[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%d-%@",track,digest]];
+        if(![NSFileManager.defaultManager fileExistsAtPath:[name stringByAppendingPathExtension:@"jpg"]])name=[folder stringByAppendingPathComponent:digest];
+        NSString *outline=[name stringByAppendingPathExtension:@"mask.png"];
         id<MTLTexture> colors=pictureFile([name stringByAppendingPathExtension:@"jpg"],loader);
         const float shape=(float)request.base.width/request.base.height;
         if(!colors || colors.width<request.base.width || fabsf((float)colors.width/colors.height/shape-1)>.03f)return;
@@ -111,6 +116,7 @@ static std::vector<id<MTLTexture>> refinePictures(const std::vector<PictureReque
     NSUInteger bytes=0;
     for(size_t n=0;n<requests.size();n++){
         const auto &r=requests[n];
+        if(r.painted()){results[n]=bases[n];continue;}
         NSUInteger scale=finerBy(r);
         if(r.colors)scale=std::min<NSUInteger>(scale,4);        // it has its details at this size already
         const NSUInteger cost=r.base.width*r.base.height*scale*scale*16/3;
@@ -127,7 +133,7 @@ static std::vector<id<MTLTexture>> refinePictures(const std::vector<PictureReque
     }
     [encoder endEncoding];
     id<MTLBlitCommandEncoder> blit=[command blitCommandEncoder];
-    for(id<MTLTexture> picture:results)[blit generateMipmapsForTexture:picture];
+    for(size_t n=0;n<requests.size();n++)if(!requests[n].painted())[blit generateMipmapsForTexture:results[n]];
     [blit endEncoding];
     [command commit];[command waitUntilCompleted];
     if(command.status!=MTLCommandBufferStatusCompleted)throw std::runtime_error("The pictures of a course could not be prepared");

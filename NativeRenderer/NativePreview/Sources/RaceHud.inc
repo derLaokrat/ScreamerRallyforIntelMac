@@ -3,26 +3,59 @@
 // everything in Metal. RaceHud.hpp decides what goes where.
 #import <CoreText/CoreText.h>
 
-
-// Manrope comes with the app.
-static id raceHudFont() {
-    static id font=[]()->id{
-        NSString *path=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Fonts/Manrope.ttf"];
-        NSData *data=[NSData dataWithContentsOfFile:path options:0 error:nil];
-        if(!data.length || data.length>1024*1024)return nil;
-        return CFBridgingRelease(CTFontManagerCreateFontDescriptorFromData((__bridge CFDataRef)data));
-    }();
-    return font;
+static id fontFile(NSString *path) {
+    NSData *data=[NSData dataWithContentsOfFile:path options:0 error:nil];
+    if(!data.length || data.length>1024*1024)return nil;
+    return CFBridgingRelease(CTFontManagerCreateFontDescriptorFromData((__bridge CFDataRef)data));
 }
 
-static RaceHud::Stamp raceHudStamp(id family,const RaceHud::Face &f,const std::string &token,float scale) {
+// Manrope comes with the app and has every weight in one file. A private pack
+// may bring other letters, with a file for each weight that is named after it,
+// like RallyLetters/700.otf. Then the nearest one is taken, or the heavier of two.
+struct RaceHudLetters { int weight=0;id family=nil;CGFloat size=1; };       // how much larger they have to be than Manrope
+static const RaceHudLetters *raceHudLetters(int weight) {
+    static const std::vector<RaceHudLetters> all=[]{
+        std::vector<RaceHudLetters> found;
+        NSString *files=NSBundle.mainBundle.resourcePath,*own=[files stringByAppendingPathComponent:@"RallyLetters"];
+        for(NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:own error:nil])if(id family=fontFile([own stringByAppendingPathComponent:name])){
+            // The pages are laid out for Manrope, whose small letters are .54 high.
+            id font=CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)family,100,nullptr));
+            const CGFloat small=CTFontGetXHeight((__bridge CTFontRef)font);
+            found.push_back({name.intValue,family,small>0?std::clamp<CGFloat>(54/small,.8,1.25):1});
+        }
+        if(found.empty())if(id family=fontFile([files stringByAppendingPathComponent:@"Fonts/Manrope.ttf"]))found.push_back({0,family,1});
+        return found;
+    }();
+    const auto best=std::min_element(all.begin(),all.end(),[=](const RaceHudLetters &a,const RaceHudLetters &b){
+        return std::pair(abs(a.weight-weight),-a.weight)<std::pair(abs(b.weight-weight),-b.weight);});
+    return best==all.end()?nullptr:&*best;
+}
+
+static id raceHudFont(const RaceHud::Face &f,CGFloat size) {
+    const RaceHudLetters *letters=raceHudLetters(f.weight);
     const uint32_t weightAxis=0x77676874;     // 'wght'
     NSDictionary *attributes=@{
         (__bridge id)kCTFontVariationAttribute:@{@(weightAxis):@(f.weight)},
         (__bridge id)kCTFontFeatureSettingsAttribute:@[@{(__bridge id)kCTFontOpenTypeFeatureTag:f.even?@"tnum":@"pnum",
                                                          (__bridge id)kCTFontOpenTypeFeatureValue:@1}]};
-    id wanted=CFBridgingRelease(CTFontDescriptorCreateCopyWithAttributes((__bridge CTFontDescriptorRef)family,(__bridge CFDictionaryRef)attributes));
-    id font=CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)wanted,f.size*scale,nullptr));
+    id wanted=CFBridgingRelease(CTFontDescriptorCreateCopyWithAttributes((__bridge CTFontDescriptorRef)letters->family,(__bridge CFDictionaryRef)attributes));
+    return CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)wanted,size*letters->size,nullptr));
+}
+
+// The font says how two letters stand beside each other when it sets both of them.
+static float raceHudKerning(const RaceHud::Face &f,const std::string &before,const std::string &after) {
+    id font=raceHudFont(f,1000);
+    const auto width=[&](const std::string &part){
+        NSAttributedString *text=[[NSAttributedString alloc] initWithString:@(part.c_str())
+            attributes:@{(__bridge id)kCTFontAttributeName:font,(__bridge id)kCTLigatureAttributeName:@0}];
+        id line=CFBridgingRelease(CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)text));
+        return CTLineGetTypographicBounds((__bridge CTLineRef)line,nullptr,nullptr,nullptr);
+    };
+    return (float)((width(before+after)-width(before)-width(after))/1000);
+}
+
+static RaceHud::Stamp raceHudStamp(const RaceHud::Face &f,const std::string &token,float scale) {
+    id font=raceHudFont(f,f.size*scale);
     NSAttributedString *text=[[NSAttributedString alloc] initWithString:@(token.c_str())
         attributes:@{(__bridge id)kCTFontAttributeName:font,(__bridge id)kCTForegroundColorFromContextAttributeName:@YES}];
     id line=CFBridgingRelease(CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)text));
@@ -55,10 +88,10 @@ struct RaceHudCanvas {
 
     struct Letters { RaceHud::Sheet sheet;id<MTLTexture> glyphs=nil; };
     static Letters letters(id<MTLDevice> device,const RaceHud::Fonts &fonts,float scale) {
-        id family=raceHudFont();
-        if(!family)return {};
-        Letters set{RaceHud::buildSheet(fonts,scale,[&](const RaceHud::Face &face,const std::string &token,float at){return raceHudStamp(family,face,token,at);})};
+        if(!raceHudLetters(0))return {};
+        Letters set{RaceHud::buildSheet(fonts,scale,raceHudStamp)};
         if(set.sheet.height<=0 || set.sheet.height>16384)return {};
+        set.sheet.kerning=raceHudKerning;
         auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm width:set.sheet.width height:set.sheet.height mipmapped:NO];
         d.usage=MTLTextureUsageShaderRead;d.storageMode=uploadStorage(device);
         set.glyphs=[device newTextureWithDescriptor:d];

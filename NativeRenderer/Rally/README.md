@@ -28,10 +28,11 @@ The cars drive exactly as in 1997. The code is new: names instead of addresses, 
 
 This was compared with the program of 1997 itself. Every function got the same input as the original, 9.5 million times on six courses, and gave the same result to the last bit. Then whole races ran side by side on all seven courses, with the same keys: six cars, three laps, collisions and all. From the first seconds until long after the finish, every car was at the same place in every step, with the same speed, gear and revs. `NativePreview/Tests/Game.cpp` checks on every machine that it still calculates these numbers.
 
-Two things differ on purpose, because they were mistakes of the original:
+Three things differ on purpose, because they were mistakes of the original:
 
 - A blow while a wheel was more than worn out made the old program read numbers that had nothing to do with springs. A car could be thrown away at millions of km/h. Now the spring just gives way.
 - A blow against one side of the tail counted up to eight times as much as one against the other.
+- **Arrows in the stadium.** The original shows none there: its list of bends belongs to another course, and the first one lies far outside of the hall. The list is made from the driving line instead (`notes_along` in `course.cpp`), by the rules that the lists of the other six courses follow.
 
 Other oddities are part of how the game feels, so they are still there: springs that are pressed too far read into the next line of their table, the dirt in the stadium has a roughness that no other ground has, and on the few stretches in Sweden where the road does not say which way it goes, a car believes what the one before it was told.
 

@@ -5,7 +5,7 @@ None of these checks needs a file of the game. `authored.py` makes an oval cours
 | Check | Needs | What it does |
 | --- | --- | --- |
 | `check_units.py` | a C++ compiler | shapes of the cars, shade on the ground, what lies on what, the hall, size of the view, measuring of pictures |
-| `check_game.py` | a C++ compiler | plays the [game core](../../Rally/README.md): a name, a race, a pause with other weather, dust, a record, the ghost, the sounds, the mouse, a race against five others and its replay, a whole league, two players, and all of it still there the next day |
+| `check_game.py` | a C++ compiler | plays the [game core](../../Rally/README.md): a name, a race, a pause with other weather, dust, arrows before the bends, a record, the ghost, the sounds, the mouse, a race against five others and its replay, a whole league, two players, and all of it still there the next day |
 | `check_spare_graphics.py` | a Mac | after a crash inside a graphics driver the next start takes the integrated card, after any other crash it does not |
 | `check_pictures.py --output NEW_FOLDER` | a Mac with Metal | lets the whole app play: every page, every kind of race, by day, at night and in fog, results, replays, the mouse, and last a race in a window |
 

@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -99,14 +101,24 @@ struct Stamp {
     int left=0,top=0,width=0,height=0;
     float advance=0;                    // in pixels
     std::vector<uint8_t> coverage;
+    float added=0;                      // how much room it got to be as wide as the other digits
 };
-struct GlyphPlace { int x=0,y=0,width=0,height=0,left=0,top=0; float advance=0; };
+struct GlyphPlace { int x=0,y=0,width=0,height=0,left=0,top=0; float advance=0,added=0; };
 struct Sheet {
     int width=2048,height=0;
     float scale=0;                      // pixels per unit it was drawn for
     const Fonts *fonts=nullptr;
     std::vector<uint8_t> pixels;        // two bytes each: coverage and its soft shade
     std::map<std::pair<int,std::string>,GlyphPlace> glyphs;
+    // How the font moves two parts of a text that stand side by side, as a share of the size. Asked once for each pair.
+    std::function<float(const Face&,const std::string&,const std::string&)> kerning;
+    mutable std::map<std::tuple<int,std::string,std::string>,float> pairs;
+    float kern(int style,const std::string &a,const std::string &b)const{
+        if(!kerning)return 0;
+        const auto [it,fresh]=pairs.try_emplace({style,a,b},0.f);
+        if(fresh)it->second=kerning((*fonts)[style],a,b);
+        return it->second;
+    }
     const GlyphPlace *find(int style,const std::string &token)const{auto it=glyphs.find({style,token});return it==glyphs.end()?nullptr:&it->second;}
 };
 
@@ -129,28 +141,53 @@ inline void soften(std::vector<uint8_t> &a,int w,int h,float sigma){
     }
 }
 
+inline bool isDigit(const std::string &token){return token.size()==1 && token[0]>='0' && token[0]<='9';}
+// Digits that take turns need the same room. Where a font has none like that, the
+// widest one says how much: its ink and a little air, so the others do not drift apart.
+inline void level(const Face &face,const std::vector<std::string> &tokens,std::vector<Stamp> &stamps,float scale){
+    float widest=0,narrowest=1e9f,ink=0;
+    for(size_t n=0;n<stamps.size();n++)if(isDigit(tokens[n])){
+        widest=std::max(widest,stamps[n].advance);narrowest=std::min(narrowest,stamps[n].advance);
+        ink=std::max(ink,(float)stamps[n].width-2);        // a stamp has a pixel of air on both sides
+    }
+    if(widest-narrowest<.02f*face.size*scale)return;
+    const float room=std::min(widest,ink+(std::max(.035f*face.size,1.6f)-face.track*face.size)*scale);
+    for(size_t n=0;n<stamps.size();n++)if(isDigit(tokens[n]) || tokens[n]=="–"){      // a dash stands for a digit that is not known yet
+        Stamp &s=stamps[n];
+        s.added=room-s.advance;s.advance=room;
+        s.left+=(int)std::lround(s.added*.5f);
+    }
+}
+
 // Draw is a function (face, token, scale) -> Stamp.
 template<class Draw> Sheet buildSheet(const Fonts &fonts,float scale,Draw draw){
     // A wider sheet for the letters of a large screen, because no side of a texture may exceed 16384.
     Sheet sheet;sheet.scale=scale;sheet.fonts=&fonts;if(scale>1.5f)sheet.width=4096;
     constexpr float sigma=5;
     int x=0,y=0,row=0;
-    for(int style=0;style<fonts.count;style++)for(const auto &token:fonts.tokens[style]){
-        const Stamp s=draw(fonts[style],token,scale);
-        const int pad=fonts[style].shaded?(int)std::ceil(3*sigma*scale):1,w=s.width+2*pad,h=s.height+2*pad;
-        if(w>sheet.width)continue;
+    const auto place=[&](int style,const std::string &token,const Stamp &s){
+        const bool shaded=fonts[style].shaded;
+        const int pad=shaded?(int)std::ceil(3*sigma*scale):1,w=s.width+2*pad,h=s.height+2*pad;
+        if(w>sheet.width)return;
         if(x+w>sheet.width){x=0;y+=row;row=0;}
         row=std::max(row,h);
         if(y+row>sheet.height){sheet.height=y+row;sheet.pixels.resize((size_t)sheet.width*sheet.height*2);}
         std::vector<uint8_t> shade((size_t)w*h);
         for(int j=0;j<s.height;j++)for(int i=0;i<s.width;i++)shade[(size_t)(j+pad)*w+i+pad]=s.coverage[(size_t)j*s.width+i];
         for(int j=0;j<h;j++)for(int i=0;i<w;i++)sheet.pixels[((size_t)(y+j)*sheet.width+x+i)*2]=shade[(size_t)j*w+i];
-        if(fonts[style].shaded){
+        if(shaded){
             soften(shade,w,h,sigma*scale);
             for(int j=0;j<h;j++)for(int i=0;i<w;i++)sheet.pixels[((size_t)(y+j)*sheet.width+x+i)*2+1]=shade[(size_t)j*w+i];
         }
-        sheet.glyphs[{style,token}]={x,y,w,h,s.left-pad,s.top-pad,s.advance};
+        sheet.glyphs[{style,token}]={x,y,w,h,s.left-pad,s.top-pad,s.advance,s.added};
         x+=w;
+    };
+    for(int style=0;style<fonts.count;style++){
+        const auto &tokens=fonts.tokens[style];
+        std::vector<Stamp> stamps;
+        for(const auto &token:tokens)stamps.push_back(draw(fonts[style],token,scale));
+        if(fonts[style].even)level(fonts[style],tokens,stamps,scale);
+        for(size_t n=0;n<tokens.size();n++)place(style,tokens[n],stamps[n]);
     }
     return sheet;
 }
@@ -176,11 +213,7 @@ public:
     float top(float y)const{return y0+y*k;}
     float scale()const{return k;}
     // Width of a text in units.
-    float length(const std::string &text,int style)const{
-        const auto parts=split(style,text);float total=0;
-        for(const auto &part:parts)total+=advance(style,part)+track(style);
-        return parts.empty()?0:total-track(style);
-    }
+    float length(const std::string &text,int style)const{return set(text,style).width;}
     void box(float x,float y,float width,float height,float radius,Color c,float border=0){
         const float x0=std::round(x),y0=std::round(y),x1=std::round(x+width),y1=std::round(y+height);
         shapes.push_back({{x0-1,y0-1,x1-x0+2,y1-y0+2},{(x1-x0)*.5f,(y1-y0)*.5f,radius*k,border*k},{c.r,c.g,c.b,c.a},{Box,0,0,0}});
@@ -201,16 +234,16 @@ public:
     }
     // y is the baseline. align: 0 starts at x, .5 is centred on it, 1 ends there. Returns the width in units.
     float text(float x,float y,const std::string &s,int style,Color c,float align=0){
-        const float size=length(s,style),base=std::round(y);float pen=x-align*size*k;
+        const Typeset line=set(s,style);
+        const float size=line.width,base=std::round(y),start=x-align*size*k;
         const float fit=sheet.scale>0?k/sheet.scale:1;      // 1 except while the window changes its size
-        for(const auto &part:split(style,s)){
+        for(const auto &[part,at]:line.parts){
             if(const auto *g=sheet.find(style,part)){
-                Quad q={{std::round(pen)+g->left*fit,base+g->top*fit,g->width*fit,g->height*fit},
+                Quad q={{std::round(start+at*k)+g->left*fit,base+g->top*fit,g->width*fit,g->height*fit},
                     {(float)g->x/sheet.width,(float)g->y/sheet.height,(float)g->width/sheet.width,(float)g->height/sheet.height},{c.r,c.g,c.b,c.a},{Glyph,0,0,0}};
                 glyphs.push_back(q);
                 if((*sheet.fonts)[style].shaded){const Color d=ink(.55f*c.a);q.color[0]=d.r;q.color[1]=d.g;q.color[2]=d.b;q.color[3]=d.a;q.kind[0]=GlyphShade;shades.push_back(q);}
             }
-            pen+=(advance(style,part)+track(style))*k;
         }
         return size;
     }
@@ -218,8 +251,29 @@ public:
         std::vector<Quad> all=shapes;all.insert(all.end(),shades.begin(),shades.end());all.insert(all.end(),glyphs.begin(),glyphs.end());return all;
     }
 private:
-    float track(int style)const{return sheet.fonts?(*sheet.fonts)[style].track*(*sheet.fonts)[style].size:0;}
-    float advance(int style,const std::string &part)const{const auto *g=sheet.find(style,part);return g && sheet.scale>0?g->advance/sheet.scale:0;}
+    // The parts of a text, where each begins, and how wide all of it is, in units.
+    struct Typeset { std::vector<std::pair<std::string,float>> parts;float width=0; };
+    Typeset set(const std::string &text,int style)const{
+        Typeset line;
+        if(!sheet.fonts || sheet.scale<=0)return line;
+        const Face &face=(*sheet.fonts)[style];
+        const auto parts=split(style,text);
+        float pen=0;
+        for(size_t n=0;n<parts.size();n++){
+            const auto *g=sheet.find(style,parts[n]);
+            const float advance=g?g->advance/sheet.scale:0,added=g?g->added/sheet.scale:0;
+            // Nothing pushes the first digit about, so it only takes its own room.
+            const bool first=n==0 && added!=0;
+            if(n>0){
+                pen+=face.track*face.size;
+                if(!isDigit(parts[n-1]) && !isDigit(parts[n]))pen+=sheet.kern(style,parts[n-1],parts[n])*face.size;
+            }
+            line.parts.push_back({parts[n],first?pen-.5f*added:pen});
+            pen+=first?advance-added:advance;
+        }
+        line.width=pen;
+        return line;
+    }
     // Whole words where the sheet has them, single characters otherwise.
     std::vector<std::string> split(int style,const std::string &text)const{
         if(sheet.find(style,text))return {text};

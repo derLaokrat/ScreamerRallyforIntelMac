@@ -39,9 +39,10 @@ struct Way {
     float angle, x, z;
 };
 
-/// What the co-driver says about the next turn.
+/// What the co-driver says about the next turn, as soon as the car is this near to its beginning.
 enum class Turn : int32_t { Left, Right, HardLeft, HardRight, BothWays };
 struct Note {
+    static constexpr double heard = 8000;
     float x, z;
     Turn turn;
 };
@@ -99,6 +100,9 @@ class Line {
     std::vector<Bend> bends_;
     Vec3 start_;  // where the cars line up
 };
+
+/// What a co-driver says who knows nothing but the line: every bend of it, and how far it turns.
+std::vector<Note> notes_along(const Line& line);
 
 class Course {
  public:

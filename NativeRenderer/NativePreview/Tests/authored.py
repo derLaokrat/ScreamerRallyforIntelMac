@@ -247,9 +247,11 @@ def drive(folder, track, half=3000):
     # Asphalt, and dirt that raises dust: grip on three kinds of tyres, roughness, dust, its spread, two sounds, a color.
     kinds = struct.pack('<3f5iI', 1.4, 1.3, 1.2, 0, 1, 63, 0, 1, 0x505050) + struct.pack('<3f5iI', 1.2, 1.6, 1.5, 2, 5, 63, 0, 3, 0x8a7046)
     stands = b''.join(struct.pack('<6fif', x, 900, -4000 - 6000 * n, 0, 0, 0, 0, 0) for n, x in enumerate((1800, -1800) * 4))
+    # The notes of the stadium are those of another course.
+    notes = (1, struct.pack('<2fi', 300000, 0, 0)) if track == 6 else (2, struct.pack('<2fi2fi', 0, -20000, 0, 0, -40000, 3))
     drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), *road.lists(),
                       (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),
-                      (2, struct.pack('<2fi2fi', 0, -20000, 0, 0, -40000, 3)), (8, stands))
+                      notes, (8, stands))
 
 
 def garage(folder):

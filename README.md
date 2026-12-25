@@ -16,7 +16,7 @@ A Mac app of today, written in C++, Objective-C++ and Metal, at the full resolut
 - **Courses and cars** are read once from your game files, right after the import, and turned into scenes of the app. Walls and grounds have a finer grain, wheels are round, and the sheet metal is softer than in 1997.
 - **New skies** behind all seven courses, by day and by night, painted to match the country they stand for. Around the stadium stands a real hall, with thousands of people in its seats.
 - **Day, night and fog** can be chosen in the pause of any race outdoors. That only changes the look, not the handling.
-- **Dust, tire smoke and snow** behind every car, in the color of the ground it drives on.
+- **A little dust, tire smoke and snow** behind every car, in the color of the ground it drives on.
 - **Menus and instruments** in one plain look, set in [Manrope](https://github.com/sharanda/manrope), over the whole width of the screen and with the colored arrows of the original. All pages work with the keyboard and with the mouse. Entries that lead nowhere on a Mac are gone: the CD player, the detail level, network games and serial cables.
 - **Names, settings and best times** are kept as soon as they change.
 

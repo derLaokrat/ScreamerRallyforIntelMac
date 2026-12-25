@@ -143,7 +143,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     }
     std::vector<PictureRequest> requests;std::vector<id> originals;std::vector<NSInteger> places;
     for(const auto &[number,request]:wanted){requests.push_back(request);originals.push_back(pictures[(NSUInteger)number]);places.push_back(number);}
-    findEnlarged(requests,originals,device);
+    findEnlarged(requests,originals,track,device);
     const auto fine=refinePictures(requests,track,queue,library,loader);
     for(size_t n=0;n<places.size();n++){course->pictures[(size_t)places[n]]=fine[n];course->enlarged+=requests[n].colors!=nil;}
 

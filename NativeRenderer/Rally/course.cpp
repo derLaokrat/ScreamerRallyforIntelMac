@@ -226,6 +226,58 @@ std::optional<float> Course::direction(Spot place) const {
     return way ? std::optional(way->angle) : std::nullopt;
 }
 
+// MARK: - the co-driver
+
+namespace {
+/// The line as points at the same distance from each other.
+std::vector<OnLine> points_along(const Line& line, double step) {
+    std::vector<OnLine> points;
+    for (int n = 0; n < line.size() * 256; ++n) {
+        const OnLine p = line.at(float(n) / 256);
+        if (points.empty() || std::hypot(p.x - points.back().x, p.z - points.back().z) >= step) points.push_back(p);
+    }
+    return points;
+}
+}  // namespace
+
+/// The numbers follow the notes of the other six courses: where they lie and what they call hard.
+std::vector<Note> notes_along(const Line& line) {
+    constexpr int kAround = 5, kPause = 12, kBefore = 10;           // points
+    constexpr double kBending = 0.4, kBend = 30, kHard = 70;        // degrees: from one point to the next, and of a whole bend
+    const auto points = points_along(line, 200);
+    const int count = int(points.size());
+    // How far the line turns at a point, to the right above 0, and on average around it.
+    const auto turn = [&](int n) {
+        const float here = points[(n + count) % count].angle, next = points[(n + count + 1) % count].angle;
+        return std::remainder(double(here) - next, double(kFullTurn)) * 360 / kFullTurn;
+    };
+    std::vector<int> side(count);
+    for (int n = 0; n < count; ++n) {
+        double sum = 0;
+        for (int i = -kAround; i <= kAround; ++i) sum += turn(n + i);
+        const double mean = sum / (2 * kAround + 1);
+        side[n] = mean > kBending ? 1 : mean < -kBending ? -1 : 0;
+    }
+    std::vector<Note> notes;
+    const int first = int(std::find(side.begin(), side.end(), 0) - side.begin());
+    for (int n = first; n < first + count; ++n) {
+        const int way = side[n % count];
+        if (!way) continue;
+        // A bend may ease for a moment. It ends where the line goes straight on or turns back.
+        int last = n;
+        for (int i = n; i < first + count && i - last <= kPause && side[i % count] != -way; ++i)
+            if (side[i % count]) last = i;
+        double whole = 0;
+        for (int i = n; i <= last; ++i) whole += turn(i % count);
+        const OnLine& at = points[(n - kBefore + count) % count];
+        n = last;
+        if (std::abs(whole) < kBend) continue;
+        const bool hard = std::abs(whole) >= kHard;
+        notes.push_back({at.x, at.z, whole > 0 ? (hard ? Turn::HardRight : Turn::Right) : (hard ? Turn::HardLeft : Turn::Left)});
+    }
+    return notes;
+}
+
 // MARK: - reading a course
 
 namespace {
@@ -271,6 +323,13 @@ std::unique_ptr<Course> Course::load(const std::string& path) {
     if (!in.good() || course->grid_.size() != size_t(kTiles) * kTiles || course->line_.size() < 2 ||
         course->best_pressure_.size() != 3 || course->notes_.empty() || course->stands_.empty())
         return nullptr;
+    // The co-driver takes his notes in their order and waits for the car to come near the next one.
+    // Those of the stadium belong to another course. The first lies far outside of the hall, so in
+    // the original he never says a word there. He gets some that fit.
+    const Note& note = course->notes_.front();
+    const auto points = points_along(course->line_, 200);
+    if (std::none_of(points.begin(), points.end(), [&](const OnLine& p) { return std::hypot(p.x - note.x, p.z - note.z) < Note::heard; }))
+        if (auto fitting = notes_along(course->line_); !fitting.empty()) course->notes_ = std::move(fitting);
     return course;
 }
 

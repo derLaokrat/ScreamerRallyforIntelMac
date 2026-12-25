@@ -29,7 +29,7 @@ STUFF = (
         'plaster': '654dca9e 96126ae0 b67fc9b5 b76a3a9c c72b7182',
         'ice': '201e5ec6 27ad4e19 29a0d278 9018d5be',
         'snow': '7bb99dfd 8a4b9a50 99a224a0 cd208acc',
-        'plain': '393133d1 778e1efc 7d8661f2',
+        'plain': '393133d1 534dcc21 778e1efc 7d8661f2 acf338d2',
         'paving': 'de2961aa',
     },
     {   # China
@@ -49,7 +49,7 @@ STUFF = (
         'plaster': '1ab1fe89 35ada840 39433646 42168e26 4baccbfe 6b1fdae8 6d2cf276 7527200d 798dadfe 7e7f0675 c2f1d967 cb9c00da',
         'asphalt': '08c8470a 180e76ce 186c0f7c 3b8ee8f8 9cee1a0c',
         'dirt': '01241362 6c4f0c32',
-        'plain': '0a95c9a2 277ac4ad',
+        'plain': '0a95c9a2 277ac4ad b7a18ff9',
         'rock': '5dacf7bc 979f5ca3',
         'grass': '6170652b',
     },

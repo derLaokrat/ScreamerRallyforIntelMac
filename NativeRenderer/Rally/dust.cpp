@@ -10,7 +10,7 @@ namespace rally {
 namespace {
 constexpr double kSlipping = 0.93;            // the traction below which a tyre slips
 constexpr float kGravity = float(9.81 * kMetre), kGrow = 2.8f;     // how fast a cloud spreads
-constexpr float kClouds = 80, kClods = 75;    // of one wheel in a second, at most
+constexpr float kClouds = 60, kClods = 40;    // of one wheel in a second, at most
 constexpr uint32_t kSmoke = 0xd6d8da;         // of a tyre on a hard road
 
 /// How much a ground gives: behind a wheel that rolls and one that slides, and how much of it are clods.
@@ -25,14 +25,14 @@ Loose loose(const RoadKind& road, const RoadKind* snow) {
     if (!(road.dust & 3)) return {};
     const bool hard = road.rolling_sound == 1 || road.rolling_sound == 2 || (road.rolling_sound == 0 && road.skid_sound == 1);
     // In winter there is powder on every road.
-    if (hard && snow) return {0.35f, 0.7f, 0, false, true, snow->color};
+    if (hard && snow) return {0.15f, 0.6f, 0, false, true, snow->color};
     if (hard) return {0, road.rolling_sound == 0 ? 0.8f : 0.45f, 0, true, false, kSmoke};       // asphalt; stone and wood
     switch (road.rolling_sound) {
-        case 0: return {0.5f, 1, 0.4f, false, false, road.color};                               // dirt
+        case 0: return {0.35f, 1, 0.4f, false, false, road.color};                              // dirt
         case 3:                                                                                 // grass; gravel
-            return road.dust_spread < 32 ? Loose{0.12f, 0.5f, 1, false, false, road.color} : Loose{0.55f, 1, 1, false, false, road.color};
-        case 4: return {0.7f, 1, 0.5f, false, false, road.color};                               // sand
-        default: return {0.6f, 1, 0.9f, false, true, road.color};                               // snow
+            return road.dust_spread < 32 ? Loose{0.06f, 0.5f, 1, false, false, road.color} : Loose{0.35f, 1, 1, false, false, road.color};
+        case 4: return {0.5f, 1, 0.5f, false, false, road.color};                               // sand
+        default: return {0.4f, 1, 0.9f, false, true, road.color};                                // snow
     }
 }
 
@@ -59,8 +59,8 @@ Vec3 Grain::place_at(double clock) const {
     const float t = float(clock - born);
     if (!cloud()) return place + speed * t - Vec3{0, 0.5f * kGravity * t * t, 0};
     // It stands on the ground while it grows. Dust goes on rising, snow comes down.
-    const float drift = look == kPowder ? -0.25f : 0.3f;
-    return place + speed * ((1 - std::exp(-stop * t)) / stop) + Vec3{0, 0.6f * (size_at(clock) - size) + drift * float(kMetre) * t, 0};
+    const float drift = look == kPowder ? -0.2f : 0.1f;
+    return place + speed * ((1 - std::exp(-stop * t)) / stop) + Vec3{0, 0.45f * (size_at(clock) - size) + drift * float(kMetre) * t, 0};
 }
 
 float Dust::chance() {
@@ -94,17 +94,17 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
         };
         for (int n = count(kClouds * (close_by ? 1 : 0.4f) * share * (0.55f + 0.45f * much) * step.clock); n > 0 && grains_.size() < most; --n) {
             Grain& g = start(ground.snow ? Grain::kPowder : Grain::kDust);
-            // Half of it stays in the air where it was raised. The other half whirls behind the tail
-            // and goes along with the car, until the wake lets go of it.
-            const bool wake = chance() < 0.6f;
-            const float along = wake ? chance(0.88f, 0.99f) : chance(0.2f, 0.6f), aside = (wake ? 0.5f : 1.0f) * float(kMetre);
+            // Most of it stays in the air where it was raised. The rest whirls behind the tail and
+            // goes along with the car, until the wake lets go of it.
+            const bool wake = chance() < 0.4f;
+            const float along = wake ? chance(0.8f, 0.96f) : chance(0.2f, 0.6f), aside = (wake ? 0.5f : 1.0f) * float(kMetre);
             g.stop = wake ? 0.9f : 2.6f;
-            g.speed = Vec3{speed.x * along + chance(-aside, aside), float(kMetre) * chance(0.3f, 0.8f + 1.4f * much),
+            g.speed = Vec3{speed.x * along + chance(-aside, aside), float(kMetre) * chance(0.1f, 0.3f + 0.5f * much),
                            speed.z * along + chance(-aside, aside)};
             g.lasts = chance(0.7f, 1.3f);
-            g.size = chance(90, 150), g.grown = chance(300, 480) + 200 * much;
+            g.size = chance(60, 100), g.grown = chance(170, 280) + 130 * much;
             g.place.y += 0.55f * g.size;
-            g.thick = (0.3f + 0.35f * much) * (close_by ? 1 : 1.5f);
+            g.thick = (0.2f + 0.4f * much) * (close_by ? 1 : 1.2f);
             g.color = ground.smoke ? ground.color : paler(ground.color, ground.snow ? 0.75f : 0.3f);
         }
         const float clods = share * ground.clods * std::min(0.3f * fast * fast + slides * (0.3f + 0.7f * fast), 1.0f);

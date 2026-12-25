@@ -238,7 +238,7 @@ void Race::listen(size_t n) {
     const auto& notes = course_.notes();
     const Note& next = notes[player.note];
     const Vec3 at = car(n).now.place;
-    if (std::hypot(at.x - next.x, at.z - next.z) < 8000) {
+    if (std::hypot(at.x - next.x, at.z - next.z) < Note::heard) {
         player.happened.note = next.turn;
         player.note = (player.note + 1) % notes.size();
     }
