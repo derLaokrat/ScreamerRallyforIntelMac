@@ -8,6 +8,7 @@ line tools, CMake, Ninja, pkg-config, and Python 3.14 from python.org, whose
 framework is copied into the app.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -67,6 +68,18 @@ def information(minimum):
         'NSHumanReadableCopyright': 'Free software under the GPL. The original game belongs to its rights holders and is not included.'}
 
 
+def copy_sounds(source, target):
+    """Those on the list, as they were reviewed, and where they are from."""
+    target.mkdir()
+    for line in (source / 'SHA256SUMS.txt').read_text().splitlines():
+        digest, name = line.split()
+        if hashlib.sha256((source / name).read_bytes()).hexdigest() != digest:
+            raise SystemExit(f'This is another sound than the one that was reviewed: {name}')
+        shutil.copyfile(source / name, target / name)
+    for name in ('engines.txt', 'CREDITS.md'):
+        shutil.copyfile(source / name, target / name)
+
+
 def build(output, engine, engine_resources, python_prefix):
     app = output / f'{NAME}.app'
     contents = app / 'Contents'
@@ -78,7 +91,7 @@ def build(output, engine, engine_resources, python_prefix):
     shutil.copyfile(SOURCES / 'World.metal', resources / 'World.metal')
     shutil.copytree(ROOT / 'NativePreview/Fonts', resources / 'Fonts')
     shutil.copytree(ROOT / 'RallyArtwork/Art', resources / 'RallyArt')
-    shutil.copytree(ROOT / 'Rally/Sounds', resources / 'Sounds', ignore=shutil.ignore_patterns('*.py'))
+    copy_sounds(ROOT / 'Rally/Sounds', resources / 'Sounds')
     copy_modules(ROOT / 'bridge', resources / 'Live/bridge')
     copy_modules(ROOT / 'Conditions', resources / 'Live/Conditions')
     copy_modules(ROOT / 'Importer', resources / 'Importer')

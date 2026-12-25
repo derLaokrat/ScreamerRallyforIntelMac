@@ -15,9 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'NativeRenderer/Ral
 from rally_art import EARLIER_ART, PUBLIC_ART
 
 ART = 'NativeRenderer/RallyArtwork/Art/'
-ART_PATHS = {ART + filename: digest for filename, digest in PUBLIC_ART.items()}
+REVIEWED = {ART + filename: digest for filename, digest in PUBLIC_ART.items()}
+# The sounds of the new game, all under free licenses. CREDITS.md beside them says where each is from.
+SOUNDS = 'NativeRenderer/Rally/Sounds/'
+for line in (Path(__file__).resolve().parents[2] / SOUNDS / 'SHA256SUMS.txt').read_text().splitlines():
+    REVIEWED[SOUNDS + line.split()[1]] = line.split()[0]
 # Manrope 4.505 for the instruments, under the SIL Open Font License beside it.
-ART_PATHS['NativeRenderer/NativePreview/Fonts/Manrope.ttf'] = '3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6'
+REVIEWED['NativeRenderer/NativePreview/Fonts/Manrope.ttf'] = '3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6'
 PAST_ART = {(ART + filename, digest) for filename, digest in EARLIER_ART}
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 ALLOWED_ROOTS = {"NativeRenderer", "Tools", "wrappers", "checkpoints", ".github", "docs"}
@@ -57,7 +61,7 @@ def path_issues(name: str) -> list[str]:
         issues.append("outside-source-allowlist")
     if any(p in BLOCKED_COMPONENTS or p.endswith(".app") or p.startswith("build-") for p in parts[:-1]):
         issues.append("generated-or-game-directory")
-    if name in ART_PATHS:
+    if name in REVIEWED:
         return issues
     if path.suffix.lower() not in TEXT_SUFFIXES and not path.name.startswith(("LICENSE", "NOTICE")) and path.name not in {".gitignore"}:
         issues.append("not-allowlisted-source-type")
@@ -65,9 +69,9 @@ def path_issues(name: str) -> list[str]:
 
 
 def content_issues(data: bytes, name: str = "") -> list[str]:
-    if name in ART_PATHS:
-        if hashlib.sha256(data).hexdigest() != ART_PATHS[name]:
-            return ["unreviewed-artwork"]
+    if name in REVIEWED:
+        if hashlib.sha256(data).hexdigest() != REVIEWED[name]:
+            return ["unreviewed-file"]
         return []
     issues = []
     if len(data) > MAX_SOURCE_BYTES:
@@ -137,8 +141,8 @@ def history_report(root: Path) -> dict:
                 versions.add((name, object_id, mode))
     for name, object_id, mode in sorted(versions):
         size, content, digest = content_by_object[object_id]
-        if name in ART_PATHS:
-            content = [] if digest == ART_PATHS[name] else ["unreviewed-artwork"]
+        if name in REVIEWED:
+            content = [] if digest == REVIEWED[name] else ["unreviewed-file"]
         issues = [] if (name, digest) in PAST_ART else path_issues(name) + content
         if mode == "120000":
             issues.append("symlink-not-allowed")

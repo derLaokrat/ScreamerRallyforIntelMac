@@ -37,10 +37,10 @@ class PublicationTests(unittest.TestCase):
                 self.assertFalse(report["passed"])
                 self.assertIn("binary-content", report["findings"][0]["issues"])
 
-    def test_only_reviewed_art_at_its_exact_path(self):
-        from audit_repository import ART_PATHS
+    def test_only_reviewed_pictures_and_sounds_at_their_exact_paths(self):
+        from audit_repository import REVIEWED
         source = Path(__file__).resolve().parents[3]
-        for name, digest in ART_PATHS.items():
+        for name, digest in REVIEWED.items():
             data = (source / name).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
             self.assertFalse(path_issues(name))

@@ -9,7 +9,7 @@ on:
       machine:
         description: The kind of Mac, whichever is free. Disk images need one of the first two
         type: choice
-        options: [macos-26-intel, macos-15-intel, macos-15, macos-26, macos-14]
+        options: [macos-26-intel, macos-15-intel, macos-15, macos-26]
         default: macos-26-intel
       image_of_run:
         description: Build nothing, only try the disk image of this earlier run (its number)
