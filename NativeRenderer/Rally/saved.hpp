@@ -36,7 +36,7 @@ class Saved {
     void name(const std::string& letters);
     /// The chosen course, as a place in the menu.
     int32_t& course() { return number(0x13B058); }
-    int courses_open() const { return std::min(int(number(0x13B060)) + 3, kTracks); }
+    int courses_open() const { return std::clamp(int(number(0x13B060)), 0, kTracks - 3) + 3; }
     int32_t& setting(int which) { return number(0x13B074 + 4 * which); }
     int32_t setting(int which) const { return number(0x13B074 + 4 * which); }
     /// What the page of the best times shows: total or lap, the mode, the distance, the course.

@@ -104,6 +104,8 @@ struct Progress {
     double line = 0;           // place on the racing line, in bends of this round
     double distance = 0;       // all the way from the start
     double aside = 0;          // from the line, to the left
+    int place = 1;             // in the race
+    bool done = false;         // over the line for the last time
 };
 
 /// What a step did that can be heard or seen.
@@ -187,6 +189,8 @@ int measure_progress(Car& car, const Step& step);
 void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& step, double race_clock, bool careful);
 
 // Parts of a step.
+/// A corner that hits hard breaks something. `sideways`: 0 the side takes it all ... 1 the corner does.
+void hurt(Car& car, const Step& step, Side side, int corner, double sideways, double force);
 void corners_from_body(Car& car);
 void body_from_corners(Car& car, const Step& step);
 void rest_on_springs(Car& car, const Step& step);

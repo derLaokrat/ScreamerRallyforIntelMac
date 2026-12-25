@@ -17,7 +17,7 @@ enum class Key { Up, Down, Left, Right, Enter, Escape, Backspace, Letter };
 /// What somebody has decided on a page.
 struct Wish {
     enum Kind { None, Quit, Race, Old } kind = None;
-    int laps = 0;                      // of a race against the clock, 0: as many as you like
+    int laps = 0;                      // 0: as many as you like
     int mode = 0;                      // of the old program: which card of the main menu
 };
 
@@ -41,6 +41,7 @@ inline constexpr std::array<CarInfo, 5> kCarList{{{"Motrail", 180, "Four-wheel d
                                                   {"Kino", 182, "Front-wheel drive"}, {"Sonell", 185, "Front-wheel drive"},
                                                   {"Shield", 193, "Four-wheel drive"}}};
 inline constexpr const char* kLapWords[] = {"1 lap", "3 laps", "5 laps", "10 laps"};
+inline constexpr int kLapCounts[] = {1, 3, 5, 10};
 
 /// "1:23.45", or dashes for a time that was never driven.
 std::string clock_text(double seconds);
@@ -61,6 +62,8 @@ class Menus {
     int track() const { return kTrackList[size_t(saved_.course())].number; }
     int car() const { return saved_.car(); }
     Setup setup() const;
+    /// Against the clock, or against five opponents.
+    Kind race() const { return race_; }
 
  private:
     enum class Page { Name, Main, Settings, Scores, Trial, Car, Setups, Start, Tuning };
@@ -88,10 +91,11 @@ class Menus {
     std::vector<MenuHud::Fact> car_facts(int car) const;
     std::vector<MenuHud::Fact> parts(const std::array<int, 6>& values) const;
     std::array<int, 6> own_setup(int car, int number) const;
-    int setups() const { return saved_.car() < 4 ? Saved::kSetups : 1; }
+    int setups() const { return race_ == Kind::TimeAttack && saved_.car() < 4 ? Saved::kSetups : 1; }
 
     Saved& saved_;
     Page page_;
+    Kind race_ = Kind::TimeAttack;
     bool changed_ = false, asking_ = false;      // whether to leave the game
     const char* sound_ = nullptr;
     int card_ = 2, answer_ = 1;

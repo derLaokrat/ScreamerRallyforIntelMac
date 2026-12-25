@@ -42,14 +42,51 @@ class Sounds {
     std::vector<std::vector<uint8_t>> gaps_;
 };
 
+/// One running engine.
+class Motor {
+ public:
+    /// How it runs, and how it reaches the ear.
+    struct Tone {
+        float rpm = 0, throttle = 0;      // 0 ... 1
+        float level = 0, pan = 0, doppler = 1, dull = 0;
+    };
+    void fit(const std::vector<Turning>& turnings);
+    /// Glides from `now` to `goal`, a little further with each sample.
+    void lead(const Tone& goal, float share);
+    /// The next sample.
+    float run(double rate);
+    float pan() const { return now_.pan; }
+    bool silent() const { return turnings_ == 0 || (now_.level < 1e-4f && step_.level <= 0); }
+
+ private:
+    /// Which of the recorded cycles is heard. Now and then it goes on with another one, so that
+    /// nothing comes round again and again.
+    struct Needle {
+        int now = 0, before = -1;      // -1: there was no jump
+    };
+    static constexpr size_t kMostTurnings = 24;
+    void next_cycle();
+    float sample(double turns_per_minute) const;
+
+    std::array<Turning, kMostTurnings> engine_{};
+    std::array<Needle, kMostTurnings> needles_{};
+    size_t turnings_ = 0;
+    float slowest_ = 900, fastest_ = 7500;   // turns a minute at rest, and at the limit
+    uint32_t dice_ = 11;
+    float unsteady_ = 0;
+    double cycle_ = 0;                       // 0 ... 1
+    float soft_[2] = {};                     // the closed throttle takes the edge off
+    Tone now_, step_;
+};
+
 /// The game tells after each step what there is to hear, the loudspeaker asks for samples
 /// whenever it needs some. Neither waits for the other.
 class Mixer {
  public:
     explicit Mixer(const Sounds& sounds, double rate = 44100);
 
-    /// A race begins with this engine; without a name all is quiet.
-    void enter(std::string_view engine);
+    /// A race begins with these engines, the player's first. Without any all is quiet.
+    void enter(const std::vector<std::string>& engines);
     void hear(const Race& race);
     /// One single sound of the race. `side`: -1 left ... 1 right.
     void play(std::string_view name, float gain = 1, float pitch = 1, float side = 0);
@@ -62,7 +99,7 @@ class Mixer {
     void render(float* left, float* right, int frames);
 
  private:
-    static constexpr size_t kMostTurnings = 24;
+    static constexpr size_t kMostCars = 6;
     enum Loop { kAsphalt, kDirt, kStone, kWood, kGrass, kGravel, kGravelFast, kSand, kSnow, kSlide, kSqueal,
                 kScrape, kWind, kLoops };
     struct Voice {             // a loop
@@ -82,13 +119,9 @@ class Mixer {
     /// The wish of the game, taken over by render().
     struct Scene {
         std::array<Level, kLoops> loops{};
-        float rpm = 0, throttle = 0, engine = 0, room = 0, pan = 0, doppler = 1, volume = 1;
+        std::array<Motor::Tone, kMostCars> engines{};
+        float room = 0, pan = 0, doppler = 1, volume = 1;
         bool paused = false;
-    };
-    /// Which of the recorded cycles is heard. Now and then it goes on with another one, so that
-    /// nothing comes round again and again.
-    struct Needle {
-        int now = 0, before = -1;      // -1: there was no jump
     };
     struct Echo {              // walls of a tunnel
         std::vector<float> line;
@@ -97,8 +130,7 @@ class Mixer {
     };
 
     void take_over();
-    void next_cycle();
-    float engine_sample(double turns_per_minute);
+    void hear_others(const Race& race, Scene& scene);
     void room(float in, float& left, float& right);
     float chance();
 
@@ -109,27 +141,21 @@ class Mixer {
     std::mutex lock_;
     Scene wish_;
     std::vector<Shot> wanted_;
-    std::array<Turning, kMostTurnings> wanted_engine_{};
-    size_t wanted_turnings_ = 0;
-    bool new_engine_ = false;
+    std::array<Motor, kMostCars> wanted_motors_{};
+    bool new_race_ = false;
 
     // Only the game's side.
-    float boost_ = 0, last_throttle_ = 0, lifted_ = 1, distance_ = -1;
+    float boost_ = 0, last_throttle_ = 0, lifted_ = 1;
+    std::array<float, kMostCars> distance_{};     // from the ear. Below 0: not known yet
+    int cuts_ = 0;                                // of the camera
     double silent_ = 0;
     uint32_t seed_ = 7;
 
     // Only the loudspeaker's side.
     Scene now_, goal_;
     std::array<Voice, kLoops> loops_{};
-    std::array<Turning, kMostTurnings> engine_{};
-    std::array<Needle, kMostTurnings> needles_{};
-    size_t turnings_ = 0;
-    float slowest_ = 900, fastest_ = 7500;   // turns a minute at rest, and at the limit
-    uint32_t dice_ = 11;
-    float unsteady_ = 0;
+    std::array<Motor, kMostCars> motors_{};
     std::array<Shot, 24> shots_{};
-    double cycle_ = 0;         // 0 ... 1
-    float soft_[2] = {};       // the closed throttle takes the edge off the engine
     std::array<Echo, 4> echoes_;
     std::vector<float> near_;  // a little of the engine comes back from the ground and the walls
     size_t near_at_ = 0;

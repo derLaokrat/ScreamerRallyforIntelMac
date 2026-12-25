@@ -18,6 +18,8 @@ constexpr double kRepeatAfter = 0.4, kRepeatEvery = 0.1;
 constexpr double kMovingSpeed = 0.33;               // rounds a second of what moves by itself
 constexpr int kUsualDistance = 1;                   // of a race against the clock: three laps
 constexpr int kMenuMusic = 3, kMusic[] = {3, 7, 5, 8, 2, 4, 9};     // by the numbers of the courses
+constexpr size_t kOpponents = 5;
+constexpr const char* kPlaces[] = {"1st", "2nd", "3rd", "4th", "5th", "6th"};
 constexpr const char* kEngines[] = {"motrail", "skendell", "kino", "sonell", "shield"};
 const std::vector<std::string> kUpDown{"up", "down"}, kLeftRight{"left", "right"}, kEnter{"enter"};
 
@@ -172,13 +174,15 @@ void Game::begin(int laps) {
         course_number_ = course_ ? track : -1;
     }
     if (!course_ || size_t(car) >= garage_.models.size()) return;     // the library is not complete
-    laps_ = laps;
+    kind_ = menus_.race(), laps_ = laps;
+    const bool clock = kind_ == Kind::TimeAttack;
+    distance_ = clock ? kUsualDistance : saved_.setting(Saved::Laps);
 
     Records records;
-    if (const double best = driven(saved_.totals(Kind::TimeAttack, track, kUsualDistance).front().seconds)) records.total = best;
-    if (const double best = driven(saved_.laps(Kind::TimeAttack, track).front().seconds)) records.lap = best;
+    if (const double best = driven(saved_.totals(kind_, track, distance_).front().seconds)) records.total = best;
+    if (const double best = driven(saved_.laps(kind_, track).front().seconds)) records.lap = best;
     ghost_ = {};
-    if (auto drive = load_drive(drive_file(track))) {
+    if (auto drive = clock ? load_drive(drive_file(track)) : std::nullopt) {
         // The parts of a lap that is not the best one any more are of no use.
         if (std::abs(drive->lap - records.lap) < 0.002) records.sectors = drive->sectors;
         ghost_ = std::move(drive->ghost);
@@ -189,6 +193,9 @@ void Game::begin(int laps) {
     options.damages = saved_.setting(Saved::Damages) == 1;
     options.view = view_;
     options.setup = menus_.setup();
+    options.name = saved_.name();
+    options.level = Level(2 - saved_.setting(Saved::Opponents));
+    if (!clock) options.opponents = opponents(car);
     const bool with_ghost = laps > 0 && saved_.setting(Saved::GhostCar) == 0 && !ghost_.poses.empty();
     race_ = std::make_unique<Race>(*course_, garage_, car, options, records, with_ghost ? &ghost_ : nullptr);
     ++race_number_;
@@ -199,11 +206,22 @@ void Game::begin(int laps) {
     fresh_ = true;
 }
 
+/// The four usual cars take turns, all but the player's. Who has the fifth one meets it among professionals.
+std::vector<int> Game::opponents(int car) const {
+    std::vector<int> others;
+    const int first = (car + 1) % 4;
+    for (int next = first; others.size() < kOpponents; next = (next + 1) % 4 == car ? first : (next + 1) % 4) others.push_back(next);
+    if (saved_.cars_open() > 4 && saved_.setting(Saved::Opponents) == 2) others.back() = 4;
+    return others;
+}
+
 void Game::on_screen(int race) {
     if (phase_ != Phase::Loading || race != race_number_) return;
     phase_ = Phase::Driving;
     step_at_ = time_;
-    mixer_.enter(kEngines[race_->model()]);
+    std::vector<std::string> engines;
+    for (const Racer& racer : race_->racers()) engines.push_back(kEngines[racer.model]);
+    mixer_.enter(engines);
     mixer_.pause(false);
 }
 
@@ -211,7 +229,7 @@ void Game::on_screen(int race) {
 void Game::leave() {
     if (!race_) return;
     const Times& times = race_->times();
-    if (!race_->finished() && driven(times.best_lap)) {
+    if (kind_ == Kind::TimeAttack && !race_->finished() && driven(times.best_lap)) {
         saved_.enter_lap(Kind::TimeAttack, course_number_, {times.best_lap, saved_.name(), race_->model()});
         save();
         BestDrive drive = load_drive(drive_file(course_number_)).value_or(BestDrive{});
@@ -221,7 +239,7 @@ void Game::leave() {
         }
     }
     race_.reset();
-    mixer_.enter("");
+    mixer_.enter({});
     mixer_.pause(false);
     phase_ = Phase::Pages;
     fresh_ = true;
@@ -231,9 +249,12 @@ void Game::leave() {
 void Game::finish() {
     const Times& times = race_->times();
     const Records& records = race_->records();
-    reached_ = saved_.enter_total(Kind::TimeAttack, course_number_, kUsualDistance, {times.total, saved_.name(), race_->model()});
-    saved_.enter_lap(Kind::TimeAttack, course_number_, {times.best_lap, saved_.name(), race_->model()});
+    reached_ = saved_.enter_total(kind_, course_number_, distance_, {times.total, saved_.name(), race_->model()});
+    saved_.enter_lap(kind_, course_number_, {times.best_lap, saved_.name(), race_->model()});
     save();
+    phase_ = Phase::Finish;
+    fresh_ = true;
+    if (kind_ != Kind::TimeAttack) return;
     BestDrive drive = load_drive(drive_file(course_number_)).value_or(BestDrive{});
     const bool better_lap = times.best_lap < drive.lap && records.lap == times.best_lap;
     const bool better_race = drive.ghost.poses.empty() || times.total < drive.ghost.total;
@@ -241,8 +262,6 @@ void Game::finish() {
     // The ghost of this race drives on, so the next one waits in its file.
     if (better_race) drive.ghost = race_->take_drive();
     if (better_lap || better_race) save_drive(drive_file(course_number_), drive);
-    phase_ = Phase::Finish;
-    fresh_ = true;
 }
 
 Controls Game::controls() {
@@ -312,6 +331,9 @@ void Game::show(double at) {
         const double rounds = p.clock * kMovingSpeed;
         p.moving = uint16_t((rounds - std::floor(rounds)) * 65535);
         if ((phase_ == Phase::Driving || phase_ == Phase::Pause) && p.view != View::Beside) p.hud = instruments();
+        const auto& racers = race_->racers();
+        for (size_t n = 1; n < racers.size(); ++n)
+            if (racers[n].car.progress.place == 1) p.leader = "car " + std::to_string(n);
     }
     pictures_.push_back(std::move(p));
 }
@@ -328,10 +350,11 @@ RaceHud::Values Game::instruments() const {
     v.engine = std::clamp(double(car.rpm / car.data->max_rpm), 0.0, 1.0);
     v.gear = car.gear;
     const auto part = [](double way) { return way > 0 ? way - std::floor(way) : 0; };
-    if (const Pose* ghost = race_->ghost()) {
-        v.course.push_back({part(ghost->way), false, 0});
-        v.course.push_back({part(race_->pose().way), true, 0});
-    }
+    const auto& racers = race_->racers();
+    if (const Pose* ghost = race_->ghost()) v.course.push_back({part(ghost->way), false, 0});
+    if (racers.size() > 1) v.place = race_->place(), v.cars = int(racers.size());
+    for (size_t n = racers.size(); n-- > 0;)
+        if (!v.course.empty() || racers.size() > 1) v.course.push_back({part(racers[n].pose.way), n == 0, 0});
     if (laps_ == 0)
         for (size_t n = 0; n < size_t(kSectors); ++n) v.sectors.push_back({driven(times.sectors[n]), driven(records.sectors[n])});
     const double clock = race_->clock();
@@ -361,24 +384,34 @@ MenuHud::Values Game::pause_page() const {
 
 std::vector<MenuHud::Fact> Game::result_facts() const {
     const Times& times = race_->times();
-    return {{say("Total time"), clock_text(times.total), "", 0, -1}, {say("Best lap"), clock_text(times.best_lap), "", 0, -1}};
+    std::vector<MenuHud::Fact> facts;
+    if (race_->racers().size() > 1)
+        facts.push_back({say("Place"), say(std::string(kPlaces[race_->place() - 1]) + " of " + std::to_string(race_->racers().size())), "", 0, -1});
+    facts.push_back({say("Total time"), clock_text(times.total), "", 0, -1});
+    facts.push_back({say("Best lap"), clock_text(times.best_lap), "", 0, -1});
+    return facts;
 }
 
 MenuHud::Values Game::finish_page() const {
     MenuHud::Values v;
     const auto facts = result_facts();
-    v.screen = "finish", v.title = facts[0].value, v.over = facts[0].label, v.facts = {facts[1]};
-    v.track = course_number_, v.night = false;
+    v.screen = "finish", v.track = course_number_, v.night = false;
+    if (kind_ == Kind::TimeAttack) {
+        v.title = facts[0].value, v.over = facts[0].label, v.facts = {facts[1]};
+    } else {
+        v.title = say(kPlaces[race_->place() - 1]), v.over = say(race_->place() == 1 ? "Congratulations!" : "Finish");
+        v.facts = {facts[1], facts[2]};
+    }
     return v;
 }
 
 MenuHud::Values Game::result_page() const {
     MenuHud::Values v;
     v.screen = "result", v.title = say("Result");
-    v.over = say("Time attack") + ", " + say(course_name(course_number_)) + ", " + say(kLapWords[kUsualDistance]);
+    v.over = say(kind_ == Kind::TimeAttack ? "Time attack" : "Arcade") + ", " + say(course_name(course_number_)) + ", " + say(kLapWords[distance_]);
     v.track = course_number_, v.night = false;
     MenuHud::Table table;
-    const auto times = saved_.totals(Kind::TimeAttack, course_number_, kUsualDistance);
+    const auto times = saved_.totals(kind_, course_number_, distance_);
     for (size_t n = 0; n < times.size(); ++n) {
         const bool known = times[n].seconds > 0;
         table.rows.push_back({std::to_string(n + 1), known ? times[n].name : "–",
@@ -387,7 +420,7 @@ MenuHud::Values Game::result_page() const {
     table.selected = reached_;
     v.table = std::move(table);
     v.facts = result_facts();
-    if (reached_ == 0) v.facts[0].note = say("New record");
+    if (reached_ == 0) v.facts[v.facts.size() - 2].note = say("New record");
     v.choices = {{say("Race again"), "", false}, {say("Exit"), "", false}};
     v.choice = choice_;
     v.hints = {{kLeftRight, say("Choose")}, {kEnter, say("Select")}};

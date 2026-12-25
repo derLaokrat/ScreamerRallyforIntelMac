@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "camera.hpp"
+#include "field.hpp"
 #include "garage.hpp"
 
 namespace rally {
@@ -69,13 +70,30 @@ struct Spark {
     double left = 0;         // seconds
 };
 
+/// One car of a race, and all that belongs to it.
+struct Racer {
+    int model = 0;             // of the garage
+    std::string name;
+    CarData data;
+    Car car;
+    Pose pose;
+    Times times;
+    std::vector<Puff> puffs;
+    bool in_tunnel = false;
+    int skid = 0;              // 0 ... 100: how much the tyres scream
+    double distance = 0;       // on the way so far, at the end of the last step
+    double coast = 0;          // after the finish: seconds until the brakes
+    double dust = 0;           // seconds since the last cloud
+};
+
 struct Happened {
     bool started = false, countdown = false;     // the lights went out; one more second is over
     int gear = 0;                                // -1, 1: a new gear
     float landed = 0;                            // speed of falling
-    float hit = 0;                               // force of a blow
+    float hit = 0;                               // force of a blow against a wall
+    float bump = 0;                              // and against another car
     std::optional<int> sector;                   // this one is finished
-    std::optional<double> gap;                   // against the ghost, or the best lap, there
+    std::optional<double> gap;                   // to the leader, the ghost or the best lap there
     bool lap = false, best_lap = false, record_lap = false;
     bool finished = false, record_total = false;
     std::optional<Turn> note;                    // the co-driver speaks
@@ -98,6 +116,9 @@ class Race {
         bool demo = false;       // the computer drives
         View view = View::Behind;
         Setup setup;
+        std::string name;
+        std::vector<int> opponents;                  // their cars, from the back of the grid to the front
+        Level level = Level::Normal;
     };
 
     /// `model`: which car of the garage. The course, the garage and the ghost have to outlive the race.
@@ -110,61 +131,68 @@ class Race {
 
     const Course& course() const { return course_; }
     const Options& options() const { return options_; }
-    const Car& car() const { return car_; }
-    const Pose& pose() const { return pose_; }
+    /// All cars. The first one is the player's.
+    const std::vector<Racer>& racers() const { return racers_; }
+    const Racer& own() const { return racers_.front(); }
+    const Car& car() const { return own().car; }
+    const Pose& pose() const { return own().pose; }
     const Pose* ghost() const;
     const Garage& garage() const { return garage_; }
-    int model() const { return model_; }
+    int model() const { return own().model; }
     int ghost_model() const { return ghost_ ? ghost_->model : 0; }
     const Camera& camera() const { return camera_; }
-    const Times& times() const { return times_; }
+    const Times& times() const { return own().times; }
     const Records& records() const { return records_; }
-    const std::vector<Puff>& puffs() const { return puffs_; }
-    /// Where a puff is in the world.
-    Vec3 place_of(const Puff& puff) const;
+    /// Where a puff of this car is in the world.
+    Vec3 place_of(const Racer& racer, const Puff& puff) const;
     const std::vector<Spark>& sparks() const { return sparks_; }
     const Happened& happened() const { return happened_; }
     /// Seconds since the countdown began.
     double clock() const { return clock_; }
     bool started() const { return started_; }
-    bool finished() const { return finished_; }
-    double since_finish() const { return finished_ ? clock_ - finished_at_ : 0; }
+    /// Of the player.
+    bool finished() const { return own().car.progress.done; }
+    double since_finish() const { return finished() ? clock_ - finished_at_ : 0; }
+    int place() const { return own().car.progress.place; }
     int lap() const;
-    int skid() const { return skid_; }           // 0 ... 100: how much the tyres scream
-    bool wrong_way() const { return car_.forwards <= -1; }
-    bool in_tunnel() const { return in_tunnel_; }
+    int skid() const { return own().skid; }
+    bool wrong_way() const { return car().forwards <= -1; }
+    bool in_tunnel() const { return own().in_tunnel; }
     /// The drive of this race, for the next ghost.
     Ghost take_drive();
 
  private:
-    void move(const Step& step);
-    void measure(const Step& step);
-    void new_sector(int before);
-    void new_lap(double late);
-    void show(const Step& step);
-    void raise_dust(const Step& step);
-    void throw_sparks(const Events& events, const Step& step);
+    void enter(int model, const std::string& name, const Setup& setup, bool computer);
+    void move(Racer& racer, const Step& step);
+    void meet(const Step& step);
+    void measure(Racer& racer, const Step& step);
+    void new_sector(Racer& racer, int before);
+    void new_lap(Racer& racer, double late);
+    void take_wheel(Racer& racer, const Step& step);
+    void listen();
+    void show(Racer& racer, const Step& step);
+    void raise_dust(Racer& racer, const Step& step);
+    void throw_sparks(double force, Vec3 place, Vec3 speed);
+    void fly(const Step& step);
+    bool is_own(const Racer& racer) const { return &racer == racers_.data(); }
     int random();
 
     const Course& course_;
     const Garage& garage_;
-    const int model_;
     Options options_;
-    CarData data_;
-    Car car_;
+    std::vector<Racer> racers_;
+    std::vector<Car*> cars_;                         // the same ones, for those who only care for them
     Controls controls_;
     Camera camera_;
     Records records_;
-    Times times_;
-    Pose pose_;
     Ghost drive_;
     const Ghost* ghost_;
     Happened happened_;
-    std::vector<Puff> puffs_;
     std::vector<Spark> sparks_;
-    double clock_ = 0, finished_at_ = 0, dust_ = 0, coast_ = 0, distance_ = 0;
-    bool started_ = false, finished_ = false, in_tunnel_ = false;
-    int skid_ = 0, made_ = 0;
+    std::vector<double> first_;                      // when the leader was through with each sector
+    double clock_ = 0, finished_at_ = 0;
+    bool started_ = false;
+    int made_ = 0;
     size_t note_ = 0;
     uint32_t seed_ = 1;
 };

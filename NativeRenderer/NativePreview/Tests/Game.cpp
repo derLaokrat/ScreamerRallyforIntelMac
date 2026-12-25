@@ -24,7 +24,7 @@ struct Player {
         for (const double end = now + seconds; now < end; now += 1 / 60.) {
             game.advance(now);
             for (auto &picture : game.take_pictures()) {
-                assert(picture.at >= last.at);
+                assert(picture.at >= last.at || picture.race != last.race);
                 if (picture.race && picture.race != race) game.on_screen(race = picture.race);
                 if (picture.hud && picture.hud->gapShown) gap = std::max(gap, std::fabs(double(picture.hud->gap)));
                 last = std::move(picture);
@@ -133,8 +133,25 @@ int main(int, char **words) {
     for (const auto &f : p.page().facts) printf("%s: %s\n", f.label.c_str(), f.value.c_str());
     assert(p.page().facts.size() > 2);
     p.tap("escape");
+    // Against five others.
     p.choose("Arcade", "left");
+    p.choose("China", "left");
+    p.choose("Motrail", "left");
+    p.look(.5);
+    assert(p.game.racing() && p.last.hud && p.last.hud->cars == 6 && p.last.hud->place == 6 && p.last.hud->course.size() == 6);
+    int cars = 0;
+    for (const auto &thing : p.last.scene.things) cars += thing.car >= 0;
+    assert(cars == 6 && !p.last.leader.empty() && !p.game.take_request().what);
+    p.loudest = 0;
+    p.drive(400);
+    p.look(5);
+    printf("against five others: %s, %s, loudest %.2f\n", p.fact("Place").c_str(), p.fact("Total time").c_str(), p.loudest);
+    assert(p.page().screen == "result" && p.page().table->rows[0][1] == "MAX" && !p.fact("Place").empty());
+    p.choose("Exit");
+    p.tap("escape");
+    p.tap("escape");
+    p.choose("Championship");
     const auto request = p.game.take_request();
-    assert(request.what == Game::Request::OldMode && request.mode == 0);
+    assert(request.what == Game::Request::OldMode && request.mode == 1);
     puts("The game from its first page to a record: passed");
 }

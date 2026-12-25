@@ -20,7 +20,7 @@ constexpr Mode kModes[] = {{"arcade", "Arcade", "One race against five opponents
                            {"clock", "Time attack", "Alone against the clock"},
                            {"players", "Two players", "Two cars on a split screen"},
                            {"gear", "Settings", "Gearbox, laps, opponents, sound and high scores"}};
-constexpr int kTimeAttack = 2, kSettingsCard = 4, kModeCount = 5;
+constexpr int kArcade = 0, kTimeAttack = 2, kSettingsCard = 4, kModeCount = 5;
 
 struct Choice {
     int number;                       // see Saved::Setting
@@ -29,7 +29,7 @@ struct Choice {
 };
 const std::vector<Choice>& choices() {
     static const std::vector<Choice> all{
-        {Saved::Transmission, "Transmission in championship and time attack", {"Automatic", "Manual"}},
+        {Saved::Transmission, "Transmission", {"Automatic", "Manual"}},
         {Saved::Laps, "Laps", {"1", "3", "5", "10"}},
         {Saved::Opponents, "Arcade opponents", {"Rookie", "Normal", "Pro"}},
         {Saved::TwoPlayerOpponents, "Multiplayer opponents", {"Off", "On"}},
@@ -110,7 +110,7 @@ std::vector<MenuHud::Fact> Menus::parts(const std::array<int, 6>& values) const 
 
 Setup Menus::setup() const {
     Setup s;
-    if (setup_ == 0 || saved_.car() >= 4) return s;
+    if (setup_ == 0 || setups() == 1) return s;
     const auto v = own_setup(saved_.car(), setup_);
     s.handling = v[0], s.pressure = v[1], s.tyres = v[2], s.front_springs = v[3], s.rear_springs = v[4], s.brakes = v[5];
     return s;
@@ -186,7 +186,9 @@ Values Menus::scores_page() const {
 Values Menus::trial_page() const {
     const int chosen = saved_.course(), open = saved_.courses_open();
     const TrackInfo& course = kTrackList[size_t(chosen)];
-    Values v = titled("Track", say("Time attack"), course.number, false);
+    const bool clock = race_ == Kind::TimeAttack;
+    const int distance = clock ? 1 : saved_.setting(Saved::Laps);
+    Values v = titled("Track", say(clock ? "Time attack" : "Arcade"), course.number, false);
     v.screen = "trial";
     for (int n = 0; n < int(kTrackList.size()); ++n) v.rows.push_back({say(kTrackList[size_t(n)].name), "", n >= open});
     v.selected = chosen, v.course = v.across = true;
@@ -194,8 +196,8 @@ Values Menus::trial_page() const {
     const auto best = [&](const std::string& label, const BestTime& time) {
         v.facts.push_back({label, clock_text(time.seconds), time.name, 0, -1});
     };
-    best(say("Best time, 3 laps"), saved_.totals(Kind::TimeAttack, course.number, 1).front());
-    best(say("Best lap"), saved_.laps(Kind::TimeAttack, course.number).front());
+    best(say("Best time") + ", " + say(kLapWords[distance]), saved_.totals(race_, course.number, distance).front());
+    best(say("Best lap"), saved_.laps(race_, course.number).front());
     v.hints = {hint(kLeftRight, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
     return v;
 }
@@ -203,7 +205,7 @@ Values Menus::trial_page() const {
 Values Menus::garage_page() const {
     const int car = saved_.car();
     const CarInfo& info = kCarList[size_t(car)];
-    Values v = titled("Car", say("Time attack"), track(), false);
+    Values v = titled("Car", say(race_ == Kind::TimeAttack ? "Time attack" : "Arcade"), track(), false);
     v.screen = "garage", v.stage = car, v.facts = car_facts(car);
     if (page_ == Page::Car) {
         for (int n = 0; n < int(kCarList.size()); ++n) v.rows.push_back({kCarList[size_t(n)].name, "", n >= saved_.cars_open()});
@@ -311,7 +313,7 @@ Wish Menus::press_main(Key key) {
             break;
         case Key::Enter:
             sound("choose");
-            if (card_ == kTimeAttack) open(Page::Trial);
+            if (card_ == kTimeAttack || card_ == kArcade) race_ = card_ == kArcade ? Kind::Arcade : Kind::TimeAttack, open(Page::Trial);
             else if (card_ == kSettingsCard) row_ = 0, open(Page::Settings);
             else return {Wish::Old, 0, card_};
             break;
@@ -386,7 +388,12 @@ Wish Menus::press_garage(Key key) {
         case Page::Car:
             if (sideways) choose(saved_.car(), sideways, saved_.cars_open());
             if (saved_.car() >= 4) setup_ = 0;
-            if (key == Key::Enter) sound("choose"), start_ = 0, open(setups() > 1 ? Page::Setups : Page::Start);
+            if (key == Key::Enter) {
+                sound("choose"), start_ = 0;
+                // Against opponents all cars are as they were built.
+                if (race_ == Kind::Arcade) return {Wish::Race, kLapCounts[saved_.setting(Saved::Laps)], 0};
+                open(setups() > 1 ? Page::Setups : Page::Start);
+            }
             if (key == Key::Escape) sound("back"), open(Page::Trial);
             break;
         case Page::Setups:

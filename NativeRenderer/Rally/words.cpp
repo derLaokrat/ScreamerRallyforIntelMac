@@ -28,7 +28,7 @@ const std::map<std::string, std::string>& words() {
         {"Loading", "Lädt"}, {"Main menu", "Hauptmenü"}, {"Manual", "Manuell"},
         {"Multiplayer opponents", "Konkurrenz zu zweit"}, {"Music", "Musik"}, {"Name", "Name"},
         {"New record", "Neuer Rekord"}, {"No", "Nein"}, {"Off", "Aus"}, {"On", "An"},
-        {"One race against five opponents", "Ein Rennen gegen fünf andere Autos"}, {"Pro", "Schwer"},
+        {"One race against five opponents", "Ein Rennen gegen fünf andere Autos"}, {"Place", "Platz"}, {"Pro", "Schwer"},
         {"Quit", "Beenden"}, {"Race again", "Noch einmal"}, {"Rear suspension", "Federung hinten"},
         {"Restart", "Neu starten"}, {"Result", "Ergebnis"}, {"Resume", "Weiter"}, {"Rookie", "Leicht"},
         {"Save", "Speichern"}, {"Scroll", "Blättern"}, {"Select", "Bestätigen"}, {"Settings", "Einstellungen"},
@@ -36,7 +36,6 @@ const std::map<std::string, std::string>& words() {
         {"Starting", "Startet"}, {"Surface", "Untergrund"}, {"Sweden", "Schweden"}, {"Take over", "Übernehmen"},
         {"Time attack", "Zeitfahren"}, {"Tire pressure", "Reifendruck"}, {"Tire type", "Reifenart"},
         {"Top speed", "Spitze"}, {"Total time", "Gesamtzeit"}, {"Track", "Strecke"}, {"Transmission", "Getriebe"},
-        {"Transmission in championship and time attack", "Getriebe in Meisterschaft und Zeitfahren"},
         {"Two cars on a split screen", "Zwei Autos auf geteiltem Bildschirm"}, {"Two players", "Zu zweit"},
         {"Type", "Tippen"}, {"Yes", "Ja"}, {"Your name", "Dein Name"}, {"asphalt", "Asphalt"}, {"dirt", "Erde"},
         {"grass", "Gras"}, {"gravel", "Schotter"}, {"ice", "Eis"}, {"stone", "Stein"},
@@ -47,7 +46,10 @@ const std::map<std::string, std::string>& words() {
 /// "3 laps", "Custom 2".
 std::string counted(const std::string& text) {
     const size_t gap = text.find(' ');
-    if (gap == std::string::npos) return text;
+    if (gap == std::string::npos) {
+        const bool place = text.size() == 3 && std::isdigit(static_cast<unsigned char>(text[0])) && std::isalpha(static_cast<unsigned char>(text[1]));
+        return place ? "Platz " + text.substr(0, 1) : text;      // "1st"
+    }
     const std::string first = text.substr(0, gap), rest = text.substr(gap + 1);
     const auto number = [](const std::string& s) {
         for (char c : s)
@@ -56,6 +58,8 @@ std::string counted(const std::string& text) {
     };
     if (number(first) && (rest == "lap" || rest == "laps")) return first + (rest == "lap" ? " Runde" : " Runden");
     if (first == "Custom" && number(rest)) return "Eigene " + rest;
+    // "2nd of 6"
+    if (std::isdigit(static_cast<unsigned char>(first[0])) && rest.starts_with("of ")) return first.substr(0, 1) + ". von " + rest.substr(3);
     return text;
 }
 

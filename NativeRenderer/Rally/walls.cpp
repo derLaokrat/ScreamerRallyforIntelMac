@@ -37,6 +37,22 @@ bool leave_road(Car& car, const Step& step) {
     return true;
 }
 
+/// The direction the nose turns to when it scrapes along a wall. Both ways along the wall are
+/// possible: the driver's wish decides, or the course.
+double way_along(const Car& car, double wall) {
+    const double other = wrap(wall - kPi);
+    if (car.computer && car.now.speed < 30)
+        return std::abs(wrap(wall - car.road_direction)) <= kPi / 2 ? wall : other;
+    if (car.now.speed >= 20 || std::abs(car.steer) <= car.data->max_steer * 0.2) {
+        const bool usual = (kPi / 2 - std::abs(wrap(car.now.heading - car.road_direction))) * car.forwards >= 0;
+        return usual || std::abs(wrap(car.road_direction - wall)) <= kPi / 2 ? wall : other;
+    }
+    const double wish = car.now.heading + sign(car.steer) * kPi / 2;
+    return std::abs(wrap(wish - wall)) > kPi / 2 ? other : wall;
+}
+
+}  // namespace
+
 /// A corner that hits hard breaks something.
 void hurt(Car& car, const Step& step, Side side, int corner, double sideways, double force) {
     if (!step.damages) return;
@@ -54,22 +70,6 @@ void hurt(Car& car, const Step& step, Side side, int corner, double sideways, do
     if (side == kSideFront) engine += (1 - sideways) * force * 1e-5;
     car.damage.engine = float(std::min(engine, 2.0));
 }
-
-/// The direction the nose turns to when it scrapes along a wall. Both ways along the wall are
-/// possible: the driver's wish decides, or the course.
-double way_along(const Car& car, double wall) {
-    const double other = wrap(wall - kPi);
-    if (car.computer && car.now.speed < 30)
-        return std::abs(wrap(wall - car.road_direction)) <= kPi / 2 ? wall : other;
-    if (car.now.speed >= 20 || std::abs(car.steer) <= car.data->max_steer * 0.2) {
-        const bool usual = (kPi / 2 - std::abs(wrap(car.now.heading - car.road_direction))) * car.forwards >= 0;
-        return usual || std::abs(wrap(car.road_direction - wall)) <= kPi / 2 ? wall : other;
-    }
-    const double wish = car.now.heading + sign(car.steer) * kPi / 2;
-    return std::abs(wrap(wish - wall)) > kPi / 2 ? other : wall;
-}
-
-}  // namespace
 
 void keep_on_road(Car& car, const Step& step, Events& events) {
     Motion& now = car.now;

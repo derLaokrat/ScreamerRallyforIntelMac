@@ -206,7 +206,7 @@ def drive(folder, track, middle=None, line=None, half=3000):
     """A road for the wheels along these points (x, z, heading), with a wall on both sides. Without points
     it is the one that the pictures show: straight on, and for the computer out and back again."""
     middle = middle or [(0, -1000 * row, 0.) for row in range(-8, 61)]
-    line = line or [(300, -1000 - 1800 * n, 0.) for n in range(31)] + [(-300, -55000 + 1800 * n, math.pi) for n in range(31)]
+    line = line or [(300, -6400 - 1800 * n, 0.) for n in range(28)] + [(-300, -55000 + 1800 * n, math.pi) for n in range(28)]
     road = drive_files.Road.__new__(drive_files.Road)
     road.triangles, road.bounds, road.pieces, road.borders, road.ways = [], [], {}, {}, {}
     cell = lambda x, z: (math.floor((x + drive_files.MIDDLE) / drive_files.CELL), math.floor((z + drive_files.MIDDLE) / drive_files.CELL))
@@ -260,7 +260,8 @@ def garage(folder):
     one += struct.pack('<8i', *(place[wheel][0] for wheel, _ in drive_files.WHEELS), *(place[axle][0] for _, axle in drive_files.WHEELS))
     body = [place[name] for name in ('body', 'hatch', 'nose', 'fai')]
     one += struct.pack('<6i', *(slot for slot, _ in body), -1, -1) + b''.join(struct.pack('<3f', *at) for _, at in body) + bytes(24)
-    drive_files.write(folder / 'cars.rally', (drive_files.CARS,), (5, b''.join(name.encode().ljust(16, b'\0') + one for name in drive_files.NAMES)))
+    drive_files.write(folder / 'cars.rally', (drive_files.CARS,), (5, b''.join(name.encode().ljust(16, b'\0') + one for name in drive_files.NAMES)
+                                                                 + drive_files.how_hard([0, .2, .5, .8, 1.2, 1.8, 2.5]*3, [.2, 1, 20], [5, 2.5, 1])))
 
 
 def library(root, tracks):

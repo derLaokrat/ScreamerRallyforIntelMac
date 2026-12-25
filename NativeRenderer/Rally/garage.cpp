@@ -21,7 +21,7 @@ Garage Garage::load(const std::string& path) {
     uint32_t head[2] = {};
     Garage garage;
     file.read(reinterpret_cast<char*>(head), 8);
-    if (!file || head[0] != 0x32475352 || head[1] > 16) return {};   // "RSG2"
+    if (!file || head[0] != 0x33475352 || head[1] > 16) return {};   // "RSG3"
     for (uint32_t n = 0; n < head[1]; ++n) {
         Record r;
         if (!file.read(reinterpret_cast<char*>(&r), sizeof r)) return {};
@@ -39,6 +39,16 @@ Garage Garage::load(const std::string& path) {
         for (int i = 0; i < 6 && r.body_part[i] >= 0; ++i)
             m.body.push_back({r.body_part[i], {r.body_place[i][0], r.body_place[i][1], r.body_place[i][2]}});
         garage.models.push_back(std::move(m));
+    }
+    // How hard the game is: seven steps for each level, the space between two opponents, and the damage.
+    constexpr size_t kLevels = size_t(Level::Count);
+    float steps[kLevels][7], space[3];
+    if (!file.read(reinterpret_cast<char*>(steps), sizeof steps) || !file.read(reinterpret_cast<char*>(space), sizeof space) ||
+        !file.read(reinterpret_cast<char*>(garage.rules.damage), sizeof garage.rules.damage)) return {};
+    for (size_t level = 0; level < kLevels; ++level) {
+        Pace& pace = garage.rules.pace[level];
+        std::copy_n(steps[level], pace.back.size(), pace.back.begin());
+        pace.gap = space[0], pace.weight = space[1], pace.turn = space[2];
     }
     return garage;
 }

@@ -44,7 +44,7 @@ static LiveFrame frameOf(const rally::Picture &picture,NSString *library,uint64_
     }
     for(const auto &thing:picture.scene.things)frame.pose.things.add(thing.id,poseOf(thing));
     frame.pose.gameClock=picture.clock;frame.pose.animationClock=picture.moving;
-    if(picture.hud)frame.huds.push_back(*picture.hud);
+    if(picture.hud){frame.huds.push_back(*picture.hud);frame.leaders[0]=picture.leader;}
     return frame;
 }
 

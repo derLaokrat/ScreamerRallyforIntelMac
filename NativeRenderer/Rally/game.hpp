@@ -29,6 +29,7 @@ struct Picture {
     View view = View::Behind;
     int cuts = 0;                                   // nothing is blended across a cut
     std::optional<RaceHud::Values> hud;
+    std::string leader;                             // who is first, if it is not the player
     double clock = 0;                               // of the race
     uint16_t moving = 0;                            // where things are that move by themselves
 };
@@ -80,6 +81,7 @@ class Game {
     void press_pause(Key key);
     void press_result(Key key);
     void begin(int laps);
+    std::vector<int> opponents(int car) const;
     void leave();
     void step();
     void finish();
@@ -108,7 +110,9 @@ class Game {
     Phase phase_ = Phase::Pages;
     std::unique_ptr<Race> race_;
     Ghost ghost_;
-    int race_number_ = 0, laps_ = 3, reached_ = -1;
+    int race_number_ = 0, laps_ = 3, distance_ = 1, reached_ = -1;
+    Kind kind_ = Kind::TimeAttack;
+
     bool record_ = false, mirror_ = false;
     View view_ = View::Behind;
     int choice_ = 0;                                // on the pages over a race

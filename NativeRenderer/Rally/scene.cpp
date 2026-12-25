@@ -66,22 +66,28 @@ Scene scene_of(const Race& race, bool mirror) {
     scene.eye = eye_of(camera);
     scene.inside = race.camera().view() == View::Inside;
     if (mirror && race.camera().view() != View::Beside) scene.mirror = eye_of(mirror_pose(race.car()));
-    scene.things.push_back(car_thing(kOwnCar, race.model(), race.garage().models[size_t(race.model())], race.pose()));
-    scene.things.push_back(shadow_thing(kOwnShadow, race.pose(), camera.place));
+    for (const Racer& racer : race.racers()) {
+        const size_t number = size_t(&racer - race.racers().data());
+        const std::string which = std::to_string(number);
+        scene.things.push_back(car_thing(number ? "car " + which : kOwnCar, racer.model, race.garage().models[size_t(racer.model)], racer.pose));
+        scene.things.push_back(shadow_thing(number ? "shadow " + which : kOwnShadow, racer.pose, camera.place));
+    }
     if (const Pose* ghost = race.ghost()) {
         const int number = race.ghost_model();
         scene.things.push_back(car_thing("ghost", number, race.garage().models[size_t(number)], *ghost));
         scene.things.push_back(shadow_thing("ghost shadow", *ghost, camera.place));
     }
-    for (const Puff& puff : race.puffs()) {
-        Thing thing;
-        thing.id = "dust " + std::to_string(puff.number);
-        thing.effect = puff.kind == 1 ? "asmoke" : "a2smoke";
-        thing.place = race.place_of(puff);
-        thing.turn = turned(0, 0, 0);
-        thing.animation = std::clamp(int(puff.age * 65536), 0, 65535);
-        thing.billboard = true;
-        scene.things.push_back(std::move(thing));
+    for (const Racer& racer : race.racers()) {
+        for (const Puff& puff : racer.puffs) {
+            Thing thing;
+            thing.id = "dust " + std::to_string(puff.number);
+            thing.effect = puff.kind == 1 ? "asmoke" : "a2smoke";
+            thing.place = race.place_of(racer, puff);
+            thing.turn = turned(0, 0, 0);
+            thing.animation = std::clamp(int(puff.age * 65536), 0, 65535);
+            thing.billboard = true;
+            scene.things.push_back(std::move(thing));
+        }
     }
     for (const Spark& spark : race.sparks()) {
         Thing thing;

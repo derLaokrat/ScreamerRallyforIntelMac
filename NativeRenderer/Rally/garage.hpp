@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "car.hpp"
+#include "field.hpp"
 
 namespace rally {
 
@@ -37,10 +38,15 @@ struct Setup {
     int tyres = -1;   // 0 ... 2, or -1 for those that suit the course
 };
 
+/// How hard the game is. The numbers are those of its own lists.
+enum class Level { Pro, Normal, Rookie, Count };
+
 /// What all cars have in common.
 struct Rules {
     float gear_ratio[5] = {2.5f, 2.5f, 1.6f, 1.2f, 1.0f};
     int slower[3] = {0, 3, 6};   // km/h each kind of tyre costs
+    Pace pace[size_t(Level::Count)];                 // of the opponents
+    float damage[size_t(Level::Count)] = {5, 2.5f, 1};   // how much a blow breaks
 };
 
 struct Garage {

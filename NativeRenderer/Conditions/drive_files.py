@@ -19,7 +19,7 @@ import struct
 
 from original_3dfx import archive_entry, require
 
-COURSE, CARS = 0x33455352, 0x32475352           # RSE3 and RSG2
+COURSE, CARS = 0x33455352, 0x33475352           # RSE3 and RSG3
 CELL, MIDDLE, CELLS = 8192, 0x100000, 256
 SEAM = 17                                       # units that a wheel may look beyond a cell
 NEIGHBOURS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1))   # in this order
@@ -190,6 +190,11 @@ def export_drive(game_root, track, output):
           (len(notes), b''.join(struct.pack('<2fi', *node[1:4]) for node in notes)), (stands, b''.join(struct.pack('<6fif', *view) for view in views)))
 
 
+def how_hard(skills, distance, damages):
+    """What the opponents hold back at each of the three levels, how they keep their distance, and what a blow breaks."""
+    return struct.pack('<27f', *skills, *distance, *damages)
+
+
 def export_cars(game_root, models):
     """What the five cars can do, with the places of their wheels. `models`: the folder cars of the library."""
     text = archive_entry(Path(game_root)/'DATA/GAME.DAT', 'CARS.DTR')[0].decode('latin-1')
@@ -210,4 +215,7 @@ def export_cars(game_root, models):
                     + b''.join(struct.pack('<3f', *places[wheel][1]) for wheel, _ in WHEELS) + struct.pack('<2i', int(gears), int(stiffness))
                     + struct.pack('<4i', *(places[wheel][0] for wheel, _ in WHEELS)) + struct.pack('<4i', *(places[axle][0] for _, axle in WHEELS))
                     + struct.pack('<6i', *(slot for slot, _ in body)) + b''.join(struct.pack('<3f', *place) for _, place in body))
-    write(Path(models)/'cars.rally', (CARS,), (len(NAMES), records))
+    rules = archive_entry(Path(game_root)/'DATA/GAME.DAT', 'MISC.DTR')[0].decode('latin-1')
+    lists = [table(rules, name) for name in ('SKILLS', 'DISTANCER', 'DAMAGES')]
+    require([len(numbers) for numbers in lists] == [21, 3, 3], 'Other rules of the game than expected')
+    write(Path(models)/'cars.rally', (CARS,), (len(NAMES), records + how_hard(*lists)))

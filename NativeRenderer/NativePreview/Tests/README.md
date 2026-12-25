@@ -5,7 +5,7 @@ None of these checks needs a file of the game. `authored.py` makes a course, fiv
 | Check | Needs | What it does |
 | --- | --- | --- |
 | `check_units.py` | a C++ compiler | shapes of the cars, shade on the ground, playback between two steps, size of the view, measuring of pictures |
-| `check_game.py` | a C++ compiler | plays the [game core](../../Rally/README.md) on a made-up oval, with the computer's driver at the keys: a name, a race, a pause, a record, the ghost, the sounds, and all of it still there the next day |
+| `check_game.py` | a C++ compiler | plays the [game core](../../Rally/README.md) on a made-up oval, with the computer's driver at the keys: a name, a race, a pause, a record, the ghost, the sounds, a race against five others, and all of it still there the next day |
 | `check_channel.py` | a Mac | sends messages of every size through the socket, in both directions, and measures how long they take |
 | `check_spare_graphics.py` | a Mac | after a crash inside a graphics driver the next start takes the integrated card, after any other crash it does not |
 | `check_pictures.py --output NEW_FOLDER` | a Mac with Metal | draws every page and every kind of race with the real renderer, plays the game itself by its keys, then shows all of it in a window |

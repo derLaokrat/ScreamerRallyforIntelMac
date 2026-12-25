@@ -7,8 +7,8 @@ The app is one program: a window with a renderer, and a game core that knows not
       window, keys, sound, Metal: menus, instruments, races
            |                                      |
    the game core (Rally)                   live_bridge.py                DOSBox Staging
-   race against the clock,                 reads one finished    <-->    runs the original, unseen:
-   free run, all pages                     step after the other          arcade, championship, two players
+   arcade, race against the clock,         reads one finished    <-->    runs the original, unseen:
+   free run, all pages                     step after the other          championship, two players
            |                                      |
            '--------------- library --------------'
               courses and cars, read once from the files of the game

@@ -8,10 +8,10 @@ This began as a fork of [ScreamerTrilogy](https://github.com/ronaldmannak/Scream
 
 ## What the app does itself
 
-Everything you see, and the whole race against the clock. It is a Mac app written in Objective-C++, C++ and Metal, with its own start, menus, instruments, results, courses and cars, at the full resolution of the display and up to 60 pictures per second.
+Everything you see, and most of what you drive. It is a Mac app written in Objective-C++, C++ and Metal, with its own start, menus, instruments, results, courses and cars, at the full resolution of the display and up to 60 pictures per second.
 
-- **A game core of its own** for the race against the clock and the free run: engine, tires, suspension, walls, damage, cameras, times, ghost, settings and best times. The formulas are those of 1997, translated function by function into new code and compared with the original call by call, so the cars handle as they always did. The original program is not even started for it.
-- **New sounds** for this core. Each of the five cars has the engine of a real rally car, cut out of a recording cycle by cycle, and there are new crashes, skids and grounds. The music stays the one on your CD.
+- **A game core of its own** for arcade races against five opponents, the race against the clock and the free run: engine, tires, suspension, walls, collisions, damage, opponents, cameras, times, ghost, settings and best times. The formulas are those of 1997, translated function by function into new code and compared with the original call by call, so the cars handle as they always did. The original program is not even started for them.
+- **New sounds** for this core. Each of the five cars has the engine of a real rally car, cut out of a recording cycle by cycle, and you hear your opponents come closer. There are new crashes, skids and grounds, too. The music stays the one on your CD.
 
 - **Courses and cars** are read once from your game files, right after the import, and turned into scenes of the app. Walls and grounds have a finer grain, wheels are round, and the sheet metal is softer than in 1997.
 - **New skies** behind all seven courses, by day and by night, painted to match the country they stand for.
@@ -23,7 +23,7 @@ The app speaks English and German. It follows the language of your Mac, and the 
 
 ## What the original still does
 
-Arcade, championship and two players. Only when you choose one of them does the original program start, in an emulated computer, in the background and without a picture: it has no window, and none of its pictures ever appear on the screen. There it still does the driving, the opponents, the rules and the sounds. After each of its 33 steps per second it says where everything is, and the app draws that, smoothly in between. Back in the main menu it ends again.
+Championship and two players. Only when you choose one of them does the original program start, in an emulated computer, in the background and without a picture: it has no window, and none of its pictures ever appear on the screen. There it still does the driving, the opponents, the rules and the sounds. After each of its 33 steps per second it says where everything is, and the app draws that, smoothly in between. Back in the main menu it ends again.
 
 These modes will move to the new core one after the other, until nothing of the old program is left.
 

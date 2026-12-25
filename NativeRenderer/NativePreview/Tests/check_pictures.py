@@ -134,7 +134,7 @@ def main():
     # A name, a race against the clock on the first course, and what comes in between.
     start = 'a b c enter ' + 'enter ' * 5
     for name, expected, keys, seconds in (('main', 'page', 'a b c enter', 4), ('garage', 'stage', 'a b c enter enter enter', 5), ('race', 'race', start + '. . +up', 14),
-                                          ('mirror', 'race', start + 'm . +up', 12), ('bonnet', 'race', start + 'f2 . +up', 13),
+                                          ('arcade', 'race', 'a b c enter left left enter enter enter f3 . . +up', 13), ('mirror', 'race', start + 'm . +up', 12), ('bonnet', 'race', start + 'f2 . +up', 13),
                                           ('pause', 'race', start + '. . +up ' + '. ' * 30 + 'escape', 20)):
         found = played(binary, library, output, name, expected, keys, seconds)
         print(f'== play {name}: {", ".join(found) or "good"}', flush=True)
