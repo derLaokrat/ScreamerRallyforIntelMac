@@ -1,5 +1,5 @@
 // Where the car stands, and what happens when it leaves the road.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "car.hpp"
 
 namespace rally {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The app's end of the socket. check_channel.py plays the bridge.
 #define main includedProductionMain
-#include "../Sources/NativePreview.mm"
+#include "NativePreview.mm"
 #undef main
 
 int main() {

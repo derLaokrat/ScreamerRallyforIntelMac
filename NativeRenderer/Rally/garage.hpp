@@ -1,5 +1,5 @@
 // From the car as it was built to the car as it starts: setup, tyres, gears.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <string>

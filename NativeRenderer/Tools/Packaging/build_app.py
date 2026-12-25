@@ -17,16 +17,13 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
+from compile_app import NATIVE as ROOT, SOURCES, compile_app
 from macos_deployment import ARCH, minimum_macos
 
-ROOT = Path(__file__).resolve().parents[2]
-SOURCES = ROOT / 'NativePreview/Sources'
 FRAMEWORK = Path('/Library/Frameworks/Python.framework/Versions/3.14')
 NAME, IDENTIFIER, VERSION, BUILD = 'Screamer Rally', 'local.screamer-rally.metal-player', '6.0', 60
-FRAMEWORKS = ('AppKit', 'AVFAudio', 'CoreText', 'Metal', 'MetalKit', 'QuartzCore')
 # What DOSBox needs beside itself. Nothing else is taken from its build.
 ENGINE_FOLDERS = ('mapping', 'freedos-cpi', 'freedos-keyboard', 'mapperfiles', 'shaders', 'disk-noises', 'translations', 'shader-presets')
 ENGINE_FILES = ('mapping-freedos.org', 'mapping-wikipedia.org', 'mapping-unicode.org')
@@ -37,18 +34,6 @@ GAME_SUFFIXES = {'.exe', '.ovl', '.dat', '.cue', '.img', '.iso', '.386', '.mlb',
 
 def run(*arguments):
     subprocess.run(list(map(str, arguments)), check=True)
-
-
-def compile_app(output):
-    """The game (Rally) and the app around it (NativePreview.mm)."""
-    # The same numbers on every Mac: nothing may be calculated with more digits here and fewer there.
-    options = ['-std=c++20', '-arch', ARCH, '-mmacosx-version-min=12.0', '-O2', '-ffp-contract=off', f'-ffile-prefix-map={ROOT}=.', '-Wall', '-Wextra', '-Werror',
-               '-I', SOURCES, '-I', ROOT / 'Rally']
-    with tempfile.TemporaryDirectory() as folder:
-        parts = [Path(folder) / f'{source.stem}.o' for source in sorted((ROOT / 'Rally').glob('*.cpp'))]
-        for part in parts:
-            run('xcrun', 'clang++', *options, '-c', ROOT / f'Rally/{part.stem}.cpp', '-o', part)
-        run('xcrun', 'clang++', *options, '-fobjc-arc', *(word for name in FRAMEWORKS for word in ('-framework', name)), SOURCES / 'NativePreview.mm', *parts, '-o', output)
 
 
 def copy_modules(source, target):
@@ -87,7 +72,7 @@ def build(output, engine, engine_resources, python_prefix):
     (contents / 'MacOS').mkdir(parents=True)
     resources.mkdir()
     binary = contents / 'MacOS' / NAME
-    compile_app(binary)
+    compile_app(binary, arch=ARCH)
     shutil.copyfile(SOURCES / 'World.metal', resources / 'World.metal')
     shutil.copytree(ROOT / 'NativePreview/Fonts', resources / 'Fonts')
     shutil.copytree(ROOT / 'RallyArtwork/Art', resources / 'RallyArt')

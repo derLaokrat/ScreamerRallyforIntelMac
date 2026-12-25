@@ -8,7 +8,10 @@ This began as a fork of [ScreamerTrilogy](https://github.com/ronaldmannak/Scream
 
 ## What the app does itself
 
-Everything you see. It is a Mac app written in Objective-C++ and Metal, with its own start, menus, instruments, results, courses and cars, at the full resolution of the display and up to 60 pictures per second.
+Everything you see, and the whole race against the clock. It is a Mac app written in Objective-C++, C++ and Metal, with its own start, menus, instruments, results, courses and cars, at the full resolution of the display and up to 60 pictures per second.
+
+- **A game core of its own** for the race against the clock and the free run: engine, tires, suspension, walls, damage, cameras, times, ghost, settings and best times. The formulas are those of 1997, translated function by function into new code and compared with the original call by call, so the cars handle as they always did. The original program is not even started for it.
+- **New sounds** for this core. Each of the five cars has the engine of a real rally car, cut out of a recording cycle by cycle, and there are new crashes, skids and grounds. The music stays the one on your CD.
 
 - **Courses and cars** are read once from your game files, right after the import, and turned into scenes of the app. Walls and grounds have a finer grain, wheels are round, and the sheet metal is softer than in 1997.
 - **New skies** behind all seven courses, by day and by night, painted to match the country they stand for.
@@ -20,7 +23,9 @@ The app speaks English and German. It follows the language of your Mac, and the 
 
 ## What the original still does
 
-Driving, opponents, rules, times and sounds. The original program goes on in an emulated computer, in the background and without a picture: it has no window, and none of its pictures ever appear on the screen. After each of its 33 steps per second it says where everything is, and the app draws that, smoothly in between. When a race begins, it waits until the race is on your screen. Then the countdown starts.
+Arcade, championship and two players. Only when you choose one of them does the original program start, in an emulated computer, in the background and without a picture: it has no window, and none of its pictures ever appear on the screen. There it still does the driving, the opponents, the rules and the sounds. After each of its 33 steps per second it says where everything is, and the app draws that, smoothly in between. Back in the main menu it ends again.
+
+These modes will move to the new core one after the other, until nothing of the old program is left.
 
 ## Get the app
 
@@ -53,7 +58,7 @@ Your files stay untouched. The imported copy, names, times and settings live in 
 
 ## Status
 
-Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: the app plays through its menus, races by day, at night, in fog and with two players, all of them made up for the test, and nothing may be missing in a picture. That Mac only has a virtual graphics card, so a real one can still behave differently. The connection to the original is tested with the real game on Linux, from the start to the results.
+Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: the app plays through its menus, drives a race of its own, and shows races by day, at night, in fog and with two players, all of them made up for the test, and nothing may be missing in a picture. That Mac only has a virtual graphics card, so a real one can still behave differently. The new core and the connection to the original are tested with the real game on Linux, from the start to the results.
 
 Should a graphics driver crash on a Mac with two graphics cards, the next start uses the integrated one, until you install another version. The window title then shows its name.
 
@@ -69,12 +74,13 @@ The output folder must not exist yet. Afterwards it contains `Screamer-Rally-Int
 
 You can also build in your own fork: open **Actions → Screamer Rally for Intel Macs → Run workflow**.
 
-More about the inner workings: [overview](NativeRenderer/README.md), [connection to the original](NativeRenderer/bridge/README.md), [import](NativeRenderer/Importer/README.md), [engine](NativeRenderer/Tools/Engine/README.md), [tests](NativeRenderer/NativePreview/Tests/README.md), [artwork](NativeRenderer/RallyArtwork/PROMPTS.md).
+More about the inner workings: [overview](NativeRenderer/README.md), [game core](NativeRenderer/Rally/README.md), [connection to the original](NativeRenderer/bridge/README.md), [import](NativeRenderer/Importer/README.md), [engine](NativeRenderer/Tools/Engine/README.md), [tests](NativeRenderer/NativePreview/Tests/README.md), [artwork](NativeRenderer/RallyArtwork/PROMPTS.md).
 
 ## Credits and license
 
 - [Ronald Mannak](https://github.com/ronaldmannak/ScreamerTrilogy) created ScreamerTrilogy, the renderer and the connection to the original that this app grew from.
-- [Rick Barber's ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp) documents the files and the memory of the game. Reading courses, cars and materials is based on it.
+- [Rick Barber's ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp) documents the files, the memory and the workings of the game. Reading courses, cars and materials is based on it, and it was the map for the new game core.
+- The people who recorded real rally cars and gave their recordings away freely, first of all Edvvc. [All sounds and their makers](NativeRenderer/Rally/Sounds/CREDITS.md).
 - [DOSBox Staging](https://github.com/dosbox-staging/dosbox-staging) is the emulated computer in which the original runs.
 
 The project's own source is licensed under **GPL-3.0-only**. The changes to DOSBox are GPL-2.0-or-later, and other parts keep their own licenses. See [LICENSE](LICENSE), [license scope](LICENSING.md) and [third-party notices](NativeRenderer/THIRD_PARTY_NOTICES.md).

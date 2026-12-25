@@ -3,7 +3,6 @@
 """Send states of every size through the socket between the app and its bridge. Needs a Mac."""
 import json
 from pathlib import Path
-import platform
 import subprocess
 import sys
 import tempfile
@@ -11,16 +10,15 @@ import threading
 import time
 
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS.parents[1] / 'bridge'))
+sys.path[:0] = [str(TESTS.parents[1] / 'bridge'), str(TESTS.parents[1] / 'Tools/Packaging')]
 from channel import Channel
+from compile_app import compile_app
 
 
 def main():
     with tempfile.TemporaryDirectory() as folder:
         binary = Path(folder) / 'channel'
-        subprocess.run(['xcrun', 'clang++', '-std=c++17', '-arch', platform.machine(), '-mmacosx-version-min=12.0', '-O2', '-fobjc-arc',
-                        '-Wall', '-Wextra', '-Werror', str(TESTS / 'LiveChannelRegression.mm'), '-o', str(binary), '-framework', 'AppKit', '-framework', 'CoreText',
-                        '-framework', 'Metal', '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
+        compile_app(binary, TESTS / 'LiveChannelRegression.mm')
         app = subprocess.Popen([str(binary)], stdout=subprocess.PIPE, text=True)
         path = app.stdout.readline().strip()
         answers, arrived, delays = [], threading.Event(), []

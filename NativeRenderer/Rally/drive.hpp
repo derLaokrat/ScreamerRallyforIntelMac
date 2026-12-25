@@ -1,5 +1,5 @@
 // The best drive on a course, kept for another day.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <optional>

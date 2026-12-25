@@ -1,5 +1,5 @@
 // A race from the countdown to the finish: whose turn it is, clocks, laps, records, the ghost.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <array>

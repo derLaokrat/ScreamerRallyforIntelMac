@@ -1,5 +1,5 @@
 // The road: what a wheel stands on, where the road ends, which way it runs.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <cstdint>

@@ -1,5 +1,5 @@
 // A car: its fixed data, its state, and what one step of time does to it.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <array>

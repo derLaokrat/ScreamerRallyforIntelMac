@@ -7,6 +7,7 @@ The default license for this project's own source, tools and documentation is **
 | `NativeRenderer/` app, connection to the original, importer and tests | GPL-3.0-only; [license](NativeRenderer/LICENSE) and [third-party notices](NativeRenderer/THIRD_PARTY_NOTICES.md). Contributions from Rick Barber's ScreamerRally-Recomp are credited there. |
 | `NativeRenderer/Tools/Engine/` changes to DOSBox Staging and the recipe that builds it | GPL-2.0-or-later; [license](NativeRenderer/Tools/Engine/LICENSE-DOSBOX). The recipe pins the upstream archive and every patch. The engine runs as a separate process. |
 | Artwork in `NativeRenderer/RallyArtwork/Art` | The project's GPL-3.0-only terms, to the extent applicable. [Notes on its origin](NativeRenderer/RallyArtwork/PROMPTS.md). It contains no artwork of the original game. |
+| Sounds in `NativeRenderer/Rally/Sounds` | Free recordings by others, each under its own license: CC BY-SA 3.0, CC BY 4.0, CC0 or GPL. [Sources, makers and changes](NativeRenderer/Rally/Sounds/CREDITS.md). None is from the original game. |
 | Manrope in `NativeRenderer/NativePreview/Fonts` | SIL Open Font License 1.1, beside the font. |
 | Python and other libraries in a built app | Their respective licenses, which the app contains in `Resources/Licenses` and `Resources/Python`. These binaries are not in this repository. |
 

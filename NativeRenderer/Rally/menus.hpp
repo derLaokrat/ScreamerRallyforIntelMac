@@ -1,5 +1,5 @@
 // The pages of the game: what they say, what can be chosen on them, and where it leads.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <array>

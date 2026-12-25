@@ -10,7 +10,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
@@ -18,8 +17,9 @@ import sys
 import authored
 
 TESTS = Path(__file__).resolve().parent
-NATIVE = TESTS.parents[1]
-FRAMEWORKS = [word for name in ('AppKit', 'AVFAudio', 'CoreText', 'Metal', 'MetalKit', 'QuartzCore') for word in ('-framework', name)]
+sys.path.insert(0, str(TESTS.parents[1] / 'Tools/Packaging'))
+from compile_app import NATIVE, SOURCES, compile_app
+
 RACES = {1: ('race-day', 'race-night', 'race-fog', 'mirror-day', 'cockpit-night', 'split-day', 'split-night+pause', 'mirror-day+pause', 'race-day+finish', 'race-day+result'),
          2: ('race-day', 'cockpit-day'), 6: ('race-day',)}
 
@@ -28,16 +28,9 @@ def build(output):
     """The strict renderer next to what the app has in its resources."""
     output.mkdir(parents=True)
     binary = output / 'Screamer Rally'
-    compiler = ['xcrun', 'clang++', '-std=c++20', '-arch', platform.machine(), '-mmacosx-version-min=12.0', '-O2', '-ffp-contract=off', '-g', '-Wall', '-Wextra', '-Werror',
-                '-I', str(TESTS.parent / 'Sources'), '-I', str(NATIVE / 'Rally')]
-    parts = []
-    for source in sorted((NATIVE / 'Rally').glob('*.cpp')):
-        parts.append(output / f'{source.stem}.o')
-        subprocess.run([*compiler, '-c', str(source), '-o', str(parts[-1])], check=True)
-    subprocess.run([*compiler, '-fobjc-arc', f'-DPREVIEW_SOURCE_FILE="{TESTS.parent / "Sources/NativePreview.mm"}"', str(TESTS / 'StrictMetal.mm'), *map(str, parts),
-                    '-o', str(binary), *FRAMEWORKS], check=True)
+    compile_app(binary, TESTS / 'StrictMetal.mm', more=('-g', f'-DPREVIEW_SOURCE_FILE="{SOURCES / "NativePreview.mm"}"'))
     shutil.copytree(NATIVE / 'Rally/Sounds', output / 'Sounds')
-    shutil.copyfile(TESTS.parent / 'Sources/World.metal', output / 'World.metal')
+    shutil.copyfile(SOURCES / 'World.metal', output / 'World.metal')
     shutil.copytree(NATIVE / 'RallyArtwork/Art', output / 'RallyArt')
     shutil.copytree(TESTS.parent / 'Fonts', output / 'Fonts')
     return binary
@@ -77,16 +70,16 @@ def still(binary, library, output, track, name, size, validate, *options):
     return found, figures
 
 
-def played(binary, library, output, name, keys, seconds, *options):
+def played(binary, library, output, name, expected, keys, seconds):
     """The game itself, with keys that press themselves: from a name to a race."""
     folder = output / f'play-{name}'
     folder.mkdir(parents=True)
     picture, report = folder / 'picture.png', folder / 'report.json'
     done = subprocess.run([str(binary), '--play', str(library), '--keys', keys, '--offscreen', str(picture), '--report', str(report), '--width', '1280', '--height', '720',
-                           '--frames', str(int(60 * seconds)), '--language', 'de', *options], capture_output=True, text=True, timeout=600, env=dict(os.environ, SCREAMER_SUPPORT_DIRECTORY=str(folder / 'player')))
+                           '--frames', str(int(60 * seconds)), '--language', 'de'], capture_output=True, text=True, timeout=600, env=dict(os.environ, SCREAMER_SUPPORT_DIRECTORY=str(folder / 'player')))
     figures = json.loads(report.read_text()) if report.is_file() else {}
     found = list(problems(done.returncode, done.stderr, figures, False))
-    if figures.get('showing') != ('race' if '+' in keys else 'page'):
+    if figures.get('showing') != expected:
         found.append(f'{figures.get("showing")} instead of what was asked for')
     if found:
         print(done.stderr[-4000:])
@@ -140,9 +133,10 @@ def main():
         failures += [f'{name}: {problem}' for problem in found]
     # A name, a race against the clock on the first course, and what comes in between.
     start = 'a b c enter ' + 'enter ' * 5
-    for name, keys, seconds in (('main', 'a b c enter', 4), ('garage', 'a b c enter enter enter', 5), ('race', start + '. . +up', 14), ('mirror', start + 'm . +up', 12),
-                                ('bonnet', start + 'f2 . +up', 13), ('pause', start + '. . +up ' + '. ' * 30 + 'escape', 20)):
-        found = played(binary, library, output, name, keys, seconds)
+    for name, expected, keys, seconds in (('main', 'page', 'a b c enter', 4), ('garage', 'stage', 'a b c enter enter enter', 5), ('race', 'race', start + '. . +up', 14),
+                                          ('mirror', 'race', start + 'm . +up', 12), ('bonnet', 'race', start + 'f2 . +up', 13),
+                                          ('pause', 'race', start + '. . +up ' + '. ' * 30 + 'escape', 20)):
+        found = played(binary, library, output, name, expected, keys, seconds)
         print(f'== play {name}: {", ".join(found) or "good"}', flush=True)
         failures += [f'play {name}: {problem}' for problem in found]
     failures += [f'window: {problem}' for problem in window(binary, library, output, 20 if args.quick else 54)]

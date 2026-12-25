@@ -1,5 +1,5 @@
 // Small helpers of the driving model.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // Lengths are counted in steps of 2.5 mm, 400 to the metre. Seen along -z, x points to the
 // left and y up. Angles are radians: 0 looks along -z, and they grow to the left. Speeds are

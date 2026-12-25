@@ -1,5 +1,5 @@
 // The computer at the wheel, and the way round the course.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "car.hpp"
 
 namespace rally {

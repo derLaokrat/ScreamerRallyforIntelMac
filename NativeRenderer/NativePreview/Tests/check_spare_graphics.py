@@ -10,9 +10,13 @@ from pathlib import Path
 import platform
 import signal
 import subprocess
+import sys
 import tempfile
 
 TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parents[1] / 'Tools/Packaging'))
+from compile_app import SOURCES, compile_app
+
 DRIVER = '''#include <cstdlib>
 extern "C" void readThroughNil() {volatile int *nowhere=nullptr;*nowhere=1;}
 extern "C" void giveUp() {abort();}
@@ -26,12 +30,8 @@ def main():
         driver = root / 'Extensions/TestMTLDriver.bundle/Contents/MacOS/TestMTLDriver'
         driver.parent.mkdir(parents=True)
         (root / 'driver.cpp').write_text(DRIVER)
-        compiler = ['xcrun', 'clang++', '-std=c++17', '-arch', platform.machine(), '-O2']
-        subprocess.run([*compiler, '-dynamiclib', root / 'driver.cpp', '-o', driver], check=True)
-        subprocess.run([*compiler, '-fobjc-arc', '-mmacosx-version-min=12.0', '-Wall', '-Wextra', '-Werror',
-                        f'-DPREVIEW_SOURCE_FILE="{TESTS.parent / "Sources/NativePreview.mm"}"',
-                        TESTS / 'SpareGraphicsRegression.mm', '-o', binary, '-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'Metal',
-                        '-framework', 'MetalKit', '-framework', 'QuartzCore'], check=True)
+        subprocess.run(['xcrun', 'clang++', '-dynamiclib', '-arch', platform.machine(), root / 'driver.cpp', '-o', driver], check=True)
+        compile_app(binary, TESTS / 'SpareGraphicsRegression.mm', more=(f'-DPREVIEW_SOURCE_FILE="{SOURCES / "NativePreview.mm"}"',))
         subprocess.run([binary, 'choose', note], check=True)
         for mode, expected, left in (('crash', signal.SIGSEGV, True), ('abort', signal.SIGABRT, True), ('own', signal.SIGSEGV, False)):
             note.unlink(missing_ok=True)

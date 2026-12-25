@@ -1,5 +1,5 @@
 // What a race sounds like. The recordings and drawn sounds are mixed here, sample by sample.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <array>

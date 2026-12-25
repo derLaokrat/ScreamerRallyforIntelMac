@@ -1,6 +1,6 @@
 // Names, settings, best times and leagues: the file CONFIG/CHOICE.DAT of the original.
 // The modes that still belong to the old program read the same file.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <algorithm>

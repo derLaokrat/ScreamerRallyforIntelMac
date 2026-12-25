@@ -1,5 +1,5 @@
 // What there is to see of a race at one moment, for whoever draws it.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <array>

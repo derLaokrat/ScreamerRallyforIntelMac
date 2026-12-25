@@ -1,6 +1,6 @@
 # The connection to the original
 
-`live_bridge.py` starts the original in its emulated computer, reads it after every step, and tells the app what to draw. The app starts it and it ends with the app:
+The app needs it for the modes that the [game core](../Rally/README.md) does not know yet: arcade, championship and two players. `live_bridge.py` starts the original in its emulated computer, reads it after every step, and tells the app what to draw. The app starts it when somebody chooses such a mode, and ends it when the original is back in its main menu:
 
 ```sh
 python3 live_bridge.py --engine /path/to/dosbox --content /path/to/Content \

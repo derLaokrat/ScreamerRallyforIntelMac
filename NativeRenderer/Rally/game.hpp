@@ -1,7 +1,7 @@
 // Screamer Rally from its first page to the end: the pages, the races against the clock, the
 // player's best times, and all that is to be heard. Whoever shows it hands in keys and the time,
 // and gets pictures: what there is to see, step by step.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <memory>

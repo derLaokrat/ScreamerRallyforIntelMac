@@ -1,5 +1,5 @@
 // The body: four corners make one car, springs carry it, walls and jumps shake it.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "car.hpp"
 
 namespace rally {
