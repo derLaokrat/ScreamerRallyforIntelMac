@@ -32,6 +32,7 @@ from engine import CONFIGURATION
 from live_api import LiveAPI, NotReady, sample_time_ns
 
 HELPER, PAIR = 0x201000, 0x202000
+STEPS_PER_SECOND = 60  # of the program, on a computer that is fast enough
 WAIT_STACK = 0x1efff8  # the program's stack top below its return address and saved EAX
 PROGRAM = zlib.decompress(base64.b64decode(
     'eNrtl71KA0EUhe/EzU8R2bVRIoij+ACmSWEVSBHSpcwTjNjZpLMQ0iSiy5LSLqwPsKDFBoRsSLFpZCM2dm6hQ9BS'
@@ -202,7 +203,7 @@ def reliable(result, reads):
     # A busy machine may miss a step now and then, but never tear one.
     return (result['keys'] and not result['torn'] and result['consistent'] >= .9 * reads and result['next'] >= .85 * reads and result['again'] <= .05 * reads
             and not result['wrong while it stood still'] and len(result['paces after standing still']) == 3
-            and all(value < 1.15 * result['pace'] for value in result['paces after standing still']))
+            and all(value < 1.1 * STEPS_PER_SECOND for value in result['paces after standing still']))
 
 
 def main():
