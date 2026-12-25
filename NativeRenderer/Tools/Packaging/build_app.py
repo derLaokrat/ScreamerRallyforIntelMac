@@ -75,7 +75,6 @@ def build(output, engine, engine_resources, python_prefix):
     shutil.copytree(ROOT / 'RallyArtwork/Art', resources / 'RallyArt')
     copy_modules(ROOT / 'bridge', resources / 'Live/bridge')
     copy_modules(ROOT / 'Conditions', resources / 'Live/Conditions')
-    shutil.copytree(ROOT / 'RallyArtwork/Landscapes', resources / 'Live/Conditions/Landscapes')
     copy_modules(ROOT / 'Importer', resources / 'Importer')
     for name in ENGINE_FOLDERS + ENGINE_FILES:
         entry = engine_resources / name

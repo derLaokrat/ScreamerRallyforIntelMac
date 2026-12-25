@@ -504,6 +504,8 @@ static dispatch_queue_t messageQueue() {
     if(showing==Showing::Race && !frame.huds.empty() && s.race.canvas.glyphs && (frame.huds.size()==2)==frame.split){
         auto values=frame.huds;
         if(s.mirrorShown)values[0].mirror=true;
+        // The keys of a page stand where the name of the second player would be.
+        if(hasPage)for(auto &v:values)v.name.clear();
         // The clocks run with the picture, not in steps of the game.
         const double from=samples[first].gameClock,to=samples[second].gameClock;
         if(from>=0 && to>=0 && frame.pose.gameClock>=0){

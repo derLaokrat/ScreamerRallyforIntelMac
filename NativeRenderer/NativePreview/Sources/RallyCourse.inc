@@ -7,9 +7,9 @@
 struct Sky { id<MTLTexture> painting=nil;float horizon=.7f,turns=3; };
 struct SkyArt { NSString *file;float horizon,turns; };      // the row of the horizon, as a share of the height
 static SkyArt skyArt(int track,bool night) {
-    static const SkyArt days[]={{@"sky-wales-day.jpg",.56f,3},{@"sky-sweden-day.jpg",.70f,3},{@"sky-china-day.jpg",.68f,3},{@"sky-canada-day.jpg",.70f,3},
+    static const SkyArt days[]={{@"sky-wales-day.jpg",.56f,3},{@"sky-sweden-day.jpg",.70f,3},{@"sky-china-day.jpg",.5926f,3},{@"sky-canada-day.jpg",.70f,3},
         {@"sky-italy-day.jpg",.69f,3},{@"sky-arizona-day.jpg",.625f,3},{@"sky-stadium.jpg",.93f,5}};
-    static const SkyArt nights[]={{@"sky-wales-night.jpg",.56f,3},{@"sky-sweden-night.jpg",.70f,3},{@"sky-china-night.jpg",.68f,3},{@"sky-canada-night.jpg",.70f,3},
+    static const SkyArt nights[]={{@"sky-wales-night.jpg",.56f,3},{@"sky-sweden-night.jpg",.70f,3},{@"sky-china-night.jpg",.5816f,3},{@"sky-canada-night.jpg",.70f,3},
         {@"sky-italy-night.jpg",.69f,3},{@"sky-arizona-night.jpg",.625f,3},{@"sky-stadium.jpg",.93f,5}};
     return (night?nights:days)[track];
 }

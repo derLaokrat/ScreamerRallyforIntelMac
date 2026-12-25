@@ -277,9 +277,12 @@ def moment(root, track, name, t=6., seq=1, epoch='authored'):
     drive, _, light = kind.partition('-')
     now = now_ns()
     menu = pages(track).get(page or kind)
+    scene = race(t, drive, light) if light else None
+    if page == 'result':
+        scene['huds'] = []      # the table takes the place of the instruments
     return {'schema': 'screamer-rally/1', 'epoch': epoch, 'seq': seq, 'published_monotonic_ns': now, 'sample_monotonic_ns': now, 'running': True, 'held': False, 'error': None,
             'library': str(root), 'track': None if name == 'start' else track, 'night': light == 'night' and track != 6,
-            'menu': german.page(menu) if menu else None, 'race': race(t, drive, light) if light else None}
+            'menu': german.page(menu) if menu else None, 'race': scene}
 
 
 def write(path, value):

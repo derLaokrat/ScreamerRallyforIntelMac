@@ -6,8 +6,9 @@ Every course has an archive with its map (MMP), its models (UNR), their pictures
 in them. This module puts it all together into one scene for the app, once and
 for all: a race needs nothing of its course from the running game.
 
-The original has no ground beyond the verges. The app brings a landscape of its
-own for every course (RallyArtwork/Landscapes), which joins the scene here.
+The original has no ground beyond the verges. A landscape of our own for every
+course joins the scene here. It is made from the data of the course, so it comes
+with the player's private pack; without it a course ends where it always did.
 
 The layouts of map and models follow the notes of Rick Barber in
 ScreamerRally-Recomp (GPL-3.0), docs/re/native/world.md and extract.md.
@@ -240,7 +241,8 @@ class Course:
             self.add(thing)
         require(self.batches, 'A course without anything in it')
         line = self.road()
-        self.add_land()
+        if self.landscape.with_suffix('.land').is_file():
+            self.add_land()
         indices, batches = array('I'), []
         for key, batch in self.batches.items():
             batches.append({**batch, 'first_index': len(indices), 'index_count': len(self.indices[key])})
