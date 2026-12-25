@@ -134,7 +134,7 @@ fragment float4 rallyTreeFragment(VertexOut v [[stage_in]],constant View &view [
     const float4 color=v.color*picture.sample(sampling,v.uv);
     const float2 side=cross(dfdx(v.relativeWorld),dfdy(v.relativeWorld)).xz,look=v.relativeWorld.xz;
     const float facing=abs(dot(side,look))*rsqrt(max(dot(side,side)*dot(look,look),1e-20f));
-    if(color.a*smoothstep(.14f,.42f,facing)<thing.look.y)discard_fragment();
+    if(color.a*smoothstep(.20f,.52f,facing)<thing.look.y)discard_fragment();
     return float4(conditionsWorldRGB(color.rgb,v.viewDepth,view.conditions),1.f);
 }
 // Covers the view at the greatest depth, for the stencil to cut out of.
