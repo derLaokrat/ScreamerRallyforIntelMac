@@ -17,12 +17,13 @@ struct Sound {
     std::vector<float> samples;
 };
 
-/// An engine at one speed: some of its cycles (two turns each) from a recording, one after the
-/// other. In all of them the same cylinder fires at the same moment.
+/// An engine at one speed: some of its cycles (two turns each) out of a recording. In all of
+/// them the same cylinder fires at the same moment.
 struct Turning {
-    float speed = 0;           // turns a minute
-    int cycles = 0, size = 0;  // `size` samples each. One more cycle follows at the end
+    float speed = 0;                // turns a minute
+    int cycles = 0, size = 0;       // `size` samples each
     const float* data = nullptr;
+    const uint8_t* gap = nullptr;   // 1 for a cycle after which another place of the recording follows
 };
 
 /// All the sounds of the game, read from a folder of WAV files.
@@ -38,6 +39,7 @@ class Sounds {
  private:
     std::map<std::string, Sound, std::less<>> sounds_;
     std::map<std::string, std::vector<Turning>, std::less<>> engines_;
+    std::vector<std::vector<uint8_t>> gaps_;
 };
 
 /// The game tells after each step what there is to hear, the loudspeaker asks for samples
@@ -122,6 +124,7 @@ class Mixer {
     std::array<Turning, kMostTurnings> engine_{};
     std::array<Needle, kMostTurnings> needles_{};
     size_t turnings_ = 0;
+    float slowest_ = 900, fastest_ = 7500;   // turns a minute at rest, and at the limit
     uint32_t dice_ = 11;
     float unsteady_ = 0;
     std::array<Shot, 24> shots_{};

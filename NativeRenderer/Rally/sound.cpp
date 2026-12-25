@@ -69,21 +69,34 @@ Sounds Sounds::load(const std::string& folder) {
         Sound sound{read_wave(entry.path())};
         if (!sound.samples.empty()) all.sounds_.emplace(entry.path().stem().string(), std::move(sound));
     }
-    // Each line: the name of an engine, and for each speed "turns:cycles:samples".
+    // Each line: an engine, the samples of a cycle, then "turns:cycles,cycles ..." for each speed.
+    // Cycles between two commas follow each other, and after the last of them comes one more.
     std::ifstream list(std::filesystem::path(folder) / "engines.txt");
     for (std::string line; std::getline(list, line);) {
         std::istringstream words(line);
         std::string name;
-        words >> name;
+        int size = 0;
+        words >> name >> size;
         const Sound* sound = all.find("engine-" + name);
-        if (!sound) continue;
+        if (!sound || size < 16) continue;
         std::vector<Turning> turnings;
         size_t at = 0;
-        Turning t;
-        for (char colon; words >> t.speed >> colon >> t.cycles >> colon >> t.size;) {
+        for (std::string word; words >> word;) {
+            Turning t;
+            t.size = size, t.speed = std::strtof(word.c_str(), nullptr);
             t.data = sound->samples.data() + at;
-            at += size_t(t.cycles + 1) * size_t(t.size);
-            if (t.cycles < 1 || t.size < 1 || at > sound->samples.size()) break;
+            std::vector<uint8_t> gap;
+            for (size_t place = word.find(':'); place != std::string::npos; place = word.find(',', place + 1)) {
+                const int run = std::atoi(word.c_str() + place + 1);
+                if (run < 1 || run > 10000) break;
+                gap.insert(gap.end(), size_t(run), 0);
+                gap.push_back(1);
+            }
+            t.cycles = int(gap.size());
+            at += gap.size() * size_t(size);
+            if (gap.empty() || t.speed <= 0 || at > sound->samples.size()) break;
+            all.gaps_.push_back(std::move(gap));
+            t.gap = all.gaps_.back().data();
             turnings.push_back(t);
         }
         all.engines_.emplace(name, std::move(turnings));
@@ -293,6 +306,10 @@ void Mixer::take_over() {
         engine_ = wanted_engine_;
         turnings_ = wanted_turnings_;
         needles_ = {};
+        if (turnings_ > 0) {
+            slowest_ = std::clamp(engine_[0].speed * 0.9f, 1500.0f, 2100.0f);
+            fastest_ = std::clamp(engine_[turnings_ - 1].speed * 1.06f, 5000.0f, 8300.0f);
+        }
         new_engine_ = false;
         now_ = goal_;
         now_.engine = 0;
@@ -315,17 +332,20 @@ void Mixer::take_over() {
 }
 
 void Mixer::next_cycle() {
+    const auto roll = [this] { return (dice_ = dice_ * 1664525u + 1013904223u) >> 8 & 0xffff; };
     for (size_t i = 0; i < turnings_; ++i) {
         const Turning& t = engine_[i];
         Needle& needle = needles_[i];
-        dice_ = dice_ * 1664525u + 1013904223u;
         const int next = needle.now + 1;
-        const bool jump = next >= t.cycles || (dice_ >> 24) < 40;
-        needle.before = jump ? next : -1;
-        needle.now = jump ? int((dice_ >> 8 & 0xffff) * uint32_t(t.cycles) >> 16) : next;
+        needle.before = -1;
+        needle.now = next;
+        if (!t.gap[next] && roll() > 0x1800) continue;
+        needle.before = next;
+        do needle.now = int(roll() * uint32_t(t.cycles) >> 16);
+        while (t.gap[needle.now]);
     }
     // No engine turns quite evenly.
-    unsteady_ += (float(dice_ >> 8 & 0xffff) / 65536.0f - 0.5f - unsteady_) * 0.25f;
+    unsteady_ += (float(roll()) / 65536.0f - 0.5f - unsteady_) * 0.25f;
 }
 
 /// The two speeds that were recorded next to this one, side by side.
@@ -341,7 +361,7 @@ float Mixer::engine_sample(double turns_per_minute) {
         const auto at = [&](int cycle) {
             const double place = (cycle + cycle_) * t.size;
             const size_t n = size_t(place);
-            const float a = t.data[n], b = n + 1 < size_t(t.cycles + 1) * size_t(t.size) ? t.data[n + 1] : a;
+            const float a = t.data[n], b = n + 1 < size_t(t.cycles) * size_t(t.size) ? t.data[n + 1] : a;
             return a + float(place - double(n)) * (b - a);
         };
         const Needle& needle = needles_[i];
@@ -410,8 +430,7 @@ void Mixer::render(float* left, float* right, int frames) {
             const float page_left = l * goal_.volume, page_right = r * goal_.volume;
             l = r = 0;
 
-            // 900 turns a minute at rest, 7700 at most.
-            const double turns = 900 + 6800 * now_.rpm;
+            const double turns = slowest_ + (fastest_ - slowest_) * now_.rpm;
             cycle_ += turns * now_.doppler * (1 + 0.012f * unsteady_) / 120 / rate_;
             if (cycle_ >= 1) {
                 cycle_ -= std::floor(cycle_);

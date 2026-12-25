@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""The sounds of a race, from freely licensed recordings: make_sounds.py STUNTRALLY3 RALLYE-JS 350CHEV OUT
+"""The sounds of a race without its engines: make_sounds.py STUNTRALLY3 350CHEV OUT
 
-The folders are copies of these projects on GitHub: stuntrally/stuntrally3, t-MURO/rallye-js and
-Jxstrr0/350Chev. CREDITS.md says who made what. Loops are cut where their ends fit, and what
-nobody has recorded is drawn here. ffmpeg has to be there.
+The folders are copies of these projects on GitHub: stuntrally/stuntrally3 and Jxstrr0/350Chev.
+CREDITS.md says who made what. Loops are cut where their ends fit, and what nobody has recorded
+is drawn here. numpy and ffmpeg have to be there. The engines come from cut_engines.py.
 """
 from pathlib import Path
 import subprocess
@@ -15,16 +15,9 @@ import numpy as np
 RATE = 44100
 rng = np.random.default_rng(1998)
 
-# Real rally cars, recorded at their starts. Each bank has five places of the run, twenty
-# cycles of the engine (two turns) each: file, cylinders, revs, an idling engine of the same kind.
-ENGINES = {"motrail": ("celica", 4, (2370, 4230, 4740, 5310, 5610), ("f4t_idle", 722)),
-           "skendell": ("focus", 4, (2790, 4290, 5040, 5730, 6420), ("f4t_idle", 722)),
-           "kino": ("205", 4, (2310, 3240, 4275, 4920, 5790), ("i4t_idle", 1463)),
-           "sonell": ("rs200", 4, (3780, 4770, 6240, 6450, 6900), ("i4t_idle", 1463)),
-           "shield": ("quattro", 5, (2900, 4000, 4500, 5000, 6300), ("i5_idle", 998))}
 LOOPS = {   # name: file, seconds, loudness
     "gravel": ("surface/gravel_10.wav", 1.4, .16), "gravel-fast": ("surface/gravel_20.wav", 1.4, .16),
-    "grass": ("surface/grass_10.wav", 2.4, .14), "slide": ("surface/gravel_20.wav", 1.4, .2), "grass-slide": ("surface/grass_20.wav", 2.4, .2),
+    "grass": ("surface/grass_10.wav", 2.4, .14), "slide": ("surface/gravel_20.wav", 1.4, .2),
     "squeal": ("surface/tire_squeal_10.wav", 2., .16), "scrape": ("crash/scrap.wav", 2.6, .2),
     }
 SHOTS = {"hit-1": "crash/04.wav", "hit-2": "crash/02.wav", "hit-3": "crash/09.wav", "hit-4": "crash/06.wav",
@@ -35,9 +28,9 @@ TURBO = {**{f"sigh-{n}": (f"bov{n}", .8) for n in (1, 2, 3, 4)}, **{f"bang-{n}":
          **{f"bang-{n+4}": (f"bf{n}", .8) for n in (1, 2, 3)}}
 
 
-def read(path, rate=RATE):
+def read(path):
     with wave.open(str(path)) as file:
-        assert file.getnchannels() == 1 and file.getsampwidth() == 2 and file.getframerate() == rate, path
+        assert file.getnchannels() == 1 and file.getsampwidth() == 2 and file.getframerate() == RATE, path
         return np.frombuffer(file.readframes(file.getnframes()), "<i2").astype(float)/32768
 
 
@@ -83,41 +76,6 @@ def loop(sound, seconds, level):
     return loud(piece, level), best[0]
 
 
-def steady(sound, turns, size):
-    """An engine that runs evenly, as whole cycles of `size` samples each."""
-    sound = sound-sound.mean()
-    nominal = 120/turns*RATE
-    count = int(len(sound)*.6/nominal)
-    window = sound[:len(sound)-int((count+.4)*nominal)-1]
-    lags = np.arange(int((count-.4)*nominal), int((count+.4)*nominal))
-    match = [np.dot(sound[lag:lag+len(window)], window)/np.linalg.norm(sound[lag:lag+len(window)]) for lag in lags]
-    cycle = lags[int(np.argmax(match))]/count
-    whole = int((len(sound)-2)/cycle)
-    return np.interp(np.arange(whole*size)*cycle/size, np.arange(len(sound)), sound).reshape(whole, size), 120*RATE/cycle
-
-
-def write_engine(out, car, bank, cylinders, revs, idle, banks, idles):
-    """All cycles of a car in one file, and in engines.txt how to read them."""
-    raw, zones, last, words = read(banks/f"{bank}.wav", 24000), [], None, [car]
-    slow, turns = steady(read_any(idles/f"{idle[0]}.mp3"), idle[1], 4096)
-    zones.append((turns, slow))
-    for place, turning in enumerate(revs):
-        one = raw[place*30720:place*30720+20*512]
-        zones.append((turning, one.reshape(20, 512)))
-    data = []
-    for turning, cycles in zones:
-        cycles = loud(cycles-cycles.mean(), .2)
-        # Every cylinder has to fire at the same moment in all of them.
-        mean = np.fft.rfft(np.interp((np.arange(1024)+.5)/1024*cycles.shape[1], np.arange(cycles.shape[1]), cycles.mean(0)))
-        beat = np.angle(mean[cylinders])/(2*np.pi*cylinders)
-        cycles = np.roll(cycles.reshape(-1), round(beat*cycles.shape[1])).reshape(cycles.shape)
-        # One more cycle at the end: what would come next.
-        data.append(np.concatenate([cycles.reshape(-1), cycles[0]]))
-        words.append(f"{turning:.0f}:{cycles.shape[0]}:{cycles.shape[1]}")
-    write(out/f"engine-{car}.wav", np.concatenate(data))
-    return " ".join(words)
-
-
 def dull(sound, high):
     spectrum = np.fft.rfft(sound)
     return np.fft.irfft(spectrum/(1+(np.fft.rfftfreq(len(sound), 1/RATE)/high)**4), len(sound))
@@ -161,9 +119,8 @@ def snow(seconds):
 
 
 def main():
-    source, banks, turbos, out = Path(sys.argv[1])/"data/sounds", Path(sys.argv[2])/"sounds", Path(sys.argv[3])/"sounds", Path(sys.argv[4])
+    source, turbos, out = Path(sys.argv[1])/"data/sounds", Path(sys.argv[2])/"sounds", Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
-    (out/"engines.txt").write_text("\n".join(write_engine(out, car, *facts, banks, turbos) for car, facts in ENGINES.items())+"\n")
     for name, (file, level) in TURBO.items():
         write(out/f"{name}.wav", shot(read_any(turbos/f"{file}.mp3"), level))
     for name, (file, seconds, level) in LOOPS.items():
