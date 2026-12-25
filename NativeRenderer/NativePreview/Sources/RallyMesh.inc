@@ -24,6 +24,8 @@ struct Batch {
     bool ground=false;                          // faces up, so that a car can stand in it
     bool groundDetail=false;                    // a road or a meadow
     int grain=-1;                               // RallySurfaces.inc
+    bool tiled=false;                           // a surface of the hall, which repeats its picture
+    bool stand=false;                           // the people in it
     std::vector<float4x4> placements;           // of something that moves by itself
     // ---- of a car, or of something around it
     int part=-1;                                // the place of its part among those of the car
@@ -181,6 +183,32 @@ static NSString *pictureDigest(id about) {
     return [digest isKindOfClass:NSString.class] && digest.length==64 && [digest rangeOfCharacterFromSet:others].location==NSNotFound?digest:nil;
 }
 
+// Sheets of the app, cut into pictures of one size: all rows of the first sheet, then those of the next. One texture holds them all.
+static id<MTLTexture> pictureStack(NSArray<NSString *> *names,NSUInteger across,NSUInteger down,id<MTLCommandQueue> queue,MTKTextureLoader *loader) {
+    NSString *folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyArt"];
+    NSMutableArray<id<MTLTexture>> *sheets=[NSMutableArray array];
+    for(NSString *name in names){
+        id<MTLTexture> sheet=pictureFile([folder stringByAppendingPathComponent:name],loader);
+        if(!sheet || sheet.width%across || sheet.height%down || sheet.width!=(sheets.firstObject?:sheet).width || sheet.height!=(sheets.firstObject?:sheet).height)
+            throw std::runtime_error([[NSString stringWithFormat:@"Cannot use the picture %@",name] UTF8String]);
+        [sheets addObject:sheet];
+    }
+    const NSUInteger width=sheets[0].width/across,height=sheets[0].height/down,each=across*down;
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:sheets[0].pixelFormat width:width height:height mipmapped:YES];
+    d.textureType=MTLTextureType2DArray;d.arrayLength=each*sheets.count;d.storageMode=MTLStorageModePrivate;
+    id<MTLTexture> stack=[queue.device newTextureWithDescriptor:d];
+    if(!stack)throw std::runtime_error("No memory left for pictures");
+    id<MTLCommandBuffer> command=[queue commandBuffer];
+    id<MTLBlitCommandEncoder> copy=[command blitCommandEncoder];
+    for(NSUInteger n=0;n<d.arrayLength;n++)
+        [copy copyFromTexture:sheets[n/each] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(n%each%across*width,n%each/across*height,0) sourceSize:MTLSizeMake(width,height,1)
+                    toTexture:stack destinationSlice:n destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+    [copy generateMipmapsForTexture:stack];
+    [copy endEncoding];[command commit];[command waitUntilCompleted];
+    if(command.status!=MTLCommandBufferStatusCompleted)throw std::runtime_error("Pictures did not find their places");
+    return stack;
+}
+
 // Paintings and grains of the app. A course needs the same ones again after
 // a restart, and each takes a while to decode. Keep as many as two courses use.
 static id<MTLTexture> rallyArt(NSString *name,MTKTextureLoader *loader) {
@@ -201,6 +229,6 @@ static id<MTLTexture> rallyArt(NSString *name,MTKTextureLoader *loader) {
     if(!art)return nil;
     std::lock_guard<std::mutex> lock(guard);
     recent.emplace_back(key,art);
-    if(recent.size()>24)recent.pop_front();
+    if(recent.size()>32)recent.pop_front();
     return art;
 }

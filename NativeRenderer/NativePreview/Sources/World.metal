@@ -5,7 +5,7 @@ using namespace metal;
 
 // ---- structures that the app fills (RallyView.inc, Conditions.inc) ----------
 struct ConditionsUniforms {
-    float4 weights;             // darkness far away at night, fog, -, scale of the fog's depth
+    float4 weights;             // darkness far away at night, fog, haze in the hall, scale of the fog's depth
     float4 fogColor;
     float4 nightTable[16];
     float4 fogTable[16];
@@ -21,12 +21,13 @@ struct View {
 struct Thing {
     float4x4 place;             // from its model to the world
     float4 look;                // 1 with a picture; the opacity where a cut-out ends; how colors mix, 0 for opaque; 1 for a reflection
-    float4 extra;               // the scroll of a reflection, or the turn of a tire; how far it comes to the front; the width of a tire
+    float4 extra;               // the scroll of a reflection, the turn of a tire, or a moment on a stand; how far it comes to the front; the width of a tire
 };
 struct CourseVertex {
     float3 position [[attribute(0)]];
     float2 uv [[attribute(1)]];
     float4 color [[attribute(2)]];
+    float layer [[attribute(3)]];               // RallyLayers.hpp: what lies on something in the same plane
 };
 struct CarVertex {
     float3 position [[attribute(0)]];
@@ -43,11 +44,16 @@ struct VertexOut {
 };
 
 // ---- courses and cars -------------------------------------------------------
+// The depth is the near end of the view divided by the distance: 1 there, and 0
+// where nothing ends. So a number says the same far away as close by.
+constant float nearest=128.f;
 vertex VertexOut courseVertex(CourseVertex v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]]) {
     VertexOut o;
     o.relativeWorld=(thing.place*float4(v.position,1.f)).xyz-view.eye.xyz;
     o.position=view.toScreen*float4(o.relativeWorld,1.f);
     o.viewDepth=o.position.w;
+    // A hair to the front for each layer: an inch in a hundred meters.
+    o.position.z*=1.f+(v.layer+thing.extra.z)*2.4e-4f;
     o.uv=v.uv;
     o.color=v.color;
     return o;
@@ -67,7 +73,7 @@ vertex VertexOut carVertex(CarVertex v [[stage_in]],constant View &view [[buffer
     o.viewDepth=o.position.w;
     // Only what hides what changes, neither the place on the screen nor the fog.
     const float pull=thing.extra.z;
-    if(pull!=0.f && o.position.w>128.f)o.position.z-=min(o.position.z,pull*128.f/max(o.position.w-pull,128.f));
+    if(pull!=0.f && o.position.w>nearest)o.position.z*=o.position.w/max(o.position.w-pull,nearest);
     o.uv=v.uv;
     o.color=v.color;
     if(thing.extra.w>0.f){      // the barrel of a tire
@@ -91,8 +97,9 @@ float originalFogAmount(float depth, constant float4 *table) {
     return mix(table[a/4u][a%4u],table[b/4u][b%4u],saturate((w-wa)/(wb-wa)));
 }
 float3 conditionsWorldRGB(float3 color, float viewDepth, constant ConditionsUniforms &conditions) {
-    float night=saturate(conditions.weights.x),fog=saturate(conditions.weights.y);
-    if(night<=0 && fog<=0)return color;
+    float night=saturate(conditions.weights.x),fog=saturate(conditions.weights.y),haze=saturate(conditions.weights.z);
+    if(night<=0 && fog<=0 && haze<=0)return color;
+    if(haze>0)color=mix(color,float3(.243f,.259f,.282f),haze*(1.f-exp(-viewDepth/60000.f)));
     if(night>0)color*=1-originalFogAmount(viewDepth,conditions.nightTable)*night;
     if(fog>0){
         float amount=originalFogAmount(viewDepth*conditions.weights.w,conditions.fogTable)*fog;
@@ -148,9 +155,68 @@ fragment float4 rallyBackFragment(VertexOut v [[stage_in]],constant View &view [
     if(thing.look.x>.5f)rgb*=picture.sample(sampling,v.uv).rgb;
     return float4(conditionsWorldRGB(rgb,v.viewDepth,view.conditions),1.f);
 }
+// A box around a car, of which the card counts the points that nothing hides.
+vertex float4 rallySightVertex(uint id [[vertex_id]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]]) {
+    const uint faces[6]={0x014154u,0x236376u,0x024264u,0x135375u,0x012132u,0x456576u};    // the corners by number: 1 right, 2 up, 4 back
+    const uint corner=(faces[id/6u]>>(4u*(5u-id%6u)))&7u;
+    const float3 side=float3(corner&1u?1.f:-1.f,corner&2u?1.f:-.45f,corner&4u?1.f:-1.f)*thing.extra.xyz;
+    return view.toScreen*float4((thing.place*float4(side,1.f)).xyz-view.eye.xyz,1.f);
+}
 // Covers the view at the greatest depth, for the stencil to cut out of.
-vertex float4 farthestVertex(uint id [[vertex_id]]) {return float4(id==1?3.f:-1.f,id==2?3.f:-1.f,1.f,1.f);}
+vertex float4 farthestVertex(uint id [[vertex_id]]) {return float4(id==1?3.f:-1.f,id==2?3.f:-1.f,0.f,1.f);}
 fragment float4 farthestFragment() {return float4(0.f);}
+
+// ---- what the wheels throw up (RallyDust.hpp) -------------------------------
+struct RallyGrain {
+    float4 place;               // from the eye; from the middle to the edge
+    float4 color;               // and how much of what is behind it hides
+    float4 look;                // its picture, and a second one for a cloud; how far a cloud has dissolved; 1 for a clod
+    float4 turn;                // of both pictures, each as its cosine and sine
+};
+struct RallyGrainOut {
+    float4 position [[position]];
+    float2 uv,other;
+    float up,size,viewDepth;
+    float4 color [[flat]];
+    float4 look [[flat]];
+};
+vertex RallyGrainOut rallyGrainVertex(uint id [[vertex_id]],uint which [[instance_id]],
+                                      const device RallyGrain *grains [[buffer(0)]],constant View &view [[buffer(1)]]) {
+    const RallyGrain g=grains[which];
+    const float2 side=float2((0x32u>>id)&1u?1.f:-1.f,(0x2cu>>id)&1u?1.f:-1.f);
+    const float3 right=float3(view.toEye[0].x,view.toEye[1].x,view.toEye[2].x),up=float3(view.toEye[0].y,view.toEye[1].y,view.toEye[2].y);
+    RallyGrainOut o;
+    o.position=view.toScreen*float4(g.place.xyz+g.place.w*(side.x*right+side.y*up),1.f);
+    o.uv=.5f+.5f*float2(side.x*g.turn.x-side.y*g.turn.y,side.x*g.turn.y+side.y*g.turn.x);
+    o.other=.5f+.5f*float2(side.x*g.turn.z-side.y*g.turn.w,side.x*g.turn.w+side.y*g.turn.z);
+    o.up=side.y;o.size=g.place.w;o.viewDepth=o.position.w;
+    o.color=g.color;o.look=g.look;
+    return o;
+}
+// Drawn over the finished view. Its depth tells what is hidden, and how close a cloud is
+// to the ground, a wall or the car: there it thins out, where a flat picture would show
+// its edge. Close to the eye it does the same.
+fragment float4 rallyGrainFragment(RallyGrainOut v [[stage_in]],constant View &view [[buffer(1)]],depth2d<float,access::read> scene [[texture(0)]],
+                                   texture2d_array<float> clouds [[texture(1)]],texture2d_array<float> clods [[texture(2)]],sampler sampling [[sampler(0)]]) {
+    const float room=nearest/max(scene.read(uint2(v.position.xy)),1e-7f)-v.viewDepth;
+    if(room<=0.f)discard_fragment();
+    float3 rgb;float alpha;
+    if(v.look.w>.5f){
+        // Its own light and shade, mostly in the color of the ground.
+        const float4 clod=clods.sample(sampling,v.uv,uint(v.look.x));
+        const float3 own=clod.rgb/max(clod.a,.02f);
+        rgb=mix(own,v.color.rgb*(.30f+1.25f*dot(own,float3(.30f,.59f,.11f))),.65f);
+        alpha=clod.a*v.color.a;
+    }else{
+        const float own=clouds.sample(sampling,v.uv,uint(v.look.x)).r,other=clouds.sample(sampling,v.other,uint(v.look.y)).r;
+        // The thin parts dissolve first.
+        const float dense=own*(.55f+.9f*other),thin=.45f*v.look.z;
+        alpha=.66f*v.color.a*smoothstep(thin,thin+.75f,dense)*saturate(room/(.7f*v.size))*smoothstep(200.f,900.f,v.viewDepth);
+        // Thick parts and the upper side get more of the light.
+        rgb=v.color.rgb*(.80f+.24f*saturate(dense)+.09f*v.up);
+    }
+    return float4(conditionsWorldRGB(rgb,v.viewDepth,view.conditions)*alpha,alpha);
+}
 
 // ---- flat things on the screen ------------------------------------------------
 struct Quad { float4 destination,source; };         // middle and half its size, from -1 to 1; the part of the picture
@@ -247,7 +313,7 @@ struct RallySkyOut { float4 position [[position]];float3 direction; };
 vertex RallySkyOut rallySkyVertex(uint id [[vertex_id]],constant RallySky &sky [[buffer(0)]]) {
     const float2 corner=float2(id==1?3.f:-1.f,id==2?3.f:-1.f);
     RallySkyOut out;
-    out.position=float4(corner,1.f,1.f);        // behind everything
+    out.position=float4(corner,0.f,1.f);        // behind everything
     out.direction=sky.ahead.xyz+corner.x*sky.right.xyz+corner.y*sky.up.xyz;
     return out;
 }
@@ -260,14 +326,68 @@ fragment float4 rallySkyFragment(RallySkyOut v [[stage_in]],constant RallySky &s
 // course really looks like in that direction, as far as it is on the screen.
 // Save only opaque scenery. Alpha is positive linear view depth in game
 // units, with zero reserved for the sky and distant terrain.
+// ---- the stands of the hall (RallyHall.hpp) ----------------------------------
+// People on a sloping picture lean over as soon as one looks along the stand. So
+// every row has a strip of its own, which stands upright behind the one before
+// it, and the line of sight goes from row to row until it meets somebody.
+constant int standRows=17,standStrips=34;       // of one stand, and in the pictures
+constant float standRise=.49f,standDepth=.80f,standAbove=1.49f,standBelow=.583f,standWidth=12.44f;
+static float standChance(float own,float n) {return fract(sin(own*12.9898f+n*78.233f)*43758.547f);}
+static float standSpark(float3 p) {
+    p=fract(p*.1031f);p+=dot(p,p.zyx+31.32f);
+    return fract((p.x+p.y)*p.z);
+}
+fragment float4 rallyStandFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]],
+                                   texture2d_array<float> people [[texture(0)]],sampler sampling [[sampler(0)]]) {
+    const float3 at=float3(v.uv,v.color.r);                                 // along, up and back, in meters
+    const float2 along=v.color.gb,back=float2(-along.y,along.x)*rsqrt(dot(along,along));
+    const float own=floor(v.color.a),wider=v.color.a-own-.25f;
+    const float3 sight=float3(dot(v.relativeWorld.xz,along),v.relativeWorld.y,dot(v.relativeWorld.xz,back))/355.f;
+    const float2 slope=sight.xy/max(sight.z,1e-3f),right=dfdx(slope),down=dfdy(slope);      // for each meter to the back
+    const float eye=at.z-sight.z;
+    float4 seen=float4(0.f);
+    const bool upper=v.relativeWorld.y+view.eye.y-at.y*355.f>7000.f;         // where the first row of its tier is
+    bool below=false;
+    int row=max(0,int(ceil(at.z/standDepth-1e-3f)));
+    for(int looks=0;looks<12 && row<standRows && seen.a<.97f;looks++,row++){
+        const float deep=float(row)*standDepth,rise=float(row)*standRise;
+        const float2 place=at.xy+slope*(deep-at.z);
+        const float high=(rise+standAbove-place.y)/(standAbove+standBelow);
+        if(high>1.f){below=true;break;}
+        if(high<0.f)continue;
+        // Which strip sits here? Those with a flag come more rarely.
+        const float who=standChance(own,float(row))*float(standStrips);
+        int strip=int(who);
+        if((strip==6 || strip==10 || strip==24 || strip==28) && standChance(own,float(row)+40.f)<.75f)strip=(strip+5)%standStrips;
+        const float wide=standWidth*(1.f+wider*deep),turned=fract(who)<.5f?-1.f:1.f,far=deep-eye;
+        const float2 scale=float2(turned/wide,-1.f/(standAbove+standBelow));
+        float4 one=people.sample(sampling,float2(place.x*scale.x+.5f,high),uint(strip),gradient2d(right*far*scale,down*far*scale));
+        if(one.a>.5f){
+            // Now and then somebody takes a picture with a flash.
+            const float2 spot=(v.relativeWorld.xz*(far/max(sight.z,1e-3f))+view.eye.xz)/200.f,seat=floor(spot);
+            if(standSpark(float3(seat.x,seat.y+float(row)*7.f,thing.extra.x))>1.f-4e-5f){
+                const float2 from=float2(length(spot-seat-.5f)*.5f,place.y-rise-.25f);
+                one.rgb+=1.6f*exp(-dot(from,from)/.02f);
+            }
+        }
+        // The lamps shine on the arena. Some of it reaches the first rows, less the last ones and the upper tier.
+        one.rgb*=(upper?.88f:1.16f)-.022f*float(row)-(upper || row<13?0.f:.05f*float(row-12));
+        seen+=(1.f-seen.a)*one;
+    }
+    // Between two rows there is shadow. Above the last one the wall behind it shows.
+    if(below)seen+=(1.f-seen.a)*float4(.045f,.045f,.05f,1.f);
+    else if(seen.a<.5f)discard_fragment();
+    return float4(conditionsWorldRGB(seen.rgb/max(seen.a,.01f),v.viewDepth,view.conditions),1.f);
+}
+
 kernel void rallyCaptureScenery(texture2d<float,access::read> color [[texture(0)]],
         depth2d<float,access::read> depth [[texture(1)]],texture2d<half,access::write> map [[texture(2)]],
-        constant float2 &terms [[buffer(0)]],constant uint &firstRow [[buffer(1)]],
+        constant uint &firstRow [[buffer(1)]],
         uint2 threadId [[thread_position_in_grid]]) {
     uint2 id=threadId+uint2(0,firstRow);
     uint2 p=min(id*2u+1u,uint2(color.get_width(),color.get_height())-1u);
     float d=depth.read(p);
-    float z=d<1.f ? terms.x/(d+terms.y):0.f;
+    float z=d>0.f ? nearest/d:0.f;
     map.write(half4(half3(color.read(p).rgb),half(z>0.f && z<60000.f?z:0.f)),id);
 }
 
@@ -378,7 +498,7 @@ struct RallySurface {
     float4 first,second;    // two grains: tiles per unit, relief, contrast, sheen
     float4 sun;             // where the light comes from, and its share
     float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are
-    float4 map,heights;     // RallyGround.hpp: its place and size; lowest, range, 1 with a map, a step off a wall
+    float4 map,heights;     // RallyGround.hpp: its place, points per unit, a step off a wall in points; lowest, range, 1 with a map, -
 };
 static float rallyLight(float3 n,float4 sun) {
     return (1.f-sun.w)*(.60f+.40f*n.y)+sun.w*max(dot(n,sun.xyz),0.f);
@@ -398,18 +518,28 @@ static float3 rallyGrain(texture2d<float> grain,sampler tile,float2 at,float2 dx
           +(.30f+.55f*uneven)*rallyLayer(grain,tile,at,dx,dy,size*.2309f,float2(.7986f,.6018f))
           +(.20f+.45f*uneven)*rallyLayer(grain,tile,at,dx,dy,size*.0571f,float2(.9336f,-.3584f));
 }
-// Less of the sky reaches the foot of a wall, and the ground in front of it.
+// Less of the sky reaches the foot of a wall, and the ground in front of it. The
+// four points of the map around a place each say how dark it is, and what they
+// say is mixed, not their heights: between a terrace and the ground below it
+// there is nothing in the middle. What lies behind a wall has no say.
 static float rallyContact(texture2d<float> above,constant RallySurface &s,float3 place,float3 n) {
     if(s.heights.z<=0.f)return 1.f;
-    constexpr sampler between(coord::normalized,filter::linear,address::clamp_to_edge);
     // The map calls everything ground that is less steep than this.
     const float steep=1.f-smoothstep(.30f,.45f,abs(n.y));
-    const float2 from=place.xz+steep*n.xz*s.heights.w;
-    const float2 here=above.sample(between,(from-s.map.xy)*s.map.zw,level(0.f)).rg;
-    const float height=place.y-(s.heights.x+here.x*s.heights.y);
-    const float below=.36f*here.y*(1.f-smoothstep(90.f,220.f,abs(height)));
-    const float beside=.48f*exp(-max(height,0.f)/140.f)*smoothstep(-300.f,-80.f,height);
-    return 1.f-mix(below,beside,steep);
+    const float2 at=(place.xz-s.map.xy)*s.map.z-.5f,from=at+steep*n.xz*s.map.w,part=fract(from);
+    const int2 corner=int2(floor(from)),last=int2(above.get_width(),above.get_height())-1;
+    float dark=0.f,all=0.f;
+    for(int k=0;k<4;k++){
+        const int2 point=corner+int2(k&1,k>>1);
+        const float2 here=above.read(uint2(clamp(point,int2(0),last))).rg;
+        const float height=place.y-(s.heights.x+here.x*s.heights.y);
+        const float below=.36f*here.y*(1.f-smoothstep(90.f,220.f,abs(height)));
+        const float beside=.48f*exp(-max(height,0.f)/140.f)*smoothstep(-300.f,-80.f,height);
+        const float ahead=mix(1.f,smoothstep(0.f,.25f,dot(float2(point)-at,n.xz)),steep);
+        const float share=(k&1?part.x:1.f-part.x)*(k>>1?part.y:1.f-part.y)*ahead+1e-5f;
+        dark+=share*mix(below,beside,steep);all+=share;
+    }
+    return 1.f-dark/all;
 }
 // The color of a solid surface at a place in the world. n is its own direction.
 static float3 rallyRelief(float3 albedo,float3 place,float3 toward,float3 right,float3 below,float3 n,
@@ -570,23 +700,6 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         float bands=chinaTile(ground,float2(0,0),p).r-chinaTile(ground,float2(0,0),p,3.f).r;
         float flecks=chinaTile(ground,float2(0,0),uv).r-chinaTile(ground,float2(0,0),uv,2.f).r;
         output.write(float4(color+weight*clamp(bands*.38f+flecks*.25f,-.065f,.065f),original.a),gid);
-        return;
-    }
-    if(role==19){
-        // Straight-alpha dust has a small number of opacity steps. Average
-        // neighboring coverage in source space without darkening its rim.
-        float2 t=.62f/float2(base.get_width(),base.get_height());
-        float coverage=0.f;
-        float3 pigment=original.rgb;
-        for(int i=-1;i<=1;++i)for(int j=-1;j<=1;++j){
-            float4 tap=base.sample(atlas,uv+t*float2(i,j),level(0.f));
-            coverage+=tap.a;
-            if(tap.a>0.f)pigment=max(pigment,tap.rgb);
-        }
-        float3 grain=chinaTile(ground,float2(0,0),uv);
-        float variation=luminanceChina(grain-chinaTile(ground,float2(0,0),uv,3.f));
-        float a=mix(original.a,coverage/9.f,.38f);
-        output.write(float4(pigment,saturate(a*(1.f+variation*.68f))),gid);
         return;
     }
     if(role>=11 && role<=17){

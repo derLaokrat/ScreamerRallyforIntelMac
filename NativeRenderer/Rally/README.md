@@ -17,7 +17,8 @@ Whoever uses it (`game.hpp`) hands in keys by their names, clicks by the number 
 | `driver` | how far a car is on the course, and how the computer drives |
 | `garage` | from the car as it was built to the car as it starts: setup, tires, gears |
 | `course` | the road: what is under a wheel, where the road ends, which way it runs |
-| `camera`, `scene` | the six views, and everything that is to be seen from them: cars and their parts, shadows, dust, sparks |
+| `camera`, `scene` | the six views, and everything that is to be seen from them: cars and their parts, shadows, dust, splinters |
+| `dust` | what the wheels throw up, by the ground below them: dust, tire smoke, powder snow, clods |
 | `sound` | the mixer: the engines of all cars, tires, grounds, wind, crashes |
 | `saved`, `drive` | names, settings and best times in the file of the original; the best drive on each course, for the ghost |
 
@@ -25,15 +26,18 @@ Whoever uses it (`game.hpp`) hands in keys by their names, clicks by the number 
 
 The cars drive exactly as in 1997. The code is new: names instead of addresses, one file for each matter, no global state. But it makes the same sums in the same order, and it rounds where the original did: it calculates with the 80 bits of the old maths processor, which Intel Macs still have, and cuts a number to 32 bits when it is put away (`Real` in `math.hpp`).
 
-This was compared with the program of 1997 itself. Every function got the same input as the original, 9.5 million times on six courses, and gave the same result to the last bit. Then whole races ran side by side on all seven courses, with the same keys: six cars, three laps, collisions and all. From the first seconds until long after the finish, every car was at the same place in every step, with the same speed, gear and revs. In Sweden this holds once the last of the three mistakes below is put back for the test. `NativePreview/Tests/Game.cpp` checks on every machine that it still calculates these numbers.
+This was compared with the program of 1997 itself. Every function got the same input as the original, 9.5 million times on six courses, and gave the same result to the last bit. Then whole races ran side by side on all seven courses, with the same keys: six cars, three laps, collisions and all. From the first seconds until long after the finish, every car was at the same place in every step, with the same speed, gear and revs. `NativePreview/Tests/Game.cpp` checks on every machine that it still calculates these numbers.
 
-Three things differ on purpose, because they were mistakes of the original:
+Two things differ on purpose, because they were mistakes of the original:
 
 - A blow while a wheel was more than worn out made the old program read numbers that had nothing to do with springs. A car could be thrown away at millions of km/h. Now the spring just gives way.
 - A blow against one side of the tail counted up to eight times as much as one against the other.
-- A car on a stretch without any known direction, as there are some in Sweden, got the direction of another car, and opponents braked for nothing. Now it keeps its own.
 
-Other oddities are part of how the game feels, so they are still there: springs that are pressed too far read into the next line of their table, and the dirt in the stadium has a roughness that no other ground has.
+Other oddities are part of how the game feels, so they are still there: springs that are pressed too far read into the next line of their table, the dirt in the stadium has a roughness that no other ground has, and on the few stretches in Sweden where the road does not say which way it goes, a car believes what the one before it was told.
+
+The opponents go by the kind of race, too. In an arcade race they drive their cars as they were built. In all others they prepare them for the course, look less far ahead and brake later. Between two players nobody holds back to let the other one catch up.
+
+Day, night and fog only change the picture. A championship draws them for its races, and in the pause the player can choose for any race.
 
 The same keys always make the same race. A replay is therefore no recording of places: the race is driven once more, from the keys of every step.
 

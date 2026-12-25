@@ -38,6 +38,9 @@ struct Setup {
     int tyres = -1;   // 0 ... 2, or -1 for those that suit the course
 };
 
+/// The computer's choice for its own cars. Only in an arcade race it takes them as they were built.
+Setup computers_choice(const Model& model, const Course& course);
+
 /// Who drives what.
 struct Driver {
     int model = 0;             // of the garage

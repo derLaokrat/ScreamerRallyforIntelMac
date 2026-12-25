@@ -35,6 +35,9 @@ using simd::float2;using simd::float3;using simd::float4;using simd::float4x4;
 #include "MenuHud.hpp"
 #include "RallyShape.hpp"
 #include "RallyGround.hpp"
+#include "RallyHall.hpp"
+#include "RallyLayers.hpp"
+#include "RallyDust.hpp"
 #include "SceneScale.hpp"
 #include "game.hpp"
 #include "words.hpp"
@@ -64,6 +67,7 @@ static CGSize synchronizeGameDrawable(MTKView *view) {
 #include "RallyPose.inc"
 #include "PictureRoles.inc"
 #include "RallyMesh.inc"
+#include "RallyDust.inc"
 #include "RallySurfaces.inc"
 #include "RallyScenery.inc"
 #include "RallyCars.inc"
@@ -122,7 +126,7 @@ int main(int argc,const char **argv) {
         Places places=findPlaces();
         RaceHud::german=speaksGerman(places);
         NSString *shader=[places.resources stringByAppendingPathComponent:@"World.metal"],*report=nil,*offscreen=nil,*import=nil,*play=nil;std::deque<std::string> script;
-        int width=3840,height=2160,frames=120;double duration=0,rate=60,fixedTime=-1,sceneScale=0;std::optional<Conditions::Light> light;
+        int width=3840,height=2160,frames=120;double duration=0,rate=60,fixedTime=-1,sceneScale=0;
         for(int i=1;i<argc;i++){
             const std::string a=argv[i];
             auto next=[&]{if(i+1>=argc)throw std::runtime_error("Missing value after "+a);return [NSString stringWithUTF8String:argv[++i]];};
@@ -134,12 +138,11 @@ int main(int argc,const char **argv) {
             else if(a=="--play")play=next();
             else if(a=="--keys"){for(NSString *key in [next() componentsSeparatedByString:@" "])if(key.length)script.push_back(key.UTF8String);}
             else if(a=="--language")RaceHud::german=[next() isEqual:@"de"];
-            else if(a=="--light"){static const std::map<std::string,Conditions::Light> lights{{"day",Conditions::Light::Day},{"night",Conditions::Light::Night},{"fog",Conditions::Light::Fog}};light=lights.at(next().UTF8String);}
             else throw std::runtime_error("Unknown argument "+a);
         }
         if(width<64 || height<64 || width>8192 || height>8192 || frames<1 || frames>100000 || !(rate>=5 && rate<=240))throw std::runtime_error("Invalid size or number of pictures");
         auto prepare=[=](PreviewRenderer *renderer){
-            State &s=*renderer->state;s.light=light;s.fixedTime=fixedTime;s.script=script;
+            State &s=*renderer->state;s.fixedTime=fixedTime;s.script=script;
             if(sceneScale>0)s.sceneScale.fix(sceneScale);
         };
         if(offscreen){

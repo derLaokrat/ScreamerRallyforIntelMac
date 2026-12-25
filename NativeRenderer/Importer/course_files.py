@@ -8,10 +8,11 @@ for all: a race needs nothing of its course from the running game.
 
 The original has no ground beyond the verges, and much of what stands there hangs
 in the air. A landscape of our own for every course joins the scene here (.land),
-with a list of the plants and people that come down to it and follow its slopes, and
-of trees that grow on it besides (.json). All of it is made from the data of the
-course, so it comes with the player's private pack. Without it a course ends where
-it always did.
+with a list of the plants and people that come down to it and follow its slopes, of
+trees that grow on it besides, and of banners that hang elsewhere now (.json). All
+of it is made from the data of the course, so it comes with the player's private
+pack. Without it a course ends where it always did. The stadium has a hall around
+it instead of a landscape, which the app builds by itself.
 
 The layouts of map and models follow the notes of Rick Barber in
 ScreamerRally-Recomp (GPL-3.0), docs/re/native/world.md and extract.md.
@@ -41,6 +42,7 @@ ROAD = 0                                        # the first list of a cell holds
 LANDSCAPES = ('wales', 'sweden', 'china', 'canada', 'italy', 'arizona', 'stadium')
 LAND = struct.Struct('<4s4I5d')                 # LAND, 1, rows of the grid, corners, triangles; left, top, cell, lowest, highest
 STEP = 800.                                     # units between two points of the line along the road
+HALVES = 400.                                   # units that the two halves of a tree overlap at most
 
 
 def map_objects(data):
@@ -136,6 +138,27 @@ def across(cards):
     return [number in found for number in members]
 
 
+def join_halves(vertices, corners):
+    """A tall tree is one picture on two things, one above the other, and in the original they overlap by half a meter.
+    No two points at the same depth can both be seen, so there the tree would flicker. A corner that both halves
+    have at the same point of the picture becomes one corner, and the picture goes on without a break."""
+    shared = defaultdict(list)
+    for corner in corners:
+        x, y, z, u, v = vertices[9*corner:9*corner+5]
+        shared[round(x), round(z), u, v].append((y, corner))
+    joined = 0
+    for places in shared.values():
+        places.sort()
+        while places:
+            near = [place for place in places if place[0] < places[0][0]+HALVES]
+            del places[:len(near)]
+            if near[-1][0] > near[0][0]:
+                joined += 1
+                for _, corner in near:
+                    vertices[9*corner+1] = (near[0][0]+near[-1][0])/2
+    return joined
+
+
 def way(data, step=STEP):
     """The line that the cars of the computer follow, as points from above with equal steps between them."""
     require(len(data) >= 4, 'A course without a way')
@@ -163,12 +186,14 @@ def way(data, step=STEP):
 
 
 class Ground:
-    """How high the road is at a place. A bridge has two answers."""
+    """How high the road is at a place, and what is drawn there. A bridge has two answers.
+
+    Triangles: three corners each, and whatever is to be known about it."""
     CELL = 2048.
 
     def __init__(self, vertices, triangles):
         self.cells = defaultdict(list)
-        for a, b, c in triangles:
+        for a, b, c, *about in triangles:
             corners = [tuple(vertices[9*n:9*n+3]) for n in (a, b, c)]
             (ax, _, az), (bx, _, bz), (cx, _, cz) = corners
             area = (bx-ax)*(cz-az)-(cx-ax)*(bz-az)
@@ -176,25 +201,29 @@ class Ground:
                 continue
             for i in range(math.floor(min(ax, bx, cx)/self.CELL), math.floor(max(ax, bx, cx)/self.CELL)+1):
                 for j in range(math.floor(min(az, bz, cz)/self.CELL), math.floor(max(az, bz, cz)/self.CELL)+1):
-                    self.cells[i, j].append((corners, area))
+                    self.cells[i, j].append((corners, area, about))
 
-    def heights(self, x, z):
-        for ((ax, ay, az), (bx, by, bz), (cx, cy, cz)), area in self.cells.get((math.floor(x/self.CELL), math.floor(z/self.CELL)), ()):
+    def at(self, x, z):
+        for ((ax, ay, az), (bx, by, bz), (cx, cy, cz)), area, about in self.cells.get((math.floor(x/self.CELL), math.floor(z/self.CELL)), ()):
             u = ((x-ax)*(cz-az)-(cx-ax)*(z-az))/area
             v = ((bx-ax)*(z-az)-(x-ax)*(bz-az))/area
             if u > -1e-4 and v > -1e-4 and u+v < 1.0002:
-                yield ay+u*(by-ay)+v*(cy-ay)
+                yield ay+u*(by-ay)+v*(cy-ay), *about
 
     def follow(self, points):
         """The points with their heights, which never jump from a bridge to the road below it."""
         line, last = [], None
         for x, z in points:
-            known = sorted(self.heights(x, z), key=lambda y: abs(y-last) if last is not None else y)
+            known = sorted((height for height, *_ in self.at(x, z)), key=lambda y: abs(y-last) if last is not None else y)
             if known:
                 last = known[0]
             line.append([x, last, z])
         first = next((p[1] for p in line if p[1] is not None), 0.)
         return [[round(x), round(first if y is None else y), round(z)] for x, y, z in line]
+
+
+def of_the_road(batch):
+    return batch['listing'] == ROAD and not batch['alpha_test'] and not batch.get('transform_frames')
 
 
 class Course:
@@ -281,7 +310,7 @@ class Course:
 
     def road(self):
         """The line along the road, on its surface."""
-        parts = [self.indices[key] for key, batch in self.batches.items() if batch['listing'] == ROAD and not batch['alpha_test'] and not batch.get('transform_frames')]
+        parts = [self.indices[key] for key, batch in self.batches.items() if of_the_road(batch)]
         return Ground(self.vertices, (triangle for part in parts for triangle in zip(part[::3], part[1::3], part[2::3]))).follow(self.way)
 
     def add_land(self):
@@ -298,8 +327,11 @@ class Course:
     def things(self):
         """What stands on the map, on the ground of the landscape, and the trees that grow there besides."""
         path = self.landscape.with_suffix('.json')
-        changes = json.loads(path.read_text()) if path.is_file() else {'moved': {}, 'added': []}
+        changes = {'moved': {}, 'added': [], 'hung': {}, **(json.loads(path.read_text()) if path.is_file() else {})}
         for thing in map_objects(self.map):
+            if thing['name'] in changes['hung']:
+                *thing['position'], turn = changes['hung'][thing['name']]
+                thing['angles'] = [0, turn, 0]
             fall, *slope = changes['moved'].get(thing['name'], [0])     # by how much, and what it rises to the east and to the south
             thing['position'][1] += fall
             yield {**thing, 'slope': slope}
@@ -310,6 +342,9 @@ class Course:
         for thing in self.things():
             self.add(thing)
         require(self.batches, 'A course without anything in it')
+        for key, batch in self.batches.items():
+            if batch['alpha_test'] and not batch.get('transform_frames'):
+                self.counts['joined'] += join_halves(self.vertices, set(self.indices[key]))
         line = self.road()
         if self.landscape.with_suffix('.land').is_file():
             self.add_land()

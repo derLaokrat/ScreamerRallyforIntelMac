@@ -35,7 +35,7 @@ struct Values {
     int countdown=-1,turn=NoTurn;               // 3, 2, 1 and 0 for the start
     bool gapShown=false,newBestLap=false,wrongWay=false,mirror=false;
     double gap=0;                               // seconds behind, negative ahead
-    bool leaderSeen=false;                      // where the first car is on screen, in pixels
+    float leaderSeen=0;                         // how well the first car can be seen, 0 to 1, and where it is, in pixels
     float leaderX=0,leaderY=0;
     std::string camera;                         // its name, in a replay
     bool instruments=true;                      // not from beside the course
@@ -314,8 +314,9 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
     if(v.player==2)p.box(0,from-3*k,width,6*k,0,ink(.94f));     // between the two halves
 
     // ---- whose half this is, at the bottom left
+    const float named=v.name.empty()?0:p.length(v.name,Count)+76+14;
     if(!v.name.empty()){
-        p.box(p.left(48),p.bottom(112),(p.length(v.name,Count)+76)*k,64*k,24,ink(boxTone));
+        p.box(p.left(48),p.bottom(112),(named-14)*k,64*k,24,ink(boxTone));
         p.disc(p.left(78),p.bottom(80),9,accent);
         p.text(p.left(100),p.bottom(70),v.name,Count,white());
     }
@@ -375,13 +376,21 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
         }
     }
 
-    // ---- where everybody is on this lap, at the top
+    // ---- where everybody is on this lap, at the top. Two who share the screen
+    // need all of the road: there it stands at the bottom, beside the name, and
+    // the distance to the other one follows it.
+    const double behind=std::fabs(v.gap);
+    char seconds[16];snprintf(seconds,sizeof seconds,"%.2f",behind);
+    const std::string sign=v.gap<0?"−":"+",gap=behind<59.995?seconds:clock(behind);
+    const Color gapColor=v.gap<0?good():hot();
+    float after=48+named;
     if(!v.course.empty()){
-        const float y=p.top(v.mirror?38:72),x0=-250,span=500;
-        p.box(p.middle(x0-26),y-20*k,(span+52)*k,40*k,20,ink(boxTone));
-        p.line(p.middle(x0),y,p.middle(x0+span),y,4,white(.30f));
-        auto at=[&](const Car &c){return p.middle(x0+span*(float)std::clamp(c.share,0.,1.));};
-        for(const auto &c:v.course)if(c.own)p.line(p.middle(x0),y,at(c),y,4,accent);
+        const float span=v.player?340:500,y=v.player?p.bottom(80):p.top(v.mirror?38:72),x0=v.player?p.left(after+26):p.middle(-.5f*span),tall=v.player?64:40;
+        p.box(x0-26*k,y-.5f*tall*k,(span+52)*k,tall*k,v.player?24:20,ink(boxTone));
+        p.line(x0,y,x0+span*k,y,4,white(.30f));
+        after+=span+52+14;
+        auto at=[&](const Car &c){return x0+span*k*(float)std::clamp(c.share,0.,1.);};
+        for(const auto &c:v.course)if(c.own)p.line(x0,y,at(c),y,4,accent);
         for(const auto &c:v.course)if(!c.own && !c.player)p.disc(at(c),y,6,white());
         for(const auto &c:v.course)if(!c.own && c.player){p.disc(at(c),y,11,ink(.9f));p.disc(at(c),y,9,playerColor(c.player));}
         for(const auto &c:v.course)if(c.own){
@@ -389,13 +398,18 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
             if(ranked)p.text(at(c),y+5.6f*k,std::to_string(v.place),Marker,white(),.5f);
         }
     }
+    if(v.player && v.gapShown){
+        const float first=p.length(sign,Gap)+3;
+        p.box(p.left(after),p.bottom(112),(first+p.length(gap,Gap)+48)*k,64*k,24,ink(boxTone));
+        p.text(p.left(after+24),p.bottom(80)+.36f*face(Gap).size*k,sign,Gap,gapColor);p.text(p.left(after+24+first),p.bottom(80)+.36f*face(Gap).size*k,gap,Gap,white());
+    }
     // The picture of the mirror has square corners. The frame covers them.
     // It lies where the original has it: 320 x 84 of 640 x 480 points, at 161, 34.
     const float mirrorTop=34*2.25f,mirrorHeight=84*2.25f,mirrorWidth=320*2.25f;
     if(v.mirror)p.box(p.middle((161-320)*2.25f-4),p.top(mirrorTop-4),(mirrorWidth+8)*k,(mirrorHeight+8)*k,12,ink(.92f),6);
 
     // ---- messages, one below the other
-    float y=v.mirror?mirrorTop+mirrorHeight+22:116;
+    float y=v.mirror?mirrorTop+mirrorHeight+22:v.player?44:116;
     auto pill=[&](const std::string &a,const std::string &b,int style,Color ca,Color cb,Color back){
         const float gap=b.empty()?0:style==Gap?3:14,la=p.length(a,style),lb=p.length(b,style),inside=la+gap+lb,tall=56;
         p.box(p.middle(-.5f*inside-30),p.top(y),(inside+60)*k,tall*k,28,back);
@@ -406,19 +420,17 @@ inline std::vector<Quad> paint(const Values &v,const Sheet &sheet,float width,fl
     };
     if(v.wrongWay)pill(say("Wrong way"),"",Message,white(),white(),hot());
     if(v.newBestLap)pill(say("Best lap"),v.bestLap>0?clock(v.bestLap):"",Message,ink(),ink(),white());
-    if(v.gapShown){
-        const double g=std::fabs(v.gap);char seconds[16];snprintf(seconds,sizeof seconds,"%.2f",g);
-        pill(v.gap<0?"−":"+",g<59.995?seconds:clock(g),Gap,v.gap<0?good():hot(),white(),ink(.55f));
-    }
+    if(v.gapShown && !v.player)pill(sign,gap,Gap,gapColor,white(),ink(.55f));
     if(v.turn!=NoTurn){p.box(p.middle(-56),p.top(y),112*k,112*k,28,ink(.70f));arrow(p,p.middle(0),p.top(y+56),v.turn);y+=126;}
     if(v.countdown>=0 && v.countdown<=3)
         p.text(p.middle(0),v.player?p.bottom(height/k*.5f-75):p.top(v.mirror?520:430),v.countdown?std::to_string(v.countdown):say("GO"),Start,v.countdown?white():hot(),.5f);
-    if(v.leaderSeen){
+    if(v.leaderSeen>0){
         // The other of two players, in the color of that one.
-        const float x=v.leaderX,ground=v.leaderY-4*k;
-        p.line(x,ground,x,ground-24*k,3,white(.9f));
-        if(v.player){p.disc(x,ground-34*k,13,ink(.9f));p.disc(x,ground-34*k,11,playerColor(3-v.player));}
-        else {p.disc(x,ground-38*k,17,hot());p.text(x,ground-30.4f*k,"1",Tag,white(),.5f);}
+        const float x=v.leaderX,ground=v.leaderY-4*k,seen=std::min(v.leaderSeen,1.f);
+        auto faded=[&](Color c){c.a*=seen;return c;};
+        p.line(x,ground,x,ground-24*k,3,faded(white(.9f)));
+        if(v.player){p.disc(x,ground-34*k,13,faded(ink(.9f)));p.disc(x,ground-34*k,11,faded(playerColor(3-v.player)));}
+        else {p.disc(x,ground-38*k,17,faded(hot()));p.text(x,ground-30.4f*k,"1",Tag,faded(white()),.5f);}
     }
 
     // ---- engine, speed and gear, at the bottom right

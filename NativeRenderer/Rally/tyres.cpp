@@ -114,8 +114,6 @@ void move_on_tyres(Car& car, const Step& step) {
 
     body_from_corners(car, step);
     corners_from_body(car);
-    const Spot here{int(car.now.place.x), int(car.now.place.z)};
-    car.road_direction = step.course.direction(here).value_or(car.road_direction);
 }
 
 }  // namespace rally

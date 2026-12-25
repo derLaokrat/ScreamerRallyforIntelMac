@@ -146,8 +146,8 @@ def write_array(path, values):
 
 class RawAssets:
     """Original UNR model bank or one 3DX car plus its MLB/HIC textures."""
-    def __init__(self, bank, mlb, hic, output, *, single_model=False, env_mlb=None, env_hic=None,
-                 special_colors=(0xedc,0xedc,0)):
+    special_colors=(0xedc,0xedc,0)              # of the pictures that leave three to the course; a shadow has the last one
+    def __init__(self, bank, mlb, hic, output, *, single_model=False, env_mlb=None, env_hic=None):
         self.bank,self.mlb,self.hic = bytes(bank),bytes(mlb),bytes(hic)
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
@@ -162,11 +162,9 @@ class RawAssets:
             self.model_bases=[start+u32(self.bank,8+4*i) for i in range(count)]
         self.materials,self.models,self.parts,self.texture_ids={},{},{},{}
         self.textures=[]
-        self.special_colors=special_colors
         self.environment=None
         if env_mlb is not None:
-            self.environment=RawAssets(self.bank,env_mlb,env_hic,self.output/'environment',single_model=single_model,
-                                       special_colors=special_colors)
+            self.environment=RawAssets(self.bank,env_mlb,env_hic,self.output/'environment',single_model=single_model)
 
     def model(self,index=0):
         require(0 <= index < len(self.model_bases),'Original model index exceeds bank')
@@ -301,7 +299,8 @@ class RawAssets:
                               'picture_sha256':sha(struct.pack('<2I',w,h)+rgba),
                               'source':'original owned MLB indexed texels + HIC RGB565; original ccae4 conversion',
                               'source_frame_offset':pointer,'source_material_type':kind,'frame_index':index,
-                              'grey_blend':grey,'blend_mode':material['blend_mode']})
+                              'grey_blend':grey,'blend_mode':material['blend_mode'],
+                              'color':[round(sum(rgba[part::4])/(w*h)) for part in range(3)]})
         if mode in (3, 6, 7):
             raw_name = relative[:-4] + '.rgba'
             (self.output / raw_name).write_bytes(rgba)

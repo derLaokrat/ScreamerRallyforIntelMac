@@ -81,18 +81,7 @@ Scene scene_of(const Race& race, bool mirror) {
         scene.things.push_back(car_thing("ghost", number, race.garage().models[size_t(number)], *ghost));
         scene.things.push_back(shadow_thing("ghost shadow", *ghost, camera.place));
     }
-    for (const Racer& racer : race.racers()) {
-        for (const Puff& puff : racer.puffs) {
-            Thing thing;
-            thing.id = "dust " + std::to_string(puff.number);
-            thing.effect = puff.kind == 1 ? "asmoke" : "a2smoke";
-            thing.place = race.place_of(racer, puff);
-            thing.turn = turned(0, 0, 0);
-            thing.animation = std::clamp(int(puff.age * 65536), 0, 65535);
-            thing.billboard = true;
-            scene.things.push_back(std::move(thing));
-        }
-    }
+    scene.grains = race.grains();
     for (const Spark& spark : race.sparks()) {
         Thing thing;
         thing.id = "spark " + std::to_string(spark.number);

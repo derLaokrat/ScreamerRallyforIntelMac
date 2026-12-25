@@ -89,7 +89,7 @@ bool too_close(const Car& car, std::span<Car*> all, const Step& step) {
 
 }  // namespace
 
-void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& step, float race_clock, bool careful) {
+void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& step, float race_clock, bool bold) {
     const CarData& data = *car.data;
     const Motion& now = car.now;
     car.behind = car.passing = false;
@@ -108,9 +108,9 @@ void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& st
 
     // Look ahead along the line: the faster, the farther.
     float view = race_clock < 6 ? 22100 : std::clamp(now.speed, 10.0f, 130.0f) * 170;
-    if (careful) view = float(view * Real(0.95));
+    if (bold) view = float(view * Real(0.95));
     const Real caution = step.course.line().caution(car.progress.point.bend);
-    const float pace = float((100 - caution * (careful ? 0.7 : 1.0)) * 0.01);
+    const float pace = float((100 - caution * (bold ? 0.7 : 1.0)) * 0.01);
     const bool too_fast = Real(now.speed) / data.top_speed >= pace;
     const OnLine aim = step.course.line().ahead(car.progress.point, view);
     const float bend = std::abs(wrap(Real(car.road_direction) - aim.angle));

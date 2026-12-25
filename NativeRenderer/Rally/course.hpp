@@ -12,15 +12,15 @@
 
 namespace rally {
 
-/// How a surface drives, sounds and throws up dust.
+/// How a ground drives, sounds and throws up dust.
 struct RoadKind {
     float grip[3] = {};      // for each kind of tyre
     int32_t roughness = 0;   // 0 smooth ... 4 rocky, see bump_at
-    int32_t dust = 0;        // bits 0-1: which cloud, bit 2: also without skidding
+    int32_t dust = 0;        // bits 0-1: none, light or dark
     int32_t dust_spread = 0;
     int32_t rolling_sound = 0;
     int32_t skid_sound = 0;
-    int32_t reserved = 0;
+    uint32_t color = 0;      // as it is drawn, 0xRRGGBB: its dust has it, too
 };
 
 struct Footing {
@@ -110,6 +110,8 @@ class Course {
     std::optional<float> direction(Spot place) const;
 
     const RoadKind& kind(int index) const { return kinds_[index]; }
+    /// The snow of a course in winter, null in summer.
+    const RoadKind* snow() const;
     const Line& line() const { return line_; }
     const std::vector<Note>& notes() const { return notes_; }
     const std::vector<Stand>& stands() const { return stands_; }

@@ -32,7 +32,7 @@ static Pose poseOf(const rally::Thing &thing) {
     pose.car=thing.car;pose.effect=thing.effect;
     pose.position=vectorOf(thing.place);pose.rotation=orientationOf(thing.turn);
     pose.reflectionScroll={thing.scroll_x,thing.scroll_z};pose.reflectionPhase=thing.in_tunnel?0x8000:0;
-    pose.animation=thing.animation;pose.billboard=thing.billboard;
+    pose.animation=thing.animation;
     for(const auto &part:thing.parts)pose.parts.push_back({part.slot,vectorOf(part.place),orientationOf(part.turn),part.wheel,part.spin});
     return pose;
 }
@@ -43,7 +43,7 @@ static Conditions::Light lightOf(rally::Light light) {
     switch(light){
         case rally::Light::Night:return Conditions::Light::Night;
         case rally::Light::Fog:return Conditions::Light::Fog;
-        case rally::Light::Day:break;
+        case rally::Light::Day:case rally::Light::Count:break;
     }
     return Conditions::Light::Day;
 }
@@ -57,7 +57,7 @@ static Moment momentOf(const rally::Picture &picture) {
     auto hidden=[](const rally::Sight &sight,bool inside)->std::set<std::string>{return inside?std::set<std::string>{sight.car,sight.shadow}:std::set<std::string>{};};
     const auto &own=sights.at(0);
     const bool split=sights.size()>1;
-    const Projection half={640,240,256,307.2f,319,153.6f,128};
+    const Projection half={640,240,256,307.2f,319,153.6f};
     moment.pose.main=cameraOf(own.eye,split?half:Projection{});
     moment.cameraMode=(int)own.view;moment.cuts[0]=own.cuts;
     moment.hidden=hidden(own,own.view==rally::View::Inside);
@@ -67,11 +67,12 @@ static Moment momentOf(const rally::Picture &picture) {
         moment.rearMode=(int)other.view;moment.rearHidden=hidden(other,other.view==rally::View::Inside);
         moment.cuts[1]=other.cuts;
     }else if(picture.scene.mirror){
-        moment.mirror=true;moment.pose.rear=cameraOf(*picture.scene.mirror,{640,70,256,128,319,45,128});
+        moment.mirror=true;moment.pose.rear=cameraOf(*picture.scene.mirror,{640,70,256,128,319,45});
         moment.rearMode=(int)rally::View::Mirror;moment.rearHidden=hidden(own,true);
     }
     moment.light=lightOf(picture.light);
     for(const auto &thing:picture.scene.things)moment.pose.things.add(thing.id,poseOf(thing));
+    moment.pose.grains=std::make_shared<const std::vector<rally::Grain>>(picture.scene.grains);
     moment.pose.gameClock=picture.clock;moment.pose.animationClock=picture.moving;
     moment.huds=picture.huds;
     if(!moment.huds.empty())for(size_t n=0;n<std::min(picture.labels.size(),moment.labels.size());n++)moment.labels[n]=picture.labels[n];

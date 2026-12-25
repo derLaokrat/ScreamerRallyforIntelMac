@@ -2,7 +2,7 @@
 """What a race has to know about a course and the cars, read from the files of the game.
 
 course_files.py makes the picture of a course. This module reads what cars drive on:
-the pieces of the road with their kind (asphalt, gravel, snow ...), its borders and
+the pieces of the road with their kind (asphalt, gravel, snow ...) and its color, its borders and
 its direction, the line of the computer drivers, the notes of the co-driver and the
 cameras beside the course. For the cars it is what they can do, and where their wheels
 belong. The game in Rally/ loads both files, course.rally and cars.rally.
@@ -11,12 +11,14 @@ The layouts of map and models follow the notes of Rick Barber in ScreamerRally-R
 (GPL-3.0), docs/re/native/world.md and extract.md.
 """
 from array import array
+from collections import defaultdict
 import json
 import math
 from pathlib import Path
 import re
 import struct
 
+from course_files import Ground, of_the_road
 from original_3dfx import archive_entry, require
 
 COURSE, CARS = 0x34455352, 0x33475352           # RSE4 and RSG3
@@ -96,6 +98,29 @@ def read_road(data, models):
     return road
 
 
+def ground_colors(road, folder):
+    """The color in which each kind of road is drawn, 0xRRGGBB. Its dust has it, too."""
+    scene, vertices, indices = json.loads((folder/'scene.json').read_text()), array('f'), array('I')
+    vertices.frombytes((folder/'vertices.bin').read_bytes())
+    indices.frombytes((folder/'indices.bin').read_bytes())
+    drawn = Ground(vertices, ((*indices[at:at+3], scene['textures'][batch['texture']]['color'])
+                              for batch in scene['batches'] if of_the_road(batch) and batch['texture'] is not None
+                              for at in range(batch['first_index'], batch['first_index']+batch['index_count'], 3)))
+    found = defaultdict(list)
+    for at in range(0, len(road.pieces), 6):
+        shape, x, y, z, turn, kind = road.pieces[at:at+6]
+        first, count = road.shapes[5*shape+3:5*shape+5]
+        cosine, sine = math.cos(turn/1024*math.pi), math.sin(turn/1024*math.pi)
+        for face in range(first, first+count):
+            corners, *places = road.faces[13*face:13*face+13]
+            across, up, along = (sum(places[4*axis:4*axis+corners])/corners for axis in range(3))
+            # What lies there is the surface at its height, not the bridge above it.
+            near = min(drawn.at(x+across*cosine-along*sine, z+along*cosine+across*sine), key=lambda one: abs(one[0]-y-up), default=None)
+            if near:
+                found[kind].append(near[1])
+    return {kind: sum(round(sum(color[part] for color in colors)/len(colors)) << shift for part, shift in enumerate((16, 8, 0))) for kind, colors in found.items()}
+
+
 def nodes(data):
     """The first way of a file of ways: a flag, a place, an arrow, the next node, two handles, a height, a distance."""
     count = struct.unpack_from('<I', data)[0]
@@ -154,10 +179,10 @@ def export_drive(game_root, track, output):
     archive = root/f'DATA/{name}.DAT'
     road = read_road(*(archive_entry(root/f'GFX/{name}2.DAT', name+part)[0] for part in ('H.MMP', 'H.UNR')))
     text = archive_entry(archive, name+'DAT.DTR')[0].decode('latin-1')
-    facts = table(text, 'TRACK_DATA')           # depth, two backgrounds, two colours of dust, then what is of use here
+    facts = table(text, 'TRACK_DATA')           # depth, two backgrounds, two colors of dust, then what is of use here
     require(len(facts) == 14+6*9, 'Other data of a course than expected')
-    pressures, known = facts[11:14], {int(facts[at]): facts[at:at+9] for at in range(14, 14+6*9, 9) if facts[at] >= 0}
-    kinds = b''.join(struct.pack('<3f6i', *known[n][1:4], *map(int, known[n][4:9]), 0) if n in known else bytes(36) for n in range(max(known)+1))
+    pressures, known, colors = facts[11:14], {int(facts[at]): facts[at:at+9] for at in range(14, 14+6*9, 9) if facts[at] >= 0}, ground_colors(road, Path(output))
+    kinds = b''.join(struct.pack('<3f5iI', *known[n][1:4], *map(int, known[n][4:9]), colors.get(n, 0)) if n in known else bytes(36) for n in range(max(known)+1))
     line, notes = nodes(archive_entry(archive, name+'OPP.SPL')[0]), nodes(archive_entry(archive, name+'DIR.SPL')[0])
     require([node[4] for node in line] == [*range(1, len(line)), 0], 'A way that is not a round')
     bends = array('f', [value for node, far in zip(line, distances(line)) for value in (*node[5:7], *node[8:10], node[3], far)])

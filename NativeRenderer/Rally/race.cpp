@@ -8,8 +8,7 @@ namespace rally {
 
 namespace {
 constexpr double kFastWheel = 0.29;      // of the top speed: from here on a wheel is a blur
-constexpr double kSlipping = 0.93;       // traction below which dust flies and tyres scream
-constexpr size_t kMostPuffs = 8, kMostSparks = 30;
+constexpr size_t kMostSparks = 30;
 constexpr int kTunnelRoad = 11;
 constexpr double kShortest = 0.005;      // seconds of a step that are still worth driving
 }  // namespace
@@ -47,7 +46,9 @@ void Race::enter(const Driver& driver, bool computer) {
     Racer& racer = racers_.emplace_back();
     racer.model = driver.model;
     racer.name = driver.name;
-    racer.data = prepare(garage_.models[size_t(driver.model)], driver.setup, garage_.rules, course_, computer, driver.automatic);
+    const Model& model = garage_.models[size_t(driver.model)];
+    const Setup setup = computer && !options_.arcade ? computers_choice(model, course_) : driver.setup;
+    racer.data = prepare(model, setup, garage_.rules, course_, computer, driver.automatic);
     racer.car.computer = computer;
 }
 
@@ -104,7 +105,8 @@ void Race::step(const Controls& first, const Controls& second) {
     clock_ += kTick;
     beat_ += float(kTick);
     take_places(cars_);
-    hold_back(cars_, garage_.rules.pace[size_t(options_.level)], beat_);
+    // Between two players nobody waits for anybody.
+    if (players_.size() == 1) hold_back(cars_, garage_.rules.pace[size_t(options_.level)], beat_);
     const bool start = !started_ && beat_ > kCountdown;
     if (start) started_ = true;
     for (Player& player : players_) {
@@ -121,6 +123,7 @@ void Race::step(const Controls& first, const Controls& second) {
     if (racers_.size() > 1) meet(step);
     for (Racer& racer : racers_) measure(racer, step);
     for (Racer& racer : racers_) show(racer, step);
+    dust_.settle(clock_ - kTick);                // the pictures between two steps still show what is over since the last one
     fly(step);
     for (size_t n = 0; n < players_.size(); ++n) {
         Player& player = players_[n];
@@ -137,6 +140,10 @@ void Race::move(Racer& racer, const Step& step) {
     Car& car = racer.car;
     const float falling = car.now.wheel[0].fall;
     move_on_tyres(car, step);
+    // Sweden has a few short places where the road does not say which way it goes. There a car believes what the one before
+    // it was told. That was a slip in 1997, but it belongs to the line that the opponents drive.
+    direction_ = course_.direction({int(car.now.place.x), int(car.now.place.z)}).value_or(direction_);
+    car.road_direction = direction_;
     keep_on_road(car, step, events);
     stand_on_ground(car, step);
     settle_body(car, step, events);
@@ -209,16 +216,16 @@ void Race::measure(Racer& racer, const Step& step) {
 void Race::take_wheel(Racer& racer, const Step& step) {
     Car& car = racer.car;
     const int number = int(&racer - racers_.data());
-    const bool careful = options_.opponents.empty();
+    const bool bold = !options_.arcade;
     if (car.progress.done) {
         // Over the line the computer takes the wheel, and stops.
-        drive_by_computer(car, number, cars_, step, beat_, careful);
+        drive_by_computer(car, number, cars_, step, beat_, bold);
         if (racer.coast == 0) {
             car.brake = 1;
             car.throttle = 0;
         }
     } else if (car.computer || options_.demo) {
-        drive_by_computer(car, number, cars_, step, beat_, careful);
+        drive_by_computer(car, number, cars_, step, beat_, bold);
     } else {
         turn_wheel(car, player_of(racer)->controls);
     }
@@ -345,7 +352,8 @@ void Race::show(Racer& racer, const Step& step) {
     scroll(pose.scroll_x, 0);
     scroll(pose.scroll_z, 2);
 
-    raise_dust(racer, step);
+    racer.skid = int(slipping(racer.car) * 100);
+    dust_.raise(racer.car, course_, step, clock_);
 }
 
 void Race::fly(const Step& step) {
@@ -356,46 +364,6 @@ void Race::fly(const Step& step) {
         s.angles = s.angles + Vec3{float(s.speed.x * -8e-4), float(s.speed.y * -4e-4), float(s.speed.z * -1.5e-4)} * step.time;
     }
     std::erase_if(sparks_, [](const Spark& s) { return s.left <= 0; });
-}
-
-void Race::raise_dust(Racer& racer, const Step& step) {
-    std::vector<Puff>& puffs = racer.puffs;
-    for (Puff& p : puffs) p.age += step.time * 1.5;
-    std::erase_if(puffs, [](const Puff& p) { return p.age >= 1; });
-    const Car& car = racer.car;
-    const Motion& m = car.now;
-    const bool slipping = car.traction < kSlipping;
-    racer.skid = m.grounded > 0 && slipping ? int(std::min((kSlipping - car.traction) * 10, 1.0) * 100) : 0;
-    if (m.grounded <= 0) return;
-    if (racer.dust < 0.05) {
-        racer.dust += step.clock;
-        return;
-    }
-    racer.dust = 0;
-    for (int rear : {kRearLeft, kRearRight}) {
-        const RoadKind& road = course_.kind(m.wheel[size_t(rear - 1)].road);
-        if (!slipping && !((road.dust & 4) && m.speed > 20)) continue;
-        const int kind = road.dust & 3;
-        if (kind != 1 && kind != 2) continue;
-        if (std::count_if(puffs.begin(), puffs.end(), [&](const Puff& p) { return p.kind == kind; }) >= long(kMostPuffs))
-            continue;
-        const int scatter = (random() & 2 * road.dust_spread) - road.dust_spread;
-        const float x = float((int(m.place.x) & 7) * scatter), z = float((int(m.place.z) & 7) * scatter);
-        Puff puff;
-        puff.number = ++made_;
-        puff.kind = kind;
-        puff.with_car = players_.size() == 1 && player_of(racer) && players_[0].camera.view() == View::Behind;
-        const Vec3 wheel = puff.with_car ? garage_.models[size_t(racer.model)].hub[rear] : m.corner[size_t(rear)];
-        puff.place = {wheel.x + x, puff.with_car ? 0 : m.wheel[size_t(rear)].height, wheel.z + z};
-        puffs.push_back(puff);
-    }
-}
-
-Vec3 Race::place_of(const Racer& racer, const Puff& puff) const {
-    if (!puff.with_car) return puff.place;
-    const Motion& m = racer.car.now;
-    const double ch = std::cos(m.heading), sh = std::sin(m.heading), x = puff.place.x, z = puff.place.z;
-    return m.place + Vec3{float(x * ch - z * sh), float(std::sin(m.pitch) * z), float(z * ch + x * sh)};
 }
 
 void Race::throw_sparks(double force, Vec3 place, Vec3 speed) {

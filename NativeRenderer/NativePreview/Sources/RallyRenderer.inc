@@ -6,7 +6,7 @@ struct State {
     id<MTLDevice> device=nil;id<MTLCommandQueue> queue=nil;
     Pipelines pipes;
     id<MTLTexture> white=nil,view=nil,depth=nil,reflections=nil,letterbox=nil;
-    Shelf shelf;Turntable table;
+    Shelf shelf;Turntable table;DustRooms dust;
     RaceInstruments race;MenuPages pages;
     // ---- the game
     std::unique_ptr<rally::Game> game;uint64_t gameMoments=0;
@@ -23,7 +23,9 @@ struct State {
     int stageCar=-1;double stageSince=0;
     std::array<LookResult,2> looks;                                 // the main one, and the mirror or player two
     bool mirrorShown=false,splitShown=false;double shownScale=1;
-    std::optional<Conditions::Light> light;                         // another one than that of the race
+    Conditions::Light shownLight=Conditions::Light::Day;            // in the last picture of a race
+    // Whether the labelled cars can be seen: the card counts, four rooms for the pictures on their way, and the labels follow.
+    id<MTLBuffer> sight=nil;NSUInteger sightRoom=0;std::array<bool,2> inSight={};std::array<float,2> labelled={};double labelledAt=0;
     SceneScale sceneScale;
     NSUInteger width=0,height=0;bool fullScreen=false;double fixedTime=-1;
     std::deque<std::string> script;std::string scriptKey;double scriptAt=0,steadyTime=-1;       // keys that a test presses, and a clock of its own
@@ -60,7 +62,7 @@ static ViewCamera stageCamera(bool low) {
     constexpr float distance=2450,height=560,target=130,focus=1.36f*480;
     ViewCamera camera;camera.valid=true;camera.eye={0,height,distance};
     camera.rotation=lookingAlong((float3){0,target-height,-distance});
-    camera.projection={640,480,focus,focus,320+(.63f-.5f)*480*16/9,(low?.535f:.585f)*480,128};
+    camera.projection={640,480,focus,focus,320+(.63f-.5f)*480*16/9,(low?.535f:.585f)*480};
     return camera;
 }
 // Along the road at the speed of a helicopter, a little above the roofs of the cars.
@@ -78,7 +80,7 @@ static ViewCamera flightCamera(const Course &course,double at) {
     };
     const float3 eye=along(at)+(float3){0,560,0},target=along(at+3400/step)+(float3){0,240,0};
     ViewCamera camera;camera.valid=true;camera.eye=eye;camera.rotation=lookingAlong(target-eye);
-    camera.projection={640,480,270,324,320,232,60};
+    camera.projection={640,480,270,324,320,232};
     return camera;
 }
 static std::vector<std::array<float,2>> mapOf(const Course &course) {
@@ -136,6 +138,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     s.table=turntable(s.device);
     const uint32_t white=0xffffffff;
     s.white=plainPicture([NSData dataWithBytes:&white length:4],1,1,false,s.device);
+    s.sight=[s.device newBufferWithLength:4*32 options:MTLResourceStorageModeShared];
     return self;
 }
 
@@ -167,7 +170,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
 }
 // The keys of a test, one after another. Those with a plus stay down, a dot waits a moment
 // and "?result" until that page is there. "@.5,.4" clicks at this place, and
-// "autopilot" lets the computer drive.
+// "autopilot" lets the computer drive. "night" and "fog" are the light of the races to come.
 - (void)pressNext {
     State &s=*state;
     if(!s.scriptKey.empty()){s.game->key(s.scriptKey,false);s.scriptKey.clear();return;}
@@ -176,6 +179,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     s.script.pop_front();
     if(key=="." || key[0]=='?')return;
     if(key=="autopilot"){s.game->autopilot(true);return;}
+    if(key=="night" || key=="fog"){s.game->wish(key=="fog"?rally::Light::Fog:rally::Light::Night);return;}
     if(key[0]=='@'){double x=0,y=0;if(sscanf(key.c_str(),"@%lf,%lf",&x,&y)==2)[self clickAt:NSMakePoint(x,y)];return;}
     const bool stays=key.size()>1 && key[0]=='+';if(stays)key.erase(0,1);
     s.game->key(key,true);if(!stays)s.scriptKey=key;
@@ -283,14 +287,17 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     // ---- what is there to draw it with
     const bool racing=moment.race>0;
     using Conditions::Light;
-    Light light=racing?s.light.value_or(moment.light):moment.night?Light::Night:Light::Day;
-    if(light==Light::Night && moment.track==6)light=Light::Day;       // the hall has its lamps on
-    const bool night=light==Light::Night;
+    Light light=racing?moment.light:moment.night && moment.track!=stadium?Light::Night:Light::Day;      // the hall has its lamps on
     if(s.library)s.shelf.root=s.library.fileSystemRepresentation;
-    s.shelf.want(moment.track,night);
+    // By night the cars have pictures of their own. They are fetched while the pause offers another light.
+    s.shelf.want(moment.track,light==Light::Night || (racing && moment.menu && moment.menu->screen=="pause" && moment.track!=stadium));
     const auto course=moment.track<0?nullptr:s.shelf.course(moment.track);
-    bool complete=racing && course;
-    if(complete)for(const auto &[id,pose]:samples.back().things)complete=complete && (pose.car<0 || s.shelf.car(pose.car,night));
+    auto carsReady=[&](Light by){
+        return std::all_of(samples.back().things.begin(),samples.back().things.end(),[&](const auto &thing){return thing.second.car<0 || s.shelf.car(thing.second.car,by==Light::Night);});
+    };
+    // A race that is on the screen keeps its light until everything is there for the next one.
+    if(racing && moment.race==s.shownRace && light!=s.shownLight && !carsReady(light))light=s.shownLight;
+    const bool night=light==Light::Night,complete=racing && course && carsReady(light);
     using Showing=State::Showing;
     MenuHud::Values page;bool hasPage=false;
     if(moment.menu){page=*moment.menu;hasPage=true;}
@@ -355,15 +362,19 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
             camera.rotation=simd_matrix3x3(simd_slerp(simd_quaternion(from.rotation),simd_quaternion(to.rotation),share));
             return camera;
         };
-        const float farthest=course->reach*12;
         auto look=[&](const ViewCamera &camera,MTLViewport viewport,int mode,const std::set<std::string> &hidden,bool mirror){
             Look l;
-            l.eye=eyeOf(camera,(float)(viewport.width/viewport.height),farthest,mirror);l.eye.beside=mode==1;
+            l.eye=eyeOf(camera,(float)(viewport.width/viewport.height),mirror);l.eye.beside=mode==1;
             l.viewport=viewport;l.course=l.around=course;l.night=night;l.fog=light==Light::Fog;l.clock=now.animationClock;
-            l.conditions=Conditions::makeUniforms(light,mode==1);
+            l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1);
             l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
+            l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.dust=&s.dust;
+            const std::string &label=moment.labels[mirror || viewport.originY==0?0:1];
+            if(!mirror && !label.empty()){l.watched=&label;l.sight=s.sight;l.sightAt=32*s.sightRoom+(viewport.originY==0?0:16);}
             return drawLook(l,s.pipes,command,s.view,s.depth,s.white);
         };
+        s.shownLight=light;s.dust.next();
+        s.sightRoom=(s.sightRoom+1)%4;memset((char *)s.sight.contents+32*s.sightRoom,0,32);
         const ViewCamera main=between(a.main,b.main,moment.pose.main),rear=between(a.rear,b.rear,moment.pose.rear);
         if(moment.split){
             divider=floor(height/2);
@@ -382,18 +393,24 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         }
         // The label of the first car, or of the other player's, stands on its roof.
         for(size_t n=0;n<(moment.split?2u:1u);n++){
-            auto &label=s.race.views[n];label.leaderSeen=false;
-            if(moment.labels[n].empty())continue;
+            auto &label=s.race.views[n];bool ahead=false;
             const double top=n?divider:0,tall=moment.split?(n?height-divider:divider):height;
-            const Eye eye=eyeOf(n?rear:main,(float)(width/tall),farthest);
-            for(const Actor &actor:actors)if(actor.car>=0 && *actor.name==moment.labels[n]){
+            const Eye eye=eyeOf(n?rear:main,(float)(width/tall));
+            for(const Actor &actor:actors)if(actor.car>=0 && !moment.labels[n].empty() && *actor.name==moment.labels[n]){
                 const float3 at=actor.place.columns[3].xyz+(float3){0,300,0}-eye.place;
                 const float4 clip=eye.projection*viewRotation(eye)*(float4){at.x,at.y,at.z,1};
                 if(clip.w<=128)continue;
                 label.leaderX=(clip.x/clip.w*.5f+.5f)*width;label.leaderY=(float)(top+(.5f-clip.y/clip.w*.5f)*tall);
-                label.leaderSeen=fabsf(clip.x)<clip.w && fabsf(clip.y)<clip.w;
+                // Far away in fog or in the dark nobody sees it, whatever stands before it.
+                const float farthest=light==Light::Fog?20000:night?45000:1e9f;
+                ahead=fabsf(clip.x)<clip.w && fabsf(clip.y)<clip.w && clip.w<farthest;
             }
+            // It fades in where the car comes into sight, and out where something hides it.
+            const float step=(float)(std::clamp(shown-s.labelledAt,0.,.1)/.15);
+            s.labelled[n]=std::clamp(s.labelled[n]+(ahead && s.inSight[n]?step:-step),0.f,1.f);
+            label.leaderSeen=ahead?s.labelled[n]:0;
         }
+        s.labelledAt=shown;
     }else if(showing==Showing::Stage){
         const double now=nowSeconds();
         if(page.stage!=s.stageCar){s.stageCar=page.stage;s.stageSince=now;}
@@ -409,7 +426,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         const auto car=s.shelf.car(page.stage,false);
         add(s.table.dial,simd_quaternion(0.f,(float3){0,1,0}),false);add(s.table.shadow,turn,false);add(car,turn,true);
         Look l;
-        l.eye=eyeOf(stageCamera(page.across || !page.choices.empty()),aspect,12000);l.viewport={0,0,width,height,0,1};
+        l.eye=eyeOf(stageCamera(page.across || !page.choices.empty()),aspect);l.viewport={0,0,width,height,0,1};
         l.conditions=Conditions::makeUniforms(Light::Day);l.around=course;l.actors=&actors;
         l.backdrop=&backdrop;l.paintings={s.pages.now.art,s.pages.before.art};
         s.looks[0]=drawLook(l,s.pipes,command,s.view,s.depth,s.white);
@@ -429,9 +446,9 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     const auto &window=painted.window;
     if(showing==Showing::Flight && window.shown){
         Look l;
-        l.eye=eyeOf(flightCamera(*course,s.flight),window.width/window.height,course->reach*12);l.viewport={0,0,window.width,window.height,0,1};
-        l.course=course;l.night=page.night && moment.track!=6;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
-        l.conditions=Conditions::makeUniforms(l.night?Light::Night:Light::Day);
+        l.eye=eyeOf(flightCamera(*course,s.flight),window.width/window.height);l.viewport={0,0,window.width,window.height,0,1};
+        l.course=course;l.night=page.night && moment.track!=stadium;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
+        l.conditions=Conditions::makeUniforms(l.night?Light::Night:Light::Day,course->track==stadium);
         s.looks[0]=drawLook(l,s.pipes,command,s.view,s.depth,s.white);
     }
 
@@ -495,6 +512,16 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         const float screen=(float)drawable.texture.width/drawable.texture.height;
         quad((float4){0,0,std::min(1.f,aspect/screen),std::min(1.f,screen/aspect)},all);
         [e endEncoding];
+    }
+    if(showing==Showing::Race){
+        const NSUInteger room=s.sightRoom;const int race=moment.race;__weak PreviewRenderer *weakSelf=self;
+        [command addCompletedHandler:^(id<MTLCommandBuffer> done){
+            PreviewRenderer *r=weakSelf;if(!r || done.status!=MTLCommandBufferStatusCompleted)return;
+            uint64_t points[4];memcpy(points,(const char *)r->state->sight.contents+32*room,32);
+            // A few points, or a mirror that looks around a corner, do not make a car that one can see.
+            const bool one=points[1]>=60 && points[0]*6>=points[1],two=points[3]>=60 && points[2]*6>=points[3];
+            dispatch_async(dispatch_get_main_queue(),^{PreviewRenderer *again=weakSelf;if(again && again->state->shownRace==race)again->state->inSight={one,two};});
+        }];
     }
     [self finish:command drawable:drawable race:showing==Showing::Race?moment.race:0 counted:showing==Showing::Race && !hasPage && moment.pose.gameClock>0 began:began zoom:zoom];
     return command;
@@ -627,7 +654,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         @"pictures":@(course->pictures.size()),@"enlarged":@(course->enlarged),@"grains":@(course->grains.size())};
     m[@"problem"]=s.problem?:@"";
     m[@"library"]=@{@"cars_by_day":@(s.shelf.cars(false)),@"cars_by_night":@(s.shelf.cars(true)),@"enlarged_car_pictures":@(s.shelf.enlargedCars()),@"problem":@(s.shelf.problem().c_str())};
-    m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"tires_on_the_ground":@(s.looks[0].wheels),
+    m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"grains":@(s.looks[0].grains),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"tires_on_the_ground":@(s.looks[0].wheels),
         @"reflections":@(s.looks[0].reflected),@"mirror":@(s.mirrorShown),@"split":@(s.splitShown),@"instrument_parts":@(s.race.parts),@"page_parts":@(s.pages.parts)};
     if(!s.moments.empty()){
         const Moment &last=s.moments.back();

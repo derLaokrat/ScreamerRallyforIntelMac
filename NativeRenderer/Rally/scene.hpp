@@ -33,8 +33,7 @@ struct Thing {
     std::vector<Part> parts;
     float scroll_x = 0, scroll_z = 0;   // 0 ... 1: what the paint reflects
     bool in_tunnel = false;
-    int animation = -1;      // for a car the bits of State, for dust its age: 0 ... 65535
-    bool billboard = false;  // looks at the eye
+    int animation = -1;      // for a car the bits of State
 };
 
 struct Eye {
@@ -52,6 +51,7 @@ struct Sight {
 
 struct Scene {
     std::vector<Thing> things;
+    std::vector<Grain> grains;       // of dust and snow
     std::vector<Sight> sights;       // of each player
     std::optional<Eye> mirror;
 };

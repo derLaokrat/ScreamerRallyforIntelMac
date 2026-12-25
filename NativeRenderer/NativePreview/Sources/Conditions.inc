@@ -7,7 +7,7 @@
 #include <simd/simd.h>
 
 struct ConditionsUniforms {
-    simd::float4 weights;  // night haze, original fog, reserved, Glide W scale
+    simd::float4 weights;  // night haze, original fog, haze in the hall, Glide W scale
     simd::float4 fogColor;
     simd::float4 nightTable[16]; // Black haze uses a separate endpoint.
     simd::float4 fogTable[16]; // Original 64-byte Glide table, normalized for Metal.
@@ -28,10 +28,11 @@ inline std::array<uint8_t,64> hazeTable(int distance) {
     }
     return table;
 }
-// The dark begins earlier for the cameras beside the course.
-inline ConditionsUniforms makeUniforms(Light light,bool beside=false) {
+// The dark begins earlier for the cameras beside the course. The air of the
+// stadium's hall is our own: the far end lies in a light haze.
+inline ConditionsUniforms makeUniforms(Light light,bool hall=false,bool beside=false) {
     static const auto fog=hazeTable(25000),night=hazeTable(35000*3/2),near=hazeTable(27000*3/2);
-    ConditionsUniforms result={(simd::float4){light==Light::Night?1.f:0.f,light==Light::Fog?1.f:0.f,0,1},
+    ConditionsUniforms result={(simd::float4){light==Light::Night?1.f:0.f,light==Light::Fog?1.f:0.f,hall?.30f:0.f,1},
                                (simd::float4){184.f/255,184.f/255,184.f/255,0},{},{}};
     for(int index=0;index<64;index++){
         result.fogTable[index/4][index%4]=fog[(size_t)index]/255.f;

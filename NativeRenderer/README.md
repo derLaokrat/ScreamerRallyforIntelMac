@@ -19,11 +19,14 @@ The app is one program: a window with a renderer, and a game core that knows not
 
 ## What makes a picture
 
-- The course, sorted by material, with a first pass for the depth alone. Walls and grounds get a grain of the same material that lies in the world in fixed sizes, so it stays where it is while the camera moves (`RallySurfaces.inc`).
+- The course, sorted by material, with a first pass for the depth alone. Walls and grounds get a grain of the same material that lies in the world in fixed sizes, so it stays where it is while the camera moves (`RallySurfaces.inc`). Things that lie on each other in one plane have an order, so they never flicker (`RallyLayers.hpp`).
 - The land around the course, if there is one, which blends into the painted sky (`RallyCourse.inc`).
 - Cars with round wheels and wheel wells, which reflect their surroundings (`RallyShape.hpp`, `RallyCars.inc`).
-- Dust, shadows and marks, sorted by distance.
+- The hall around the stadium: rows of seats with people in them, a roof with its girders and lamps, walls and screens, built from a few measures (`RallyHall.hpp`).
+- Dust, smoke, snow and clods behind the wheels. The game core says where each begins, and from that follows where it is at any moment (`Rally/dust.hpp`). Clouds change while they fly, and thin out where they touch something (`RallyDust.hpp`).
 - Instruments and menus as letters and boxes at the full resolution of the display (`RaceHud.hpp`, `MenuHud.hpp`).
+
+Depth is stored the other way round, 1 close by and 0 where nothing ends. So a number says as much far away as in front of the hood, and nothing has to be cut off in the distance.
 
 The view itself can have fewer pixels than the display when a card is short of time (`SceneScale.hpp`). It changes its size only at a cut, never while driving.
 
@@ -35,7 +38,7 @@ The view itself can have fewer pixels than the display when a card is short of t
 | `Rally` | the game core ([README](Rally/README.md)) and its sounds ([where they come from](Rally/Sounds/CREDITS.md)) |
 | `NativePreview/Tests` | a made-up course, and all checks of the app ([README](NativePreview/Tests/README.md)) |
 | `Importer` | the player's own game, and the library that is made of it ([README](Importer/README.md)) |
-| `RallyArtwork` | skies, charts and grains ([where they come from](RallyArtwork/PROMPTS.md)) |
+| `RallyArtwork` | skies, the hall, dust, charts and grains ([where they come from](RallyArtwork/PROMPTS.md)) |
 | `Tools/Packaging` | from the source to the disk image, and a trial of it on any Mac |
 
 `python3 NativeRenderer/run_regressions.py` runs every test that needs neither a Mac nor a file of the game.

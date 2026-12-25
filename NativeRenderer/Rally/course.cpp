@@ -214,6 +214,11 @@ const Point* Course::nearest(const std::vector<Point>& points, uint32_t Tile::*f
     return best;
 }
 
+const RoadKind* Course::snow() const {
+    const auto found = std::find_if(kinds_.begin(), kinds_.end(), [](const RoadKind& road) { return road.rolling_sound == 5; });
+    return found == kinds_.end() ? nullptr : &*found;
+}
+
 const Border* Course::border(Spot place) const { return nearest(borders_, &Tile::borders, &Tile::border_count, place); }
 
 std::optional<float> Course::direction(Spot place) const {

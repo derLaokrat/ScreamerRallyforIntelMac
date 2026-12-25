@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <vector>
+#include "RallyDust.hpp"
 #include "game.hpp"
 #include "race.hpp"
 using namespace rally;
@@ -93,12 +94,14 @@ struct Robot {
 
 // Every number of a race of six cars with all their damage, to the last bit. The driving model was
 // compared with the original on another computer. The same sum means that this one calculates alike.
-uint64_t sum_of_a_race(const std::string &library) {
+// In an arcade race the opponents drive their cars as they were built, in all others they prepare them.
+uint64_t sum_of_a_race(const std::string &library, bool arcade) {
     const auto course = Course::load(library + "/course-0/course.rally");
     const Garage garage = Garage::load(library + "/cars/cars.rally");
     Race::Options options;
     options.opponents = {0, 1, 2, 3, 4};
     options.demo = options.damages = true;
+    options.arcade = arcade;
     Race race(*course, garage, options, Records{});
     uint64_t sum = 14695981039346656037u;
     for (int step = 0; step < 2000; ++step) {
@@ -112,11 +115,54 @@ uint64_t sum_of_a_race(const std::string &library) {
     return sum;
 }
 
+// What the wheels throw up: it moves smoothly between the steps, and whoever draws it gets only what there is to see.
+void dust(const std::string &library) {
+    const auto course = Course::load(library + "/course-0/course.rally");
+    const Garage garage = Garage::load(library + "/cars/cars.rally");
+    Race::Options options;
+    options.demo = true;
+    Race race(*course, garage, options, Records{});
+    size_t clouds = 0, clods = 0, smoke = 0, most = 0;
+    while (race.clock() < 40) {
+        race.step({});
+        most = std::max(most, race.grains().size());
+        for (const Grain &g : race.grains()) {
+            assert(g.born <= race.clock() && race.clock() - g.born <= g.lasts + 2 * kTick && g.lasts > 0 && g.lasts < 2);
+            if (g.born <= race.clock() - kTick) continue;
+            (g.cloud() ? g.color == 0xd6d8da ? smoke : clouds : clods) += 1;
+            assert(g.look == Grain::kDust || g.look == Grain::kEarth);      // there is no snow on this course
+            // A clod comes down where it left the ground, a cloud grows and stays in the air.
+            const Vec3 end = g.place_at(g.born + g.lasts);
+            if (!g.cloud()) assert(std::fabs(end.y - g.place.y) < 1);
+            else assert(end.y > g.place.y && g.size_at(g.born + g.lasts) > g.size);
+            for (double t = g.born; t < g.born + g.lasts; t += 1 / 60.) {
+                const Vec3 way = g.place_at(t + 1 / 60.) - g.place_at(t);
+                assert(std::hypot(way.x, way.y, way.z) < std::hypot(g.speed.x, g.speed.y, g.speed.z) / 60 + 30);
+            }
+        }
+        const Eye eye = eye_of(race.camera().pose());
+        const Vec3 ahead{-eye.turn[2], -eye.turn[5], -eye.turn[8]};
+        float before = 1e9f;
+        for (const auto &one : RallyDust::seen(race.grains(), race.clock() - .4 * kTick, eye.place, ahead)) {
+            const float distance = one.place[0] * ahead.x + one.place[1] * ahead.y + one.place[2] * ahead.z;
+            assert(distance <= before + .1f && distance >= RallyDust::nearest);      // the farthest first
+            before = distance;
+            for (const float part : one.color) assert(part >= 0 && part <= 1);
+            assert(one.look[0] < (one.look[3] > 0 ? 2 * RallyDust::clods : 2 * RallyDust::clouds));
+        }
+    }
+    printf("dust: %zu clouds, %zu of smoke, %zu clods, at most %zu at once\n", clouds, smoke, clods, most);
+    assert(clouds > 100 && clods > 10 && most < Dust::most);
+}
+
 int main(int, char **words) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const uint64_t sum = sum_of_a_race(words[1]);
-    printf("six cars, 60 seconds, all numbers together: %016llx\n", (unsigned long long)sum);
-    assert(sum == 0x59390d55966f5156);
+    for (const bool arcade : {true, false}) {
+        const uint64_t sum = sum_of_a_race(words[1], arcade);
+        printf("six cars, 60 seconds, all numbers together: %016llx\n", (unsigned long long)sum);
+        assert(sum == (arcade ? 0x59390d55966f5156 : 0x8a8fae071e272634));
+    }
+    dust(words[1]);
     std::string total, lap;
     {
         Robot p(words[1], words[2], words[3]);
@@ -143,18 +189,31 @@ int main(int, char **words) {
         const double stopped = p.last.clock;
         p.look(2);
         assert(p.last.clock == stopped && p.page().screen == "pause");
-        p.choose("Restart", "down");
+        // It lets the player choose the weather. The race itself does not mind.
+        for (int n = 0; n < 4 && p.chosen() != "Time and weather"; ++n) p.tap("down");
+        const auto weather = [&] { return p.page().rows[size_t(p.page().selected)].value; };
+        assert(p.chosen() == "Time and weather" && weather() == "Day" && p.last.light == Light::Day);
+        p.tap("right");
+        assert(weather() == "Night" && p.last.light == Light::Night);
+        p.tap("right");
+        assert(weather() == "Fog" && p.last.light == Light::Fog && p.last.clock == stopped);
+        p.choose("Restart", "up");
         p.look(.5);
-        assert(p.game.racing());
+        assert(p.game.racing() && p.last.light == Light::Fog);
         p.drive(400);
         p.look(5);
         assert(p.page().screen == "result" && p.page().table && p.page().table->rows[0][1] == "MAX");
         total = p.fact("Total time"), lap = p.fact("Best lap");
         printf("three laps in %s, the best in %s, loudest %.2f\n", total.c_str(), lap.c_str(), p.loudest);
         assert(!total.empty() && !lap.empty());
-        // Once more, now with the ghost of the first race. The same driver has the same time.
+        // Once more, now with the ghost of the first race, and by day. The same driver has the same time.
         p.gap = 0;
         p.choose("Race again");
+        p.tap("escape");
+        for (int n = 0; n < 4 && p.chosen() != "Time and weather"; ++n) p.tap("down");
+        p.tap("right");
+        assert(p.last.light == Light::Day);
+        p.tap("escape");
         p.look(.5);
         bool ghost = false;
         for (const auto &thing : p.last.scene.things) ghost |= thing.car >= 0 && thing.id != car_name(0);
@@ -228,7 +287,7 @@ int main(int, char **words) {
         p.choose("Standard", "down");
         p.choose("Race");
         p.look(.5);
-        assert(p.game.racing() && p.last.huds[0].cars == 6 && p.last.light == Light::Day);
+        assert(p.game.racing() && p.last.huds[0].cars == 6 && p.last.light == Light::Day && !p.game.race()->options().arcade);
         // Once somebody gives up. That is the last place.
         if (race == 3) p.tap("escape"), p.choose("Exit", "down");
         else p.drive(400), p.look(5), assert(p.page().screen == "result" && !p.page().table->rows.empty()), p.choose("Continue");
@@ -254,7 +313,7 @@ int main(int, char **words) {
     p.choose("Kino");
     p.look(.5);
     assert(p.game.racing() && p.last.scene.sights.size() == 2 && p.last.huds.size() == 2 && p.last.labels[0] == car_name(1));
-    assert(p.last.huds[0].name == "MAX" && p.last.huds[1].name == "EVA" && p.last.huds[1].player == 2);
+    assert(p.last.huds[0].name == "MAX" && p.last.huds[1].name == "EVA" && p.last.huds[1].player == 2 && !p.game.race()->options().arcade);
     p.tap("f1");
     assert(p.last.scene.sights[0].view == View::Inside && p.last.scene.sights[1].view == View::Inside);
     p.gap = 0;

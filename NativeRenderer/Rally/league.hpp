@@ -10,7 +10,9 @@
 
 namespace rally {
 
-enum class Light { Day, Night, Fog };
+enum class Light { Day, Night, Fog, Count };
+/// In the words of the game, for say().
+constexpr const char* name_of(Light light) { return light == Light::Night ? "Night" : light == Light::Fog ? "Fog" : "Day"; }
 
 /// The courses come in the order of the menus, one more in each league.
 struct LeagueRules {

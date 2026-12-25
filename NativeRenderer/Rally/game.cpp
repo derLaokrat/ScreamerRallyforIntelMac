@@ -22,6 +22,7 @@ constexpr double kMovingSpeed = 0.33;               // rounds a second of what m
 constexpr int kUsualDistance = 1;                   // of a race against the clock: three laps
 constexpr int kWonMusic = 6, kMenuMusic = 3, kMusic[] = {3, 7, 5, 8, 2, 4, 9};     // by the numbers of the courses
 constexpr size_t kGrid = 6;
+constexpr int kHall = 6;                            // the stadium. Its lamps are always on
 constexpr const char* kPlaces[] = {"1st", "2nd", "3rd", "4th", "5th", "6th"};
 constexpr const char* kViews[] = {"", "External", "In-car", "Back", "Bonnet", "", "Near"};
 constexpr const char* kEngines[] = {"motrail", "skendell", "kino", "sonell", "shield"};
@@ -155,8 +156,11 @@ void Game::follow(const Wish& wish) {
 
 std::vector<Game::Choice> Game::choices() const {
     if (phase_ == Phase::Pause) {
-        if (kind_ == Kind::League) return {Choice::Resume, Choice::Exit};      // there is no second try
-        return {Choice::Resume, Choice::Restart, Choice::Exit};
+        std::vector<Choice> all{Choice::Resume};
+        if (kind_ != Kind::League) all.push_back(Choice::Restart);             // there is no second try
+        if (course_number_ != kHall) all.push_back(Choice::Weather);
+        all.push_back(Choice::Exit);
+        return all;
     }
     if (kind_ == Kind::League) return {Choice::Continue, Choice::Replay};
     if (kind_ == Kind::Arcade) return {Choice::Again, Choice::Replay, Choice::Exit};
@@ -164,9 +168,10 @@ std::vector<Game::Choice> Game::choices() const {
 }
 
 std::vector<MenuHud::Row> Game::choice_rows() const {
-    static constexpr std::array<const char*, 6> kNames{"Resume", "Restart", "Race again", "Continue", "Replay", "Exit"};
+    static constexpr std::array<const char*, 7> kNames{"Resume", "Restart", "Race again", "Continue", "Replay", "Exit", "Time and weather"};
     std::vector<MenuHud::Row> rows;
-    for (const Choice choice : choices()) rows.push_back({say(kNames[size_t(choice)]), "", false});
+    for (const Choice choice : choices())
+        rows.push_back({say(kNames[size_t(choice)]), choice == Choice::Weather ? say(name_of(light_)) : "", false});
     return rows;
 }
 
@@ -176,10 +181,18 @@ void Game::choose(int way) {
     choice_ = next;
 }
 
+void Game::change_light(int way) {
+    constexpr int count = int(Light::Count);
+    light_ = Light((int(light_) + way + count) % count);
+    if (kind_ != Kind::League) wished_ = light_;    // a league goes on as it has drawn its races
+    mixer_.click("move");
+}
+
 void Game::press_pause(Key key) {
     if (key == Key::Up || key == Key::Down) return choose(key == Key::Up ? -1 : 1);
-    if (key != Key::Enter && key != Key::Escape) return;
     const Choice choice = key == Key::Escape ? Choice::Resume : choices()[size_t(choice_)];
+    if (choice == Choice::Weather && (key == Key::Left || key == Key::Right || key == Key::Enter)) return change_light(key == Key::Left ? -1 : 1);
+    if (key != Key::Enter && key != Key::Escape) return;
     if (choice == Choice::Resume) {
         mixer_.click("back");
         phase_ = Phase::Driving;
@@ -272,7 +285,8 @@ void Game::begin(int laps) {
     }
     Race::Options options;
     options.players = menus_.drivers();
-    options.opponents = opponents(options.players);
+    options.opponents = opponents(options.players.front().model);
+    options.arcade = kind_ == Kind::Arcade;
     options.laps = laps;
     options.demo = autopilot_;
     options.damages = saved_.setting(Saved::Damages) == 1;
@@ -280,6 +294,7 @@ void Game::begin(int laps) {
     options.level = menus_.league() ? menus_.league()->rules().level : Level(2 - saved_.setting(Saved::Opponents));
     const bool with_ghost = laps > 0 && saved_.setting(Saved::GhostCar) == 0 && !ghost_.poses.empty();
     race_ = std::make_unique<Race>(*course_, garage_, options, records, with_ghost ? &ghost_ : nullptr);
+    light_ = course_number_ == kHall ? Light::Day : menus_.league() ? menus_.league()->light() : wished_;
     before_ = records;
     driven_.clear();
     ++race_number_;
@@ -290,19 +305,18 @@ void Game::begin(int laps) {
     fresh_ = true;
 }
 
-/// The cars take turns, all but those of the players. The fifth one drives in the last league, and
-/// among professionals once the player has it as well.
-std::vector<int> Game::opponents(const std::vector<Driver>& players) const {
+/// The cars take turns, all but the player's. The fifth one drives in the last league, and among
+/// professionals once the player has it as well. The second player takes the place of the first one of them.
+std::vector<int> Game::opponents(int own) const {
     if (kind_ == Kind::TimeAttack || (kind_ == Kind::Duel && saved_.setting(Saved::TwoPlayerOpponents) == 0)) return {};
-    const auto taken = [&](int model) { return std::any_of(players.begin(), players.end(), [&](const Driver& d) { return d.model == model; }); };
     const int kinds = kind_ == Kind::League && menus_.league()->number() == 3 ? 5 : 4;
-    std::vector<int> others;
-    for (int next = players.front().model; players.size() + others.size() < kGrid;) {
-        do next = (next + 1) % kinds;
-        while (taken(next));
-        others.push_back(next);
+    std::vector<int> others{(own + 1) % 4};
+    while (others.size() < kGrid - 1) {
+        const int next = (others.back() + 1) % kinds;
+        others.push_back(next == own ? (next + 1) % kinds : next);
     }
-    if (kind_ == Kind::Arcade && saved_.cars_open() > 4 && saved_.setting(Saved::Opponents) == 2) others.back() = 4;
+    if (kind_ != Kind::League && saved_.cars_open() > 4 && saved_.setting(Saved::Opponents) == 2) others.back() = 4;
+    if (kind_ == Kind::Duel) others.erase(others.begin());
     return others;
 }
 
@@ -455,7 +469,7 @@ void Game::show(double at) {
         p.race = race_number_;
         p.scene = scene_of(race, mirror_);
         p.clock = race.clock();
-        if (menus_.league()) p.light = menus_.league()->light();
+        p.light = light_;
         const double rounds = p.clock * kMovingSpeed;
         p.moving = uint16_t((rounds - std::floor(rounds)) * 65535);
         const size_t players = race.players().size();
@@ -521,7 +535,7 @@ void Game::calm(RaceHud::Values& v) {
 MenuHud::Values Game::loading_page() const {
     MenuHud::Values v;
     v.screen = "loading", v.title = say(course_name(course_number_)), v.over = say("Loading");
-    v.track = course_number_, v.night = false;
+    v.track = course_number_, v.night = light_ == Light::Night;
     return v;
 }
 
@@ -529,8 +543,9 @@ MenuHud::Values Game::pause_page() const {
     MenuHud::Values v;
     v.screen = "pause", v.title = say("Pause");
     v.rows = choice_rows();
-    v.selected = choice_, v.track = course_number_, v.night = false;
-    v.hints = {{kUpDown, say("Choose")}, {kEnter, say("Select")}};
+    v.selected = choice_, v.track = course_number_, v.night = light_ == Light::Night;
+    const bool weather = choices()[size_t(choice_)] == Choice::Weather;
+    v.hints = {{kUpDown, say("Choose")}, weather ? MenuHud::Hint{kLeftRight, say("Change")} : MenuHud::Hint{kEnter, say("Select")}};
     return v;
 }
 

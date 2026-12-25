@@ -253,7 +253,8 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         page.quads=s.p.finish();page.targets=std::move(s.targets);return page;
     }
     if(pause){
-        const float step=82,wide=520,tall=v.rows.size()*step+24,top=.5f*(h-tall)+40;
+        const bool values=std::any_of(v.rows.begin(),v.rows.end(),[](const Row &r){return !r.value.empty();});
+        const float step=82,wide=values?700:520,tall=v.rows.size()*step+24,top=.5f*(h-tall)+40;
         s.box(-4,-4,w+8,h+8,0,ink(.50f));
         s.text(.5f*w,top-44,v.title,Title,white(),.5f);
         s.list(v.rows,v.selected,v.at,.5f*(w-wide),top,wide,step);

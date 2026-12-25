@@ -119,7 +119,7 @@ struct RaceInstruments {
     struct View {
         double speed=0,engine=0;
         double laurel=0,arrival=0;          // how far the wreaths have grown: beside the place, and at the finish
-        bool leaderSeen=false;float leaderX=0,leaderY=0;    // the car to look out for, in pixels
+        float leaderSeen=0,leaderX=0,leaderY=0;             // the car to look out for: how well it can be seen, and where, in pixels
     };
     std::array<View,2> views;
     double last=0;

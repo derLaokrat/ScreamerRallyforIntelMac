@@ -40,6 +40,21 @@ Original landscape painting for a wraparound racing game panorama texture asset.
 
 Original 2:1 wide horizontal game texture, a completely frontal orthographic panoramic view of the opposite spectator stands at a night motorsports stadium. A continuous massive wall of deep charcoal steel roof trusses and corrugated dark roofing fills the top 40 percent, bright white arrays of stadium floodlights and steel supports over the middle, a densely packed grandstand with an expanse of thousands of tiny colorful seated fans below in the bottom 45 percent. Subtle warm amber and navy highlights. Punchy sophisticated hand-painted 1990s racing game realism with very fine details. Tiling horizontally with matching edges. No sky, track, ground, field, cars, advertising, logos, banners, words, frames or margins.
 
+## The stadium
+
+`hall-*` build the hall around the stadium (`RallyHall.hpp`). The owner of this fork had them made by an image model (ChatGPT) from flat templates that a program of this project had drawn: two stands with all their rows, a roof, a wall. A program then cut them apart.
+
+- `hall-people-1` and `hall-people-2`: the rows of both stands, seventeen each, a strip for every row with its people cut out of the picture. The renderer shuffles the strips, so that no two stands look alike.
+- `hall-ribs`, `hall-truss`, `hall-lamps`, `hall-flood`: the inside of the roof, its girders, and the lamps.
+- `hall-panels`, `hall-concrete`, `hall-boxes`, `hall-band`, `hall-screen`, `hall-rail`: walls, boxes, the band of light, the screens and the railings.
+
+## Dust and snow
+
+`dust-*` fly behind the wheels (`RallyDust.hpp`). They come from four sheets of the same kind, made by the same model from templates of this project: clouds of dust and of powder snow on black, where bright means dense, clods of earth on green, and lumps of snow on black.
+
+- `dust-clouds`: nine clouds of dust, then nine of snow, each centered and without an edge.
+- `dust-clods`: sixteen clods of earth, then sixteen lumps of snow, cut out. The game gives all of them the color of the ground they come from.
+
 ## Charts
 
 The materials of some surfaces and the finer pictures of the Chinese course are made from these at the start (`RallyScenery.inc`). All of them were generated from the text prompts below.

@@ -16,9 +16,11 @@ static SkyArt skyArt(int track,bool night) {
 
 struct Course {
     int track=-1;
-    id<MTLBuffer> vertices=nil,indices=nil;
+    id<MTLBuffer> vertices=nil,indices=nil,layers=nil;
     std::vector<Batch> batches;
     std::vector<id<MTLTexture>> pictures;
+    id<MTLTexture> people=nil;                                  // on the stands of the stadium, a row in each layer
+    DustPictures dust;
     std::vector<RallyGrain> grains;
     std::array<Sky,2> skies;                                    // by day, by night
     std::array<std::vector<id<MTLTexture>>,2> surroundings;     // what paint and windows reflect: outdoors first, then lamps and tunnels
@@ -39,6 +41,15 @@ static std::pair<double,double> levelShare(const Batch &b,const Mesh &mesh) {
     return {level,total};
 }
 
+// What lies on something else in the same plane (RallyLayers.hpp), computed beside the rest. The mesh has to stay until then.
+static std::future<std::vector<float>> surfaceLayers(const std::vector<Batch> &batches,const Mesh &mesh) {
+    std::vector<RallyLayers::Range> ranges;
+    for(const Batch &b:batches)if(!b.land && b.placements.empty())ranges.push_back({b.first,b.count,b.doubleSided});
+    return std::async(std::launch::async,[&mesh,ranges=std::move(ranges)]{
+        return RallyLayers::find(&mesh.vertices.data()->x,sizeof(Vertex)/sizeof(float),mesh.vertices.size(),mesh.indices.data(),ranges);
+    });
+}
+
 // Original frames of a moving thing, some of them mirrored.
 static std::vector<float4x4> placementFrames(NSArray *frames) {
     std::vector<float4x4> result;
@@ -57,6 +68,31 @@ static std::vector<float4x4> placementFrames(NSArray *frames) {
     return result;
 }
 
+// ---- the hall around the stadium (RallyHall.hpp)
+static constexpr int stadium=6;
+static NSString *hallPicture(int look) {
+    static NSString *const names[]={@"hall-boxes.jpg",@"hall-panels.jpg",@"hall-concrete.jpg",@"hall-lamps.jpg",@"hall-ribs.jpg",@"hall-band.jpg",@"hall-truss.png",@"hall-flood.png",@"hall-screen.jpg",@"hall-rail.png"};
+    static_assert(std::size(names)==RallyHall::Looks-1,"Everything but the stands has a picture");
+    return names[look-1];
+}
+// Its corners and triangles join those of the course.
+static std::vector<Batch> joinHall(Mesh &mesh,NSUInteger pictures) {
+    static_assert(sizeof(RallyHall::Corner)==sizeof(Vertex),"The hall has the same corners as a course");
+    const RallyHall::Hall hall=RallyHall::build();
+    const auto first=(uint32_t)mesh.vertices.size();
+    for(const auto &c:hall.corners)mesh.vertices.push_back({c.x,c.y,c.z,c.u,c.v,c.r,c.g,c.b,c.a});
+    std::vector<Batch> batches;
+    for(int look=0;look<RallyHall::Looks;look++){
+        Batch b;
+        b.first=(uint32_t)mesh.indices.size();b.count=(uint32_t)hall.faces[(size_t)look].size();
+        for(uint32_t n:hall.faces[(size_t)look])mesh.indices.push_back(first+n);
+        b.tiled=true;b.stand=look==RallyHall::Stand;
+        b.alphaTest=b.stand || look==RallyHall::Truss || look==RallyHall::Flood || look==RallyHall::Rail?.5f:0;
+        if(!b.stand)b.texture=(NSInteger)pictures+look-1;
+        batches.push_back(std::move(b));
+    }
+    return batches;
+}
 static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommandQueue> queue,id<MTLLibrary> library) {
     const double began=nowSeconds();
     auto course=std::make_shared<Course>();
@@ -66,7 +102,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     NSString *folder=[root stringByAppendingPathComponent:[NSString stringWithFormat:@"course-%d",track]];
     NSDictionary *about=jsonFile([folder stringByAppendingPathComponent:@"scene.json"]);
     if(integerField(about[@"course"][@"track"],0,6)!=track)throw std::runtime_error("Another course than expected");
-    const Mesh mesh=meshFromFolder(folder);
+    Mesh mesh=meshFromFolder(folder);
     NSArray *pictures=about[@"textures"];
     if(![pictures isKindOfClass:NSArray.class])throw std::runtime_error("A course without pictures");
     for(NSDictionary *j in about[@"batches"]){
@@ -83,9 +119,12 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     if(course->batches.empty())throw std::runtime_error("An empty course");
     for(NSArray *point in about[@"line"])course->line.push_back(vector3(point));
     course->middle=(mesh.low+mesh.high)*.5f;course->reach=std::max(simd_length(mesh.high-mesh.low)*.5f,1.f);
+    std::vector<Batch> hall;
+    if(track==stadium)hall=joinHall(mesh,pictures.count);
     course->vertices=meshBuffer(mesh.vertices,device);course->indices=meshBuffer(mesh.indices,device);
     course->grains=rallyGrains(track,pictures,course->batches,loader);
-    auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data());
+    auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
+    auto layers=surfaceLayers(course->batches,mesh);
 
     // ---- pictures: those of the library, enlarged where there is a pack, and refined
     course->pictures=libraryPictures(pictures,folder,device,loader);
@@ -108,6 +147,15 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     const auto fine=refinePictures(requests,track,queue,library,loader);
     for(size_t n=0;n<places.size();n++){course->pictures[(size_t)places[n]]=fine[n];course->enlarged+=requests[n].colors!=nil;}
 
+    if(!hall.empty()){
+        for(int look=1;look<RallyHall::Looks;look++){
+            course->pictures.push_back(rallyArt(hallPicture(look),loader));
+            if(!course->pictures.back())throw std::runtime_error("A picture of the hall is missing");
+        }
+        course->people=pictureStack(@[@"hall-people-1.png",@"hall-people-2.png"],1,RallyHall::rows,queue,loader);
+        for(Batch &b:hall){course->triangles+=b.count/3;course->batches.push_back(std::move(b));}
+    }
+
     // ---- what goes with it
     for(int night=0;night<2;night++){
         const SkyArt art=skyArt(track,night);
@@ -120,13 +168,16 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
         for(NSInteger frame:framesFromJSON(environment[@"frames"],all.size()))course->surroundings[(size_t)night].push_back(all[(size_t)frame]);
         if(course->surroundings[(size_t)night].empty())throw std::runtime_error("A course without surroundings");
     }
-    static NSDictionary<NSString *,NSString *> *effects=@{@"asmoke":@"smoke",@"a2smoke":@"smoke",@"aztri":@"mark",@"az1tri":@"mark",@"ashadow":@"shadow"};
+    static const DustPictures dust=dustPictures(queue,loader);     // the same on all courses
+    course->dust=dust;
+    static NSDictionary<NSString *,NSString *> *effects=@{@"aztri":@"mark",@"ashadow":@"shadow"};
     for(NSString *name in effects){
         auto model=loadModel([root stringByAppendingPathComponent:[NSString stringWithFormat:@"effects/%d/%@",track,name]],effects[name],queue,loader);
         refineEffects(*model,track,queue,library,loader);
         course->effects[name.UTF8String]=model;
     }
     rallyShade(course->grains,ground.get(),device);
+    course->layers=meshBuffer(layers.get(),device);
     course->took=(nowSeconds()-began)*1000;
     return course;
 }

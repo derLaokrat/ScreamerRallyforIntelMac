@@ -188,7 +188,7 @@ void steer(Car& car, const Step& step);
 /// Follows the car along the line. Returns 1 or -1 when it passed the start, else 0.
 int measure_progress(Car& car, const Step& step);
 /// The computer at the wheel of one of the cars. `race_clock` counts from the start of the countdown.
-void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& step, float race_clock, bool careful);
+void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& step, float race_clock, bool bold);
 
 // Parts of a step.
 /// A corner that hits hard breaks something. `sideways`: 0 the side takes it all ... 1 the corner does.

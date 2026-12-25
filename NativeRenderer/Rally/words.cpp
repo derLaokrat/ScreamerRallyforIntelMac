@@ -36,7 +36,7 @@ const std::map<std::string, std::string>& words() {
         {"Setup", "Abstimmung"}, {"Show", "Anzeigen"}, {"Snow", "Schnee"}, {"Stadium", "Stadion"},
         {"Standings", "Zwischenstand"},
         {"Starting", "Startet"}, {"Surface", "Untergrund"}, {"Sweden", "Schweden"}, {"Take over", "Übernehmen"},
-        {"Time attack", "Zeitfahren"}, {"Tire pressure", "Reifendruck"}, {"Tire type", "Reifenart"},
+        {"Time and weather", "Tageszeit/Wetter"}, {"Time attack", "Zeitfahren"}, {"Tire pressure", "Reifendruck"}, {"Tire type", "Reifenart"},
         {"Top speed", "Spitze"}, {"Total time", "Gesamtzeit"}, {"Track", "Strecke"}, {"Transmission", "Getriebe"},
         {"Two cars on a split screen", "Zwei Autos auf geteiltem Bildschirm"}, {"Two players", "Zu zweit"},
         {"Type", "Tippen"}, {"Yes", "Ja"}, {"Your name", "Dein Name"}, {"asphalt", "Asphalt"}, {"dirt", "Erde"},

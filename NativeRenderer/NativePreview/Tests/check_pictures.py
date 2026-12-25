@@ -33,11 +33,13 @@ CASES = {
     'leagues': ('left enter', 'leagues', False), 'league-race': ('left enter enter', 'league_race', False), 'league-leave': ('left enter enter escape', 'league_race', False),
     'name-2': ('right enter enter', 'name', False), 'car-2': ('right enter enter enter enter down', 'garage', False),
     'race': (AUTO + CLOCK + GO, None, True), 'race-large': (AUTO + CLOCK + GO, None, True, '--width', '3840', '--height', '2160'),
-    'night': (AUTO + CLOCK + GO, None, True, '--light', 'night'), 'fog': (AUTO + CLOCK + GO, None, True, '--light', 'fog'),
-    'bonnet': (AUTO + CLOCK + 'f2 ' + GO, None, True), 'cockpit-night': (AUTO + CLOCK + 'f1 ' + GO, None, True, '--light', 'night'),
+    'night': (AUTO + 'night ' + CLOCK + GO, None, True), 'fog': (AUTO + 'fog ' + CLOCK + GO, None, True),
+    'bonnet': (AUTO + CLOCK + 'f2 ' + GO, None, True), 'cockpit-night': (AUTO + 'night ' + CLOCK + 'f1 ' + GO, None, True),
     'mirror': (AUTO + ARCADE + 'm f3 ' + GO, None, True), 'beside': (AUTO + ARCADE + 'f9 ' + GO, None, True), 'free': (AUTO + 'enter ' * 4 + 'right enter ' + GO * 2, None, True),
-    'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'wales': (AUTO + 'enter ' + 'right ' * 5 + 'enter ' * 4 + GO, None, True), 'stadium-night': (AUTO + 'enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True, '--light', 'night'),
+    'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'wales': (AUTO + 'enter ' + 'right ' * 5 + 'enter ' * 4 + GO, None, True), 'stadium-night': (AUTO + 'night enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True),
     'arcade': (AUTO + ARCADE + GO, None, True), 'pause': (AUTO + ARCADE + 'm ' + GO + 'escape', 'pause', True), 'keys': (CLOCK + '. . +up . . +left . -left . . .', None, True),
+    # The pause offers other weather: from day to night, and from there to fog.
+    'weather-night': (AUTO + CLOCK + GO + 'escape down down right . . . .', 'pause', True), 'weather-fog': (AUTO + CLOCK + GO + 'escape down down right right . . . .', 'pause', True),
     # A click on a card, two on a course, one on the car that is there already.
     'mouse': (AUTO + '@.135,.55 . @.246,.844 . @.246,.844 . @.145,.844 ' + GO, None, True),
     'finish': (AUTO + ARCADE + '?finish', 'finish', True), 'result': (AUTO + ARCADE + '?result', 'result', True), 'replay': (AUTO + ARCADE + '?result right enter ' + GO, None, True),
@@ -45,7 +47,7 @@ CASES = {
     'league': (AUTO + LEAGUE + GO, None, True), 'league-pause': (AUTO + LEAGUE + GO + 'escape', 'pause', True), 'league-result': (AUTO + LEAGUE + '?result', 'result', True),
     'standings': (AUTO + LEAGUE + '?result enter', 'league_report', False),
     'league-end': (AUTO + LEAGUE + ('?result enter enter ' + 'enter ' * 4) * 3 + '?result enter enter', 'league_report', False),
-    'two': (AUTO + TWO + GO, None, True), 'two-night': (AUTO + TWO + 'f1 ' + GO, None, True, '--light', 'night'), 'two-pause': (AUTO + TWO + GO + 'escape', 'pause', True),
+    'two': (AUTO + TWO + GO, None, True), 'two-night': (AUTO + 'night ' + TWO + 'f1 ' + GO, None, True), 'two-pause': (AUTO + TWO + GO + 'escape', 'pause', True),
     'two-result': (AUTO + TWO + '?result', 'result', True),
 }
 QUICK = ('main', 'car', 'trial', 'race', 'arcade', 'pause', 'two', 'mouse')

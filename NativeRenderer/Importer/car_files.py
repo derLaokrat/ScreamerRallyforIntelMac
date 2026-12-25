@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""The cars of Screamer Rally with their dust, shadows and tire marks, read from the files of the game.
+"""The cars of Screamer Rally with their shadows and splinters, read from the files of the game.
 
 Every model stands for itself: its corners, its surfaces with the part of the car
 that they move with, and its pictures. The app loads all of them once. A race
@@ -14,21 +14,8 @@ from original_3dfx import RawAssets, archive_entry, require, rgb565, write_array
 CARS = 5
 FLAT, ENVIRONMENT = 2, 5
 WHEEL_FACES = frozenset(('flx', 'frx', 'blx', 'brx'))
-# What moves in a race besides the cars: the file of its model, and what it is for the app.
-EFFECTS = {'asmoke': 'smoke', 'a2smoke': 'smoke', 'aztri': 'mark', 'az1tri': 'mark', 'ashadow': 'shadow'}
-
-
-def dust_colors(game_root, track):
-    """Two kinds of dust, as the text file of a course gives them, with four bits for each part."""
-    text = archive_entry(Path(game_root) / f'DATA/MAP{track+1}.DAT', f'MAP{track+1}DAT.DTR')[0].decode('latin-1').splitlines()
-    colors = []
-    for name in ('* asmoke (rgb)', '* a2smoke'):
-        line = next((n for n, row in enumerate(text) if row.strip().lower() == name), None)
-        require(line is not None and line+1 < len(text), 'The dust of a course has no color')
-        parts = [int(word[1:]) for word in text[line+1].split()[:3]]
-        require(len(parts) == 3 and all(0 <= part <= 255 for part in parts), 'The dust of a course has an unknown color')
-        colors.append(sum((part >> 4) << shift for part, shift in zip(parts, (8, 4, 0))))
-    return (*colors, 0)
+# What moves in a race besides the cars: a splinter from a wall, and the shadow of a car. The app makes its own dust.
+EFFECTS = ('aztri', 'ashadow')
 
 
 class Pieces:
@@ -95,12 +82,11 @@ def export_car(game_root, car, night, output):
 
 
 def export_effects(game_root, track, output):
-    """Dust, shadows and marks in the colors of a course."""
-    archive, colors = Path(game_root) / f'GFX/MAP{track+1}2.DAT', dust_colors(game_root, track)
+    archive = Path(game_root) / f'GFX/MAP{track+1}2.DAT'
     pictures, palettes = (archive_entry(archive, f'MISC.{kind}')[0] for kind in ('MLB', 'HIC'))
     for name in EFFECTS:
         model, _ = archive_entry(archive, f'{name.upper()}.3DX')
-        Pieces(RawAssets(model, pictures, palettes, Path(output) / name, single_model=True, special_colors=colors)).write(Path(output) / name)
+        Pieces(RawAssets(model, pictures, palettes, Path(output) / name, single_model=True)).write(Path(output) / name)
 
 
 def export_environment(game_root, track, night, output):

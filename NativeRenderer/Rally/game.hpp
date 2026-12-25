@@ -63,6 +63,8 @@ class Game {
     bool take_farewell() { return std::exchange(farewell_, false); }
     /// For tests and pictures: the computer drives for the players, from the next race on.
     void autopilot(bool on) { autopilot_ = on; }
+    /// The light of all races that nobody else decides on.
+    void wish(Light light) { wished_ = light; }
     /// The words are others now.
     void refresh() { fresh_ = true; }
 
@@ -74,14 +76,14 @@ class Game {
 
  private:
     enum class Phase { Pages, Loading, Driving, Pause, Finish, Result, Replay };
-    enum class Choice { Resume, Restart, Again, Continue, Replay, Exit };
+    enum class Choice { Resume, Restart, Again, Continue, Replay, Exit, Weather };
 
     void press(Key key, char letter = 0);
     void follow(const Wish& wish);
     void press_pause(Key key);
     void press_result(Key key);
     void begin(int laps);
-    std::vector<int> opponents(const std::vector<Driver>& players) const;
+    std::vector<int> opponents(int own) const;
     void leave();
     void end_race();
     void start_engines();
@@ -91,6 +93,8 @@ class Game {
     std::vector<Choice> choices() const;
     std::vector<MenuHud::Row> choice_rows() const;
     void choose(int way);
+    /// Day, night or fog. Only the eye minds: all three are driven the same.
+    void change_light(int way);
     /// The race on the screen.
     const Race& seen() const { return replay_ ? *replay_ : *race_; }
     std::vector<int> order(bool given_up) const;
@@ -135,6 +139,7 @@ class Game {
     int race_number_ = 0, laps_ = 3, distance_ = 1, reached_ = -1;
     Kind kind_ = Kind::TimeAttack;
 
+    Light light_ = Light::Day, wished_ = Light::Day; // of this race, and of all races whose light nobody else decides on
     bool mirror_ = false;
     View view_ = View::Behind;
     int choice_ = 0;                                // on the pages over a race

@@ -207,13 +207,9 @@ def car(folder, number, night):
 
 
 def effects(folder):
-    for name in ('asmoke', 'a2smoke', 'aztri', 'az1tri', 'ashadow'):
+    for name in ('aztri', 'ashadow'):
         mesh = Mesh(folder / name)
-        if 'smoke' in name:
-            cloud = [mesh.texture(f'smoke{n}', (64, 64), lambda x, y, n=n: (210, 200, 180, max(0, 200 - n * 40 - int(7 * math.hypot(x - 31.5, y - 31.5))))) for n in range(4)]
-            mesh.quad([(-150, -150, 0), (150, -150, 0), (150, 150, 0), (-150, 150, 0)], (0, 0, 1))
-            mesh.batch(0, part_slot=0, texture=cloud[0], animation_textures=cloud, blend=True, blend_mode='alpha', source_material_type=288)
-        elif 'shadow' in name:
+        if 'shadow' in name:
             mesh.quad([(-330, 6, 760), (330, 6, 760), (330, 6, -760), (-330, 6, -760)])
             mesh.batch(0, part_slot=0, texture=mesh.texture('shadow', (64, 64), lambda x, y: (0, 0, 0, 130)), blend=True, blend_mode='alpha', source_material_type=288)
         else:
@@ -248,8 +244,8 @@ def drive(folder, track, half=3000):
         onward = math.dist((x, z), line[further][:2]) / 2
         ways.append((1, x, z, 0, further, x, z, 0, round(x + onward * math.sin(heading)), round(z - onward * math.cos(heading)), 0, 0, 0, 0))
     bends = [value for node, far in zip(ways, drive_files.distances(ways)) for value in (*node[5:7], *node[8:10], node[3], far)]
-    # Asphalt, and dirt that raises dust: grip on three kinds of tyres, roughness, dust, its spread, two sounds.
-    kinds = struct.pack('<3f6i', 1.4, 1.3, 1.2, 0, 1, 63, 0, 1, 0) + struct.pack('<3f6i', 1.2, 1.6, 1.5, 2, 5, 63, 0, 3, 0)
+    # Asphalt, and dirt that raises dust: grip on three kinds of tyres, roughness, dust, its spread, two sounds, a color.
+    kinds = struct.pack('<3f5iI', 1.4, 1.3, 1.2, 0, 1, 63, 0, 1, 0x505050) + struct.pack('<3f5iI', 1.2, 1.6, 1.5, 2, 5, 63, 0, 3, 0x8a7046)
     stands = b''.join(struct.pack('<6fif', x, 900, -4000 - 6000 * n, 0, 0, 0, 0, 0) for n, x in enumerate((1800, -1800) * 4))
     drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), *road.lists(),
                       (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),

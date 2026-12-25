@@ -186,12 +186,7 @@ static std::vector<id<MTLTexture>> carPictures(NSArray *items,NSString *folder,i
     return pictures;
 }
 
-// Smoke is a cloud around its wheel, although the original drew it flat. Its
-// front decides what hides it, while the picture stays where it is.
-static float particleDepthBias(BlendMode mode,float3 extent) {
-    return mode==BlendMode::Alpha?std::clamp(std::max(extent.x,extent.y),0.f,600.f):0;
-}
-// Small splinters fly just above the road, shadows and tire marks lie on it.
+// Small splinters fly just above the road, shadows lie on it.
 static float decalDepthBias(NSString *effect,BlendMode mode,float3 extent) {
     return [effect isEqual:@"mark"] && mode==BlendMode::Opaque && simd_reduce_max(extent)<=32?384.f:16.f;
 }
@@ -204,7 +199,7 @@ static std::shared_ptr<Model> finishModel(std::vector<Batch> batches,const Mesh 
     return model;
 }
 
-// effect: smoke, mark or shadow. A car has none.
+// effect: mark or shadow. A car has none.
 static std::shared_ptr<Model> loadModel(NSString *folder,NSString *effect,id<MTLCommandQueue> queue,MTKTextureLoader *loader) {
     NSDictionary *about=jsonFile([folder stringByAppendingPathComponent:@"model.json"]);
     Mesh mesh=meshFromFolder(folder);
@@ -227,10 +222,8 @@ static std::shared_ptr<Model> loadModel(NSString *folder,NSString *effect,id<MTL
             float3 low={INFINITY,INFINITY,INFINITY},high=-low;
             for(size_t n=b.first;n<(size_t)b.first+b.count;n++){const auto &v=mesh.vertices[mesh.indices[n]];low=simd_min(low,(float3){v.x,v.y,v.z});high=simd_max(high,(float3){v.x,v.y,v.z});}
             b.doubleSided=true;
-            if([effect isEqual:@"smoke"])b.layerBias=particleDepthBias(b.blendMode,high-low);
-            else b.decalBias=decalDepthBias(effect,b.blendMode,high-low);
-            b.effect=[effect isEqual:@"smoke"] && b.blendMode==BlendMode::Alpha?PictureRole::Dust:
-                     [effect isEqual:@"shadow"] && b.blendMode==BlendMode::Alpha?PictureRole::Shadow:
+            b.decalBias=decalDepthBias(effect,b.blendMode,high-low);
+            b.effect=[effect isEqual:@"shadow"] && b.blendMode==BlendMode::Alpha?PictureRole::Shadow:
                      [effect isEqual:@"mark"] && b.blendMode==BlendMode::Opaque?PictureRole::Rubber:PictureRole::None;
         }
     }else{
@@ -246,7 +239,7 @@ static std::shared_ptr<Model> loadModel(NSString *folder,NSString *effect,id<MTL
     return model;
 }
 
-// Dust, shadows, tire marks and beams of light. role says which batches these are.
+// Shadows, splinters and beams of light. role says which batches these are.
 static void refineEffects(Model &model,int track,id<MTLCommandQueue> queue,id<MTLLibrary> library,MTKTextureLoader *loader) {
     std::map<NSInteger,PictureRole> roles;
     for(const auto &b:model.batches){

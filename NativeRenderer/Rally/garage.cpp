@@ -53,11 +53,23 @@ Garage Garage::load(const std::string& path) {
     return garage;
 }
 
+/// Sweden, China and Arizona want the tyre for soft ground.
+static int suitable_tyres(const Course& course) {
+    const int track = course.track();
+    return track == 1 || track == 2 || track == 5 ? 2 : 1;
+}
+
+Setup computers_choice(const Model& model, const Course& course) {
+    Setup setup;
+    setup.handling = setup.front_springs = 4;
+    setup.rear_springs = model.all_wheels() ? 4 : 3;
+    setup.pressure = course.best_pressure(suitable_tyres(course));
+    return setup;
+}
+
 CarData prepare(const Model& m, const Setup& setup, const Rules& rules, const Course& course, bool computer, bool automatic) {
     CarData d;
-    const int track = course.track();
-    // Sweden, China and Arizona want the tyre for soft ground.
-    d.tyres = setup.tyres >= 0 ? setup.tyres : track == 1 || track == 2 || track == 5 ? 2 : 1;
+    d.tyres = setup.tyres >= 0 ? setup.tyres : suitable_tyres(course);
     d.max_rpm = m.max_rpm;
     d.gears = m.gears;
     for (int i = 0; i < 5; ++i) d.gear_ratio[i] = rules.gear_ratio[i];

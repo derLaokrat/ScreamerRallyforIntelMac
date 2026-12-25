@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "camera.hpp"
+#include "dust.hpp"
 #include "field.hpp"
 #include "garage.hpp"
 
@@ -54,15 +55,6 @@ enum State : uint32_t {
     kTornFront = 0x800, kTornBack = 0x1000, kTornRight = 0x2000, kTornLeft = 0x4000,
 };
 
-/// A cloud of dust behind a wheel.
-struct Puff {
-    int number = 0;          // no two of a race have the same
-    int kind = 0;            // 1 light, 2 dark
-    double age = 0;          // 0 ... 1
-    Vec3 place;              // in the world, or seen from the car
-    bool with_car = false;   // where the camera is behind it, the dust stays with the car
-};
-
 /// A splinter from a wall.
 struct Spark {
     int number = 0;
@@ -78,12 +70,10 @@ struct Racer {
     Car car;
     Pose pose;
     Times times;
-    std::vector<Puff> puffs;
     bool in_tunnel = false;
     int skid = 0;              // 0 ... 100: how much the tyres scream
     double distance = 0;       // on the way so far, at the end of the last step
     float coast = 0;           // after the finish: seconds until the brakes
-    double dust = 0;           // seconds since the last cloud
 };
 
 struct Happened {
@@ -122,6 +112,7 @@ class Race {
     struct Options {
         std::vector<Driver> players{1};              // one or two
         std::vector<int> opponents;                  // their cars, from the back of the grid to the front
+        bool arcade = true;                          // in all other races the opponents have better cars, and more courage
         int laps = 3;                                // 0: as many as you like
         bool damages = false;
         bool demo = false;                           // the computer drives
@@ -143,11 +134,11 @@ class Race {
     const std::vector<Racer>& racers() const { return racers_; }
     const std::vector<Player>& players() const { return players_; }
     const std::vector<Spark>& sparks() const { return sparks_; }
+    /// Dust, smoke, snow and clods.
+    const std::vector<Grain>& grains() const { return dust_.grains(); }
     const Records& records() const { return records_; }
     const Pose* ghost() const;
     int ghost_model() const { return ghost_ ? ghost_->model : 0; }
-    /// Where a puff of this car is in the world.
-    Vec3 place_of(const Racer& racer, const Puff& puff) const;
     /// Seconds since the countdown began.
     double clock() const { return clock_; }
     bool started() const { return started_; }
@@ -179,7 +170,6 @@ class Race {
     void take_wheel(Racer& racer, const Step& step);
     void listen(size_t player);
     void show(Racer& racer, const Step& step);
-    void raise_dust(Racer& racer, const Step& step);
     void throw_sparks(double force, Vec3 place, Vec3 speed);
     void fly(const Step& step);
     /// Null for those that the computer drives.
@@ -197,9 +187,11 @@ class Race {
     Ghost drive_;
     const Ghost* ghost_;
     std::vector<Spark> sparks_;
+    Dust dust_;
     std::vector<double> first_;                      // when the leader was through with each sector
     double clock_ = 0;
     float beat_ = 0;                                 // the same as the original counts it: the computer drivers go by it
+    float direction_ = 0;                            // of the road, as the last car was told
     bool started_ = false;
     int made_ = 0;
     uint32_t seed_ = 1;

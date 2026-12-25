@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 TESTS = Path(__file__).resolve().parent
-UNITS = ('CarShape', 'FrameMetrics', 'GroundMap', 'SceneScale')
+UNITS = ('CarShape', 'FrameMetrics', 'GroundMap', 'Hall', 'Layers', 'SceneScale')
 
 
 def main():

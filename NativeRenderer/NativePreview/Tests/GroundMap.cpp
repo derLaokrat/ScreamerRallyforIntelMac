@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The map for the shade between walls and ground, tried on an authored course
-// without a Mac: a sloping meadow, a wall across it and a bridge above it.
+// without a Mac: a sloping meadow, a wall across it, a bridge above it and a
+// house with grass on its roof.
 #undef NDEBUG
 #include "../Sources/RallyGround.hpp"
 #include <cassert>
@@ -31,7 +32,10 @@ int main() {
     // A wall over the meadow at x=20000, from one end to the middle, and a bridge high above.
     quad(walls,{20000,slope(20000)-40,0},{20000,slope(20000)+400,0},{20000,slope(20000)+400,15000},{20000,slope(20000)-40,15000});
     quad(walls,{30000,slope(30000)+900,0},{30000,slope(30000)+1300,0},{30000,slope(30000)+1300,30000},{30000,slope(30000)+900,30000});
-    const Map map=build(grounds,walls,1024);
+    quad(grounds,{5000,slope(5000)+1200,20000},{7000,slope(5000)+1200,20000},{7000,slope(5000)+1200,22000},{5000,slope(5000)+1200,22000});
+    quad(walls,{5100,slope(5100)-50,20100},{6900,slope(6900)-50,20100},{6900,slope(5000)+1200,20100},{5100,slope(5000)+1200,20100});
+    const std::vector<Corner> road={{1000,slope(1000),1000},{12000,slope(12000)+30,9000}};
+    const Map map=build(grounds,walls,road,1024);
     assert(!map.empty() && map.width<=1024 && map.height<=1024);
     assert(map.pixels.size()==2*(size_t)map.width*map.height);
     for(float x=500;x<40000;x+=1500)for(float z=500;z<30000;z+=1500)
@@ -45,12 +49,19 @@ int main() {
     assert(read(map,20000,22000).close==0);
     // What does not reach down to the ground casts no shade on it.
     assert(read(map,30000,7000).close==0);
-    // Courses without ground, or with one that has no extent, get no map.
-    assert(build({},walls).empty());
-    assert(build({{{0,5,0},{0,5,0},{0,5,0}}},walls).empty());
+    // A roof is no ground, and the house stands on the meadow below it.
+    assert(read(map,6000,20100).close>.7f);
+    // Far away from the ground there is none: far below everything.
+    const std::vector<Corner> foot={{500,slope(500),500}};
+    const Map corner=build({{{0,slope(0),0},{9000,slope(9000),0},{0,slope(0),9000}}},walls,foot,1024);
+    assert(read(corner,8500,8500).height<slope(0)-900 && std::fabs(read(corner,2000,2000).height-slope(2000))<2);
+    // Courses without ground, without a road on it, or with one that has no extent, get no map.
+    assert(build({},walls,road).empty());
+    assert(build(grounds,walls,{}).empty() && build(grounds,walls,{{1000,90000,1000}}).empty());
+    assert(build({{{0,5,0},{0,5,0},{0,5,0}}},walls,road).empty());
     // A larger course keeps to the size that was asked for.
     for(auto &t:grounds)for(Corner *c:{&t.a,&t.b,&t.c}){c->x*=12;c->z*=12;}
-    const Map large=build(grounds,walls);
+    const Map large=build(grounds,walls,road);
     assert(large.width<=2048 && large.height<=2048 && large.texel>200);
     std::puts("Ground map OK");
 }

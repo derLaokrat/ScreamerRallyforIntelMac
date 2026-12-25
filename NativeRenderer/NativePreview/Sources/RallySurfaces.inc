@@ -103,8 +103,9 @@ static std::vector<RallyGrain> rallyGrains(int track,NSArray *pictures,std::vect
 // Where walls stand on the ground. Reads the triangles at once and draws the
 // map of the course beside the rest of the loading.
 static std::future<RallyGround::Map> rallyGroundMap(const std::vector<RallyGrain> &grains,const std::vector<Batch> &batches,
-                                                    const Vertex *vertices,const uint32_t *indices) {
-    std::vector<RallyGround::Triangle> grounds,walls;
+                                                    const Vertex *vertices,const uint32_t *indices,const std::vector<float3> &line) {
+    std::vector<RallyGround::Triangle> grounds,walls;std::vector<RallyGround::Corner> road;
+    for(const float3 &point:line)road.push_back({point.x,point.y,point.z});
     if(!grains.empty())for(const auto &b:batches){
         if(b.land || b.blend || b.alphaTest || b.reflects || b.texture<0 || !b.placements.empty())continue;
         const Stuff stuff=b.grain<0?Stuff::Plain:grains.at((size_t)b.grain).stuff;
@@ -116,7 +117,7 @@ static std::future<RallyGround::Map> rallyGroundMap(const std::vector<RallyGrain
             if(ground)grounds.push_back(triangle);
         }
     }
-    return std::async(std::launch::async,[grounds=std::move(grounds),walls=std::move(walls)]{return RallyGround::build(grounds,walls);});
+    return std::async(std::launch::async,[grounds=std::move(grounds),walls=std::move(walls),road=std::move(road)]{return RallyGround::build(grounds,walls,road);});
 }
 
 static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &map,id<MTLDevice> device) {
@@ -128,7 +129,7 @@ static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &m
     [above replaceRegion:MTLRegionMake2D(0,0,(NSUInteger)map.width,(NSUInteger)map.height) mipmapLevel:0 withBytes:map.pixels.data() bytesPerRow:(NSUInteger)map.width*4];
     for(auto &grain:grains){
         grain.above=above;
-        grain.look.map=(float4){map.left,map.top,1/(map.texel*map.width),1/(map.texel*map.height)};
-        grain.look.heights=(float4){map.lowest,map.range,1,110};
+        grain.look.map=(float4){map.left,map.top,1/map.texel,std::max(110/map.texel,1.f)};
+        grain.look.heights=(float4){map.lowest,map.range,1,0};
     }
 }

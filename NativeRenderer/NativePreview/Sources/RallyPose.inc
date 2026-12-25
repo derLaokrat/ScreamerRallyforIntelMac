@@ -13,16 +13,16 @@ struct Part {
 };
 struct Pose {
     int car=-1;             // which of the five cars, or
-    std::string effect;     // the name of a model from the course: dust, a shadow, a mark
+    std::string effect;     // the name of a model from the course: a shadow, a splinter
     float3 position={0,0,0};
     simd::quatf rotation;
     float2 reflectionScroll={0,0};
     uint32_t reflectionPhase=0;
     int32_t animation=-1;
     std::vector<Part> parts;
-    bool billboard=false;   // looks at the eye
 };
-struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312,nearZ=128; };
+struct Projection { float width=640,height=480,fx=256,fy=307.2f,cx=319,cy=312; };
+static constexpr float nearest=128;                      // units before the eye where a view begins, as in World.metal
 struct ViewCamera {
     bool valid=false;
     float3 eye={0,0,0};
@@ -50,7 +50,7 @@ public:
     bool empty()const{return seen().empty();}
     bool add(const std::string &id,Pose pose){return own().emplace(id,std::move(pose)).second;}
 };
-struct CameraSample { double t=0;ViewCamera main,rear;Actors things;uint16_t animationClock=0;double gameClock=-1; };
+struct CameraSample { double t=0;ViewCamera main,rear;Actors things;std::shared_ptr<const std::vector<rally::Grain>> grains;uint16_t animationClock=0;double gameClock=-1; };
 
 static float3 vector3(NSArray *a) {
     if(![a isKindOfClass:NSArray.class] || a.count!=3)throw std::runtime_error("Expected three coordinates");
@@ -91,15 +91,6 @@ static Part partFromJSON(NSDictionary *j) {
 }
 
 // ---- between two steps -----------------------------------------------------
-// A cloud of dust looks at the eye.
-static simd::float3x3 billboardRotation(simd::float3x3 camera) {
-    const float pitch=asinf(std::clamp(-camera.columns[1].z,-1.f,1.f));
-    const float heading=atan2f(-camera.columns[0].z,camera.columns[2].z);
-    const float roll=atan2f(camera.columns[1].x,camera.columns[1].y);
-    const auto y=simd_quaternion((float)M_PI-heading,(float3){0,1,0});
-    const auto x=simd_quaternion(-pitch,(float3){1,0,0}),z=simd_quaternion(-roll,(float3){0,0,1});
-    return simd_matrix3x3(simd_mul(simd_mul(y,x),z));
-}
 static float wrapAngle(float v) { return remainderf(v,2.f*(float)M_PI); }
 
 // Separate the axle from the turn about it. The angles of the original can fold

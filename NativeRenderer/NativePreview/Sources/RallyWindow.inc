@@ -112,22 +112,13 @@ static NSString *gameKey(NSEvent *event) {
 @property(nonatomic,strong)NSTask *preparing;               // the courses and cars, the first time
 @end
 @implementation PreviewApp
-// The light of a race: as the game has it, or another one.
-- (void)changeLight:(NSMenuItem *)item {
-    State &s=*self.renderer->state;
-    if(item.tag<0)s.light=std::nullopt;else s.light=(Conditions::Light)item.tag;
-}
 - (void)changeLanguage:(NSMenuItem *)item {
     RaceHud::german=item.tag==1;keepLanguage(places,RaceHud::german);
     [self installMenus];
     if(self.renderer && self.renderer->state->game)self.renderer->state->game->refresh();
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if(item.action==@selector(changeLanguage:)){item.state=(item.tag==1)==RaceHud::german?NSControlStateValueOn:NSControlStateValueOff;return YES;}
-    if(item.action!=@selector(changeLight:))return YES;
-    if(!self.renderer)return NO;
-    const State &s=*self.renderer->state;
-    item.state=(s.light?(NSInteger)*s.light:-1)==item.tag?NSControlStateValueOn:NSControlStateValueOff;
+    if(item.action==@selector(changeLanguage:))item.state=(item.tag==1)==RaceHud::german?NSControlStateValueOn:NSControlStateValueOff;
     return YES;
 }
 - (void)installMenus {
@@ -137,12 +128,6 @@ static NSString *gameKey(NSEvent *event) {
         return root.submenu;
     };
     [add(applicationTitle()) addItemWithTitle:[NSString stringWithFormat:say(@"Quit %@",@"%@ beenden"),applicationTitle()] action:@selector(terminate:) keyEquivalent:@"q"];
-    NSMenu *light=add(say(@"Conditions",@"Licht und Wetter"));
-    NSArray *titles=@[say(@"As the Race Has It",@"Wie im Rennen"),say(@"Day",@"Tag"),say(@"Night",@"Nacht"),say(@"Fog",@"Nebel")];
-    for(NSInteger n=0;n<4;n++){
-        NSMenuItem *item=[light addItemWithTitle:titles[(NSUInteger)n] action:@selector(changeLight:) keyEquivalent:[NSString stringWithFormat:@"%ld",(long)n]];
-        item.target=self;item.tag=n-1;item.keyEquivalentModifierMask=NSEventModifierFlagCommand;
-    }
     NSMenu *language=add(say(@"Language",@"Sprache"));
     for(NSInteger n=0;n<2;n++){
         NSMenuItem *item=[language addItemWithTitle:n?@"Deutsch":@"English" action:@selector(changeLanguage:) keyEquivalent:@""];
