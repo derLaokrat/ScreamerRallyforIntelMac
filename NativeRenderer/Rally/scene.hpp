@@ -21,6 +21,7 @@ struct Part {
     Vec3 place;              // from the car
     Turned turn{};
     bool wheel = false;
+    float spin = 0;          // of a wheel: how far it has turned since the step before
 };
 
 struct Thing {

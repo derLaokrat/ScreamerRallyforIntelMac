@@ -17,7 +17,7 @@ static Pose poseOf(const rally::Thing &thing) {
     pose.position=vectorOf(thing.place);pose.rotation=orientationOf(thing.turn);
     pose.reflectionScroll={thing.scroll_x,thing.scroll_z};pose.reflectionPhase=thing.in_tunnel?0x8000:0;
     pose.animation=thing.animation;pose.billboard=thing.billboard;
-    for(const auto &part:thing.parts)pose.parts.push_back({part.slot,vectorOf(part.place),orientationOf(part.turn),part.wheel});
+    for(const auto &part:thing.parts)pose.parts.push_back({part.slot,vectorOf(part.place),orientationOf(part.turn),part.wheel,0,part.wheel?part.spin:NAN});
     return pose;
 }
 static ViewCamera cameraOf(const rally::Eye &eye,const Projection &lens={}) {

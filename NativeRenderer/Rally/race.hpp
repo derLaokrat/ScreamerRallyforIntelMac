@@ -42,6 +42,7 @@ struct Pose {
     float steer = 0;                                 // the front wheels, for the eye
     float ground = 0, slope = 0, tilt = 0;           // the road below, for the shadow
     std::array<float, kCorners> turn{}, bump{};      // how far a wheel has rolled, and how high it stands
+    std::array<float, kCorners> spin{};              // how far it has rolled in this step: more than half a turn, if need be
     uint32_t state = 0;                              // see State
     float scroll_x = 0, scroll_z = 0;                // of what the paint reflects
     float way = 0;                                   // laps since the start

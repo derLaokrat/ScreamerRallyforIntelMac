@@ -10,6 +10,7 @@ struct Part {
     simd::quatf rotation;
     bool wheel=false;
     float spinRate=0;       // signed radians per unit of forward travel
+    float spun=NAN;         // radians since the step before, where the game says so
 };
 struct Pose {
     int car=-1;             // which of the five cars, or
@@ -157,7 +158,8 @@ static void learnWheelRates(const CameraSample &before,CameraSample &next) {
         const Pose *a=before.things.find(id);
         if(b.car<0 || !a || a->car!=b.car || a->parts.size()!=b.parts.size() || simd_distance(a->position,b.position)>4000.f)continue;
         const float travel=forwardTravel(*a,b);
-        for(size_t n=0;n<b.parts.size();n++)if(b.parts[n].wheel && a->parts[n].wheel)learnWheelRate(a->parts[n],b.parts[n],travel);
+        for(size_t n=0;n<b.parts.size();n++)
+            if(b.parts[n].wheel && a->parts[n].wheel && std::isnan(b.parts[n].spun))learnWheelRate(a->parts[n],b.parts[n],travel);
     }
 }
 static float4x4 matrixAt(simd::quatf rotation,float3 position) {
@@ -175,9 +177,11 @@ static float4x4 partMatrix(const Part &a,const Part &b,float t,float travel) {
         if(std::max(fabsf(from.y),fabsf(to.y))<M_PI/3){
             float3 delta=to-from;
             for(int i=0;i<3;i++)delta[i]=wrapAngle(delta[i]);
-            // Only what was seen before decides about a fast turn. A locked
-            // wheel and a small step never get one that nobody saw.
-            if(a.spinRate!=0 && fabsf(delta.z)>M_PI_2){
+            // The new game says how far a wheel has turned. For the original only
+            // what was seen before decides about a fast turn. A locked wheel and
+            // a small step never get one that nobody saw.
+            if(!std::isnan(b.spun))delta.z+=2.f*(float)M_PI*roundf((b.spun-delta.z)/(2.f*(float)M_PI));
+            else if(a.spinRate!=0 && fabsf(delta.z)>M_PI_2){
                 const float expected=travel*a.spinRate,other=delta.z-copysignf(2.f*(float)M_PI,delta.z);
                 if(fabsf(other-expected)<fabsf(delta.z-expected))delta.z=other;
             }

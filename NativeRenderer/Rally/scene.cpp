@@ -31,12 +31,12 @@ Thing car_thing(const std::string& id, int number, const Model& model, const Pos
     // The body leans on its springs, the wheels follow the road.
     const Turned leaning = turned(pose.lean_pitch, 0, pose.lean_roll);
     for (const Model::Panel& panel : model.body)
-        thing.parts.push_back({panel.part, panel.place + Vec3{0, pose.lift, 0}, leaning, false});
+        thing.parts.push_back({panel.part, panel.place + Vec3{0, pose.lift, 0}, leaning, false, 0});
     for (int i = 0; i < kCorners; ++i) {
         const Vec3 hub{model.hub[i].x, model.hub[i].y - pose.bump[size_t(i)], model.hub[i].z};
         const Turned steered = turned(0, is_front(i) ? pose.steer : 0, 0);
-        thing.parts.push_back({model.axle_part[i], hub, steered, false});
-        thing.parts.push_back({model.wheel_part[i], hub, after(steered, turned(pose.turn[size_t(i)], 0, 0)), true});
+        thing.parts.push_back({model.axle_part[i], hub, steered, false, 0});
+        thing.parts.push_back({model.wheel_part[i], hub, after(steered, turned(pose.turn[size_t(i)], 0, 0)), true, pose.spin[size_t(i)]});
     }
     return thing;
 }

@@ -212,7 +212,8 @@ void Race::show(const Step& step) {
     const double front = data_.drive[kFrontRight] < 0.2f ? road : engine;
     const double rear = data_.drive[kRearRight] < 0.2f ? road : engine;
     for (int i = 0; i < kCorners; ++i) {
-        pose_.turn[size_t(i)] = float(std::remainder(pose_.turn[size_t(i)] - kPi * (is_front(i) ? front : rear), 2 * kPi));
+        pose_.spin[size_t(i)] = float(-kPi * (is_front(i) ? front : rear));
+        pose_.turn[size_t(i)] = float(std::remainder(pose_.turn[size_t(i)] + pose_.spin[size_t(i)], 2 * kPi));
         pose_.bump[size_t(i)] = m.wheel[size_t(i)].bump;
     }
     pose_.state = 0;
