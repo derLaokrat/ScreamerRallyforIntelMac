@@ -9,7 +9,7 @@ import tempfile
 
 
 def main(folder):
-    pictures = sorted(folder.glob('**/picture.png')) + sorted(folder.glob('**/shot-*.png'))[1::3] + sorted(folder.glob('first-start.png'))
+    pictures = sorted(folder.glob('**/picture.png')) + sorted(folder.glob('**/shot-*.png'))[1::3] + sorted(folder.glob('*.png'))
     with tempfile.TemporaryDirectory() as temporary:
         small = Path(temporary) / 'small.jpg'
         for picture in pictures:
