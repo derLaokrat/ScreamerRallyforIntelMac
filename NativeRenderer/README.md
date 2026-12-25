@@ -40,6 +40,6 @@ The view itself can have fewer pixels than the display when a card is short of t
 | `Importer` | the player's own game ([README](Importer/README.md)) |
 | `RallyArtwork` | skies, charts and grains ([where they come from](RallyArtwork/PROMPTS.md)) |
 | `Tools/Engine` | the changes to DOSBox Staging ([README](Tools/Engine/README.md)) |
-| `Tools/Packaging` | from the source to the disk image |
+| `Tools/Packaging` | from the source to the disk image, and a trial of it on any Mac |
 
 `python3 NativeRenderer/run_regressions.py` runs every test that needs neither a Mac nor a file of the game.

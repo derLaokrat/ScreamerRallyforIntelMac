@@ -112,7 +112,7 @@ def check(app):
             raise SystemExit(f'A link leads out of the app: {inside}')
 
 
-def try_out(app, output):
+def try_out(app):
     """The finished app on this Mac: its engine, its Python and its picture."""
     contents = app / 'Contents'
     run(sys.executable, ROOT / 'Tools/Engine/check_engine.py', '--engine', contents / 'MacOS/dosbox')
@@ -158,7 +158,7 @@ def main():
         engine = output / 'engine/build'
     app = build(output, engine / 'dosbox', engine / 'Resources', FRAMEWORK.parents[3])
     if platform.machine() == ARCH:
-        try_out(app, output)
+        try_out(app)
     print(json.dumps({'app': str(app), 'version': VERSION, 'minimum_macos': plistlib.loads((app / 'Contents/Info.plist').read_bytes())['LSMinimumSystemVersion']}))
     print(disk_image(app, output))
 

@@ -11,6 +11,10 @@ on:
         type: choice
         options: [macos-26-intel, macos-15-intel, macos-15, macos-26, macos-14]
         default: macos-26-intel
+      image_of_run:
+        description: Build nothing, only try the disk image of this earlier run (its number)
+        type: string
+        default: ''
   push:
     branches: [intel-rally]
 permissions:
@@ -19,7 +23,7 @@ jobs:
   renderer:
     # A quick look at a change before the whole app is built. Intel Macs are
     # scarce at GitHub, and the disk image is tested on one anyway.
-    if: inputs.renderer_only
+    if: ${{ inputs.renderer_only && !inputs.image_of_run }}
     runs-on: ${{ inputs.machine }}
     timeout-minutes: 45
     steps:
@@ -55,7 +59,7 @@ jobs:
             ${{ runner.temp }}/renderer/**/shot-*.png
             ${{ runner.temp }}/renderer/**/report.json
   disk-image:
-    if: ${{ !inputs.renderer_only }}
+    if: ${{ !inputs.renderer_only && !inputs.image_of_run }}
     # DOSBox Staging builds its own Intel release with this system's tools.
     # The newer kind serves when none of the usual one is free.
     runs-on: ${{ inputs.machine == 'macos-26-intel' && 'macos-26-intel' || 'macos-15-intel' }}
@@ -99,3 +103,26 @@ jobs:
           name: Screamer-Rally-Intel
           path: ${{ runner.temp }}/intel-rally/Screamer-Rally-Intel.dmg
           if-no-files-found: error
+  finished-image:
+    # The very file someone downloads, also on a macOS it was not built with.
+    if: ${{ inputs.image_of_run }}
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_OF_RUN: ${{ inputs.image_of_run }}
+        run: gh run download "$IMAGE_OF_RUN" --repo "$GITHUB_REPOSITORY" --name Screamer-Rally-Intel --dir "$RUNNER_TEMP/image"
+      - name: Try it the way someone gets it
+        run: python3 NativeRenderer/Tools/Packaging/try_image.py "$RUNNER_TEMP/image/Screamer-Rally-Intel.dmg" --output "$RUNNER_TEMP/tried"
+      - name: Add small pictures to the log, for readers who cannot open the archive
+        if: ${{ !cancelled() }}
+        run: python3 NativeRenderer/NativePreview/Tests/print_pictures.py "$RUNNER_TEMP/tried"
