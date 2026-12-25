@@ -8,9 +8,10 @@ for all: a race needs nothing of its course from the running game.
 
 The original has no ground beyond the verges, and much of what stands there hangs
 in the air. A landscape of our own for every course joins the scene here (.land),
-with a list of the trees and people that come down to it, and of trees that grow on
-it besides (.json). All of it is made from the data of the course, so it comes with
-the player's private pack. Without it a course ends where it always did.
+with a list of the plants and people that come down to it and follow its slopes, and
+of trees that grow on it besides (.json). All of it is made from the data of the
+course, so it comes with the player's private pack. Without it a course ends where
+it always did.
 
 The layouts of map and models follow the notes of Rick Barber in
 ScreamerRally-Recomp (GPL-3.0), docs/re/native/world.md and extract.md.
@@ -87,6 +88,52 @@ def read_land(path):
     indices = array('I', chain.from_iterable((a, a+b, a+c) for a, b, c in zip(first, second, third)))
     require(max(indices) < corners, 'A landscape without some of its corners')
     return vertices, indices
+
+
+def uprights(cards):
+    """The planes of upright cut-outs seen from above: a point, the direction, both ends along it, and foot and top.
+    A plane often consists of several cut-outs, so each one says which of them it is, or None."""
+    planes, members = [], []
+    for corners in cards:
+        a, b, c = corners[:3]
+        p, q = [b[n]-a[n] for n in range(3)], [c[n]-a[n] for n in range(3)]
+        x, y, z = p[1]*q[2]-p[2]*q[1], p[2]*q[0]-p[0]*q[2], p[0]*q[1]-p[1]*q[0]
+        flat = math.hypot(x, z)
+        members.append(None)
+        if flat < 1 or abs(y) > .4*flat:
+            continue
+        along, feet = (-z/flat, x/flat), [corner[1] for corner in corners]
+        for number, plane in enumerate(planes):
+            (px, pz), (ux, uz) = plane['at'], plane['along']
+            if abs(ux*along[1]-uz*along[0]) < .06 and abs((a[0]-px)*uz-(a[2]-pz)*ux) < 40:
+                break
+        else:
+            number = len(planes)
+            planes.append({'at': (a[0], a[2]), 'along': along, 'ends': [0., 0.], 'heights': [min(feet), max(feet)]})
+        plane = planes[number]
+        (px, pz), (ux, uz) = plane['at'], plane['along']
+        reached = [(corner[0]-px)*ux+(corner[2]-pz)*uz for corner in corners]
+        plane['ends'] = [min(plane['ends'][0], *reached), max(plane['ends'][1], *reached)]
+        plane['heights'] = [min(plane['heights'][0], *feet), max(plane['heights'][1], *feet)]
+        members[-1] = number
+    return planes, members
+
+
+def across(cards):
+    """Which of the cut-outs stand across another one, near the middle of both, like the two pictures of a tree."""
+    planes, members = uprights(cards)
+    found = set()
+    for i, one in enumerate(planes):
+        for j, two in enumerate(planes[:i]):
+            (ax, az), (ux, uz), (bx, bz), (vx, vz) = one['at'], one['along'], two['at'], two['along']
+            turned = ux*vz-uz*vx
+            shared = min(one['heights'][1], two['heights'][1])-max(one['heights'][0], two['heights'][0])
+            if abs(turned) < .5 or shared < .3*min(plane['heights'][1]-plane['heights'][0] for plane in (one, two)):
+                continue
+            meets = (((bx-ax)*vz-(bz-az)*vx)/turned, one['ends']), (((bx-ax)*uz-(bz-az)*ux)/turned, two['ends'])
+            if all(low+.2*(high-low) < at < high-.2*(high-low) for at, (low, high) in meets):
+                found |= {i, j}
+    return [number in found for number in members]
 
 
 def way(data, step=STEP):
@@ -181,37 +228,47 @@ class Course:
     def add(self, thing):
         assets, bank = self.assets, self.assets.bank
         model, turned = assets.model(thing['model']), rotation(thing['angles'])
+        (east, south), place = thing.get('slope') or (0, 0), thing['position']
+        found = []
         for slot in range(model['parts']):
             offset = next((level[slot] for level in model['levels'] if level[slot]), None)
             if not offset:
                 continue
             part = assets.part(model, offset)
             inner, shift = assets.placement(model, slot)
-            points = [transform(turned, thing['position'], transform(inner, shift, point)) for point in part['vertices']]
+            points = [transform(turned, place, transform(inner, shift, point)) for point in part['vertices']]
+            for point in points if east or south else ():
+                point[1] += east*(point[0]-place[0])+south*(point[2]-place[2])
             frames, mirrored = None, False
             if model['animation_frames'] > 0:
                 at = model['base'] + struct.unpack_from('<I', bank, model['base'] + model['levels'][0][slot] + 0xc)[0]
-                frames, mirrored = world_motion.transform_frames(model['animation_frames'], lambda a, n: bank[a:a+n], at, turned, thing['position'])
+                frames, mirrored = world_motion.transform_frames(model['animation_frames'], lambda a, n: bank[a:a+n], at, turned, place)
             used = {index for polygon in part['polygons'] for index in polygon['indices']}
             for index in used:
                 for axis, value in enumerate(points[index]):
                     require(math.isfinite(value) and abs(value) < 1e7, 'A course has an impossible corner')
                     self.low[axis], self.high[axis] = min(self.low[axis], value), max(self.high[axis], value)
             corners = part['vertices'] if frames else points
-            for polygon in part['polygons']:
-                self.polygon(thing, slot, part, corners, polygon, frames, mirrored)
+            found += [(slot, part, corners, polygon, frames, mirrored) for polygon in part['polygons']]
+        cards = [n for n, (_, _, _, polygon, frames, _) in enumerate(found) if not frames and assets.material(polygon['material'])['mode'] in (KEYED, KEYED_LIGHT)]
+        crossed = across([[found[n][2][index] for index in found[n][3]['indices']] for n in cards])
+        crossed = {n for n, yes in zip(cards, crossed) if yes}
+        for n, piece in enumerate(found):
+            self.polygon(thing, *piece, n in crossed)
         self.counts['things'] += 1
 
-    def polygon(self, thing, slot, part, corners, polygon, frames, mirrored):
+    def polygon(self, thing, slot, part, corners, polygon, frames, mirrored, crossed):
         material = self.assets.material(polygon['material'])
         texture, pictures, blend = self.surface(material, thing)
         mode, both = material['mode'], world_motion.polygon_double_sided(part['vertices'], polygon['indices'], polygon['record_normal'])
         color = [value/255 for value in rgb565(polygon['color'])] + [1.] if mode == FLAT else [1.]*4
-        key = (polygon['material'], texture, both, (thing['name'], slot) if frames else None, thing['animation'] if pictures else None)
+        key = (polygon['material'], texture, both, (thing['name'], slot) if frames else None, thing['animation'] if pictures else None, crossed)
         if key not in self.batches:
             batch = {'texture': texture, 'mode': mode, 'alpha_test': mode in (KEYED, KEYED_LIGHT), 'blend': blend != 'opaque', 'blend_mode': blend,
                      'double_sided': both, 'listing': thing['listing']}
             batch.update(world_motion.motion_fields(self.counts, frames, pictures, thing['animation']))
+            if crossed:
+                batch['across'] = True
             self.batches[key], self.indices[key] = batch, array('I')
         first = len(self.vertices)//9
         require(first + len(polygon['indices']) <= MOST_VERTICES, 'A course has too many corners')
@@ -243,10 +300,11 @@ class Course:
         path = self.landscape.with_suffix('.json')
         changes = json.loads(path.read_text()) if path.is_file() else {'moved': {}, 'added': []}
         for thing in map_objects(self.map):
-            thing['position'][1] += changes['moved'].get(thing['name'], 0)
-            yield thing
-        for number, (model, x, y, z, turn) in enumerate(changes['added']):
-            yield {'name': f'added:{number}', 'listing': 1, 'model': model, 'position': [x, y, z], 'angles': [0, turn, 0], 'animation': -1}
+            fall, *slope = changes['moved'].get(thing['name'], [0])     # by how much, and what it rises to the east and to the south
+            thing['position'][1] += fall
+            yield {**thing, 'slope': slope}
+        for number, (model, x, y, z, turn, *slope) in enumerate(changes['added']):
+            yield {'name': f'added:{number}', 'listing': 1, 'model': model, 'position': [x, y, z], 'angles': [0, turn, 0], 'animation': -1, 'slope': slope}
 
     def write(self):
         for thing in self.things():

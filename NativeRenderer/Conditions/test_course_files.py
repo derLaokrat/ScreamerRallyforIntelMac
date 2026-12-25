@@ -11,7 +11,7 @@ from unittest.mock import patch
 import zlib
 
 import course_files
-from course_files import LAND, Ground, read_land, way
+from course_files import LAND, Ground, across, read_land, way
 
 
 def circle(radius, count=12):
@@ -42,7 +42,28 @@ def land(corners=4, triangles=((0, 1, 2), (0, 2, 3)), magic=b'LAND'):
     return LAND.pack(magic, 1, 5, corners, len(triangles), -100., -200., 50., 10., 20.) + zlib.compress(body)
 
 
+def card(x, z, angle, half=500., foot=0., high=1500., share=(0., 1.)):
+    """An upright cut-out, or a piece of it, around a point."""
+    ends = [half*(2*s-1) for s in share]
+    (a, b), (c, d) = ((x+e*math.cos(angle), z+e*math.sin(angle)) for e in ends)
+    return [(a, foot, b), (c, foot, d), (c, foot+high, d), (a, foot+high, b)]
+
+
 class CourseTests(unittest.TestCase):
+    def test_the_two_pictures_of_a_tree_stand_across_each_other(self):
+        for turn in (0., .7, 2.):
+            tree = [card(9000, -4000, turn), card(9000, -4000, turn+math.pi/2)]
+            self.assertEqual(across(tree), [True, True])
+            # each of them in two pieces, and a hedge beside it
+            pieces = [card(9000, -4000, turn, share=share) for share in ((0, .5), (.5, 1))] + tree[1:]
+            self.assertEqual(across([*pieces, card(9900, -4000, turn+1)]), [True, True, True, False])
+        level = [(0, 0, 0), (900, 0, 0), (900, 0, 900), (0, 0, 900)]
+        fence = [card(0, 500, 0), card(500, 0, math.pi/2), card(0, -500, 0), card(-500, 0, math.pi/2)]
+        self.assertEqual(across([*fence, level]), [False]*5)
+        self.assertEqual(across([card(0, 0, 0), card(0, 0, 1.5, foot=1400)]), [False, False])       # one above the other
+        self.assertEqual(across([card(0, 0, 0), card(0, 0, .2)]), [False, False])                   # nearly the same
+        self.assertEqual(across([]), [])
+
     def test_the_way_has_equal_steps_and_closes(self):
         points = way(circle(10_000), step=500)
         steps = [math.dist(p, q) for p, q in zip(points, points[1:]+points[:1])]
@@ -76,15 +97,16 @@ class CourseTests(unittest.TestCase):
     def test_things_come_down_to_the_land_and_trees_grow_on_it(self):
         things = [{'name': '1:2:1:0', 'position': [10, 500, 30]}, {'name': '1:2:1:1', 'position': [40, 80, 60]}]
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / 'wales.json').write_text(json.dumps({'moved': {'1:2:1:0': -420}, 'added': [[7, 1, 2, 3, 900]]}))
+            (Path(folder) / 'wales.json').write_text(json.dumps({'moved': {'1:2:1:0': [-420, .25, -.5]}, 'added': [[7, 1, 2, 3, 900], [7, 4, 5, 6, 0, .1, .2]]}))
             course = object.__new__(course_files.Course)
             course.landscape, course.map = Path(folder) / 'wales', b''
             with patch.object(course_files, 'map_objects', lambda data: iter(json.loads(json.dumps(things)))):
                 placed = list(course.things())
-                self.assertEqual([(t['name'], t['position']) for t in placed], [('1:2:1:0', [10, 80, 30]), ('1:2:1:1', [40, 80, 60]), ('added:0', [1, 2, 3])])
+                self.assertEqual([(t['name'], t['position'], t['slope']) for t in placed],
+                                 [('1:2:1:0', [10, 80, 30], [.25, -.5]), ('1:2:1:1', [40, 80, 60], []), ('added:0', [1, 2, 3], []), ('added:1', [4, 5, 6], [.1, .2])])
                 self.assertEqual((placed[2]['model'], placed[2]['angles'], placed[2]['listing']), (7, [0, 900, 0], 1))
                 course.landscape = Path(folder) / 'sweden'
-                self.assertEqual(list(course.things()), things)
+                self.assertEqual(list(course.things()), [{**thing, 'slope': []} for thing in things])
 
     def test_every_course_has_a_landscape_name(self):
         self.assertEqual(len(course_files.LANDSCAPES), course_files.COURSES)

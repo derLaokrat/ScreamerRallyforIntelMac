@@ -126,6 +126,17 @@ fragment float4 pictureFragment(VertexOut v [[stage_in]],constant View &view [[b
     const float3 rgb=abs(thing.look.z-2.f)<.1f?color.rgb:conditionsWorldRGB(color.rgb,v.viewDepth,view.conditions);
     return float4(rgb,thing.look.z>.5f?color.a:1.f);
 }
+// A tree is a picture and another one that stands across it. Of the two, the one
+// that is seen from its edge has only streaks to show. It leaves the tree to the
+// other one, beginning where the look along it is the flattest.
+fragment float4 rallyTreeFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]],
+                                  texture2d<float> picture [[texture(0)]],sampler sampling [[sampler(0)]]) {
+    const float4 color=v.color*picture.sample(sampling,v.uv);
+    const float2 side=cross(dfdx(v.relativeWorld),dfdy(v.relativeWorld)).xz,look=v.relativeWorld.xz;
+    const float facing=abs(dot(side,look))*rsqrt(max(dot(side,side)*dot(look,look),1e-20f));
+    if(color.a*smoothstep(.14f,.42f,facing)<thing.look.y)discard_fragment();
+    return float4(conditionsWorldRGB(color.rgb,v.viewDepth,view.conditions),1.f);
+}
 // Covers the view at the greatest depth, for the stencil to cut out of.
 vertex float4 farthestVertex(uint id [[vertex_id]]) {return float4(id==1?3.f:-1.f,id==2?3.f:-1.f,1.f,1.f);}
 fragment float4 farthestFragment() {return float4(0.f);}

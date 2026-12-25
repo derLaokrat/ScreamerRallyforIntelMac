@@ -29,7 +29,7 @@ enum : uint32_t {
 static uint32_t carSurface(const Batch &b,int car) {return (b.reflects || b.overReflection?ReflectiveSurface:0u)|uint32_t(car+1);}
 
 struct Pipelines {
-    id<MTLRenderPipelineState> depthOnly,scenery,surface,land;                  // of a course
+    id<MTLRenderPipelineState> depthOnly,scenery,surface,land,tree;             // of a course
     id<MTLRenderPipelineState> car,mark,glass,clearDepth,sky,backdrop;          // on it and behind it
     std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
     id<MTLRenderPipelineState> resolve,page,window,letters,present;             // over the finished view
@@ -83,7 +83,7 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
         return v;
     };
     // ---- a course
-    for(auto [state,name]:{std::pair(&p.scenery,@"pictureFragment"),std::pair(&p.surface,@"rallySurfaceFragment"),std::pair(&p.land,@"rallyLandFragment")}){
+    for(auto [state,name]:{std::pair(&p.scenery,@"pictureFragment"),std::pair(&p.surface,@"rallySurfaceFragment"),std::pair(&p.land,@"rallyLandFragment"),std::pair(&p.tree,@"rallyTreeFragment")}){
         auto d=start(@"courseVertex",name,true);d.vertexDescriptor=corners(false);*state=finish(d);
     }
     {auto d=start(@"courseVertex",nil,true);d.vertexDescriptor=corners(false);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.depthOnly=finish(d);}
@@ -333,7 +333,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
             [brush.e setFragmentTexture:b.land?sky.painting?:white:grain.above?:white atIndex:3];
             [brush.e setFragmentSamplerState:pipes.tiles atIndex:1];
             [brush.e setFragmentBytes:&grain.look length:sizeof(grain.look) atIndex:4];
-        }else brush.use(pipes.scenery);
+        }else brush.use(b.across?pipes.tree:pipes.scenery);
         brush.sample(b.alphaTest?pipes.clamped:pipes.smooth);
         place(thing);triangles(b,course->indices);
     };

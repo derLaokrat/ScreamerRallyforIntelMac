@@ -71,7 +71,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     if(![pictures isKindOfClass:NSArray.class])throw std::runtime_error("A course without pictures");
     for(NSDictionary *j in about[@"batches"]){
         Batch b=batchFromJSON(j,mesh,pictures.count);
-        b.land=[j[@"land"] isEqual:@YES];
+        b.land=[j[@"land"] isEqual:@YES];b.across=[j[@"across"] isEqual:@YES] && b.alphaTest>0 && b.texture>=0;
         b.placements=placementFrames(j[@"transform_frames"]);
         const auto [level,total]=levelShare(b,mesh);
         b.ground=b.placements.empty() && level>.5*total;

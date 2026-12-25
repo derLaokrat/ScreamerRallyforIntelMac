@@ -85,7 +85,7 @@ class Mesh:
 
 
 def course(folder, track):
-    """Road, land, buildings, fences, every kind of glass, and things that move."""
+    """Road, land, buildings, fences, trees, every kind of glass, and things that move."""
     mesh, noise = Mesh(folder), random.Random(7)
     grey = lambda low, high: lambda x, y: (*[low + noise.randrange(high - low)] * 3, 255)
     china = lambda role: {'role': role} if track == 2 else {}
@@ -93,6 +93,7 @@ def course(folder, track):
     land = mesh.texture('land', (128, 128), lambda x, y: (70 + noise.randrange(20), 100 + noise.randrange(30), 50, 255))
     wall = mesh.texture('wall', (64, 64), checker((190, 120, 80), (150, 90, 60)), stuff='masonry', **china('brick'))
     fence = mesh.texture('fence', (64, 64), checker((60, 160, 60), (40, 110, 40), 4, lambda x, y: 255 if x % 16 < 5 or y % 16 < 5 else 0), **china('forest'))
+    leaves = mesh.texture('leaves', (64, 64), checker((50, 130, 40), (30, 90, 30), 4, lambda x, y: 255 if math.hypot(x - 32, y - 26) < 26 or abs(x - 32) < 4 else 0), **china('forest'))
     glass = mesh.texture('glass', (32, 32), checker((80, 140, 255), (120, 180, 255), 8, lambda x, y: 120))
     glow = mesh.texture('glow', (32, 32), lambda x, y: (*[max(0, 255 - int(17 * math.hypot(x - 15.5, y - 15.5)))] * 3, 255))
     flags = [mesh.texture(f'flag{n}', (32, 32), checker((250, 220, 40), (200, 40, 40), 2 + 3 * n)) for n in range(4)]
@@ -119,6 +120,14 @@ def course(folder, track):
             z = 6000 - n * 1500
             mesh.quad([(x, 0, z), (x, 0, z - 1400), (x, 600, z - 1400), (x, 600, z)], (1, 0, 0), uv=((0, 1), (3, 1), (3, 0), (0, 0)))
     mesh.batch(first, texture=fence, alpha_test=True)
+    first = len(mesh.indices)
+    for n in range(14):
+        for x in (-3300, 3300):
+            z = 2500 - n * 2900
+            y = hill(x, z)
+            for a, b in ((900, 0), (0, 900)):
+                mesh.quad([(x - a, y, z - b), (x + a, y, z + b), (x + a, y + 2400, z + b), (x - a, y + 2400, z - b)], (0, 0, 1))
+    mesh.batch(first, texture=leaves, alpha_test=True, across=True)
     for index, (mode, texture) in enumerate((('alpha', glass), ('modulate2x', glow), ('source_color', glow), ('additive', glow), ('multiply', wall))):
         first = len(mesh.indices)
         for n in range(6):
