@@ -131,7 +131,7 @@ def course(folder, track):
     # Two walls far away, one of them seen from behind, where it has no picture of its own.
     first = len(mesh.indices)
     for left, right in ((-2500, -900), (2500, 900)):
-        mesh.quad([(left, 0, -15000), (right, 0, -15000), (right, 2600, -15000), (left, 2600, -15000)], (0, 0, 1))
+        mesh.quad([(left, 0, -31000), (right, 0, -31000), (right, 2600, -31000), (left, 2600, -31000)], (0, 0, 1))
     mesh.batch(first, texture=wall, double_sided=False)
     for index, (mode, texture) in enumerate((('alpha', glass), ('modulate2x', glow), ('source_color', glow), ('additive', glow), ('multiply', wall))):
         first = len(mesh.indices)
