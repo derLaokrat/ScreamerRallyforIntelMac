@@ -102,9 +102,9 @@ static int drawOffscreen(PreviewRenderer *renderer,NSString *path,NSUInteger wid
         id<MTLCommandBuffer> command=[renderer encodeTo:target drawable:nil];[command waitUntilCompleted];
         if(command.status==MTLCommandBufferStatusError)throw std::runtime_error(command.error.localizedDescription.UTF8String);
     };
-    // Until everything that the state asks for is loaded.
-    const double deadline=nowSeconds()+60;
-    do draw();while(!s.settled() && nowSeconds()<deadline);
+    // Until everything that the state asks for is loaded, or cannot be.
+    double deadline=nowSeconds()+60;
+    do{draw();if(!s.shelf.problem().empty())deadline=std::min(deadline,nowSeconds()+3);}while(!s.settled() && nowSeconds()<deadline);
     for(int n=0;n<frames;n++)draw();
     savePNG(target,path);[renderer writeMetrics:[renderer metrics]];
     return s.settled()?0:2;

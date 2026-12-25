@@ -66,7 +66,7 @@ class Mesh:
             self.quad([(x + i, y + j, z + k) for i, j, k in corners], normal, color=color)
 
     def batch(self, first, **fields):
-        self.batches.append({'first_index': first, 'index_count': len(self.indices) - first, 'texture': -1, 'mode': 0, 'alpha_test': False,
+        self.batches.append({'first_index': first, 'index_count': len(self.indices) - first, 'texture': None, 'mode': 0, 'alpha_test': False,
                              'blend': False, 'blend_mode': 'opaque', 'double_sided': True, 'source_material_type': 16, **fields})
 
     def files(self):
@@ -78,10 +78,10 @@ class Mesh:
         self.files()
         (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track}, 'batches': self.batches, 'textures': self.textures, 'line': line}))
 
-    def model(self, places=({'slot': 0, 'position': [0, 0, 0], 'rotation': IDENTITY, 'wheel': False},), **fields):
+    def model(self, places=({'slot': 0, 'position': [0, 0, 0], 'rotation': IDENTITY, 'wheel': False},), names=('all',)):
         self.files()
         (self.folder / 'normals.bin').write_bytes(b''.join(struct.pack('<3f', *n) for n in self.normals))
-        (self.folder / 'model.json').write_text(json.dumps({'batches': self.batches, 'textures': self.textures, 'places': list(places), **fields}))
+        (self.folder / 'model.json').write_text(json.dumps({'batches': self.batches, 'textures': self.textures, 'places': list(places), 'part_names': list(names)}))
 
 
 def course(folder, track):
@@ -168,7 +168,7 @@ def car(folder, number, night):
             part(slot, lambda: mesh.quad([(side, -110, -110), (side, -110, 110), (side, 110, 110), (side, 110, -110)], (1, 0, 0)),
                  texture=hub[0], alpha_test=True, animation_textures=hub, source_material_type=64)
             part(slot - 1, lambda: mesh.box((0, 0, 0), (80, 200, 200), (.05, .05, .05, 1)), source_material_type=128)
-    mesh.model(parts(), part_names=[name for name, _ in PARTS])
+    mesh.model(parts(), [name for name, _ in PARTS])
 
 
 def effects(folder):
@@ -259,7 +259,7 @@ def pages(track):
         'garage': dict(screen='garage', title='Motrail', over='Time attack', stage=0, choices=[dict(text='3 laps'), dict(text='Free run'), dict(text='Change setup')], choice=1, facts=facts[:2], hints=choose, **place),
         'tuning': dict(screen='tuning', title='Setup', over='Motrail, Custom 1', stage=0, tiles=[dict(label=label, value='3', level=.6) for label, _ in menu_state.PARTS] + [dict(label='', value='Save'), dict(label='', value='Back')],
                        tile=2, editing=True, hints=choose, **place),
-        'settings': dict(screen='settings', title='Settings', rows=[dict(text=label, value=values[0]) for label, values in menu_state.SETTINGS], selected=2, hints=choose, track=track, night=True),
+        'settings': dict(screen='settings', title='Settings', rows=[dict(text=label, value=values[0]) for label, values in filter(None, menu_state.SETTINGS)], selected=2, hints=choose, track=track, night=True),
         'scores': dict(screen='scores', title='High scores', choices=[dict(text=text) for text in ('Total time', 'Arcade', '3 laps', 'Sweden', 'Replay')], choice=1,
                        table=dict(rows=[[str(n + 1), 'ANN', 'Kino', f'3:{12 + n}.40'] for n in range(15)], selected=2), hints=choose, track=track, night=True),
         'league_report': dict(screen='league_report', title='Standings', over='League 1, 2 of 4 races', table=dict(rows=[[str(n + 1), name, '', str(20 - 3 * n)] for n, name in enumerate(('ANN', 'BEN', 'CAT', 'DAN'))], selected=0),

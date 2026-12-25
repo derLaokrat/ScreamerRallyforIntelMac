@@ -1,42 +1,17 @@
-# Importing owned game data
+# Importing the player's own game
 
-The public apps contain renderer/runtime code and tools. They do not contain original DOS executables, disc images, textures, music, loading artwork or pre-exported scenes. On first launch, each app copies a supported installation supplied by its user into that app's Application Support directory. The source files remain unchanged.
+The app comes without any file of Screamer Rally. When it is opened for the first time, it asks for the player's own copy and runs `import_game.py`. The files are copied into `~/Library/Application Support/Screamer Rally Metal/Content`. Nothing of them is run, and the originals stay where they are.
 
-Supported selections are an installed GOG/wrapper `.app`, an extracted DOS installation folder, a GOG macOS `.pkg`, or a `.dmg` containing an installation or package. Packages are expanded with `pkgutil --expand-full`; installer scripts are never executed. Disk images are mounted read-only. Importing requires neither Xcode nor Rosetta.
+It takes the folder with the raw image of the CD (`.cue` and `.img`), a game that is installed or unpacked (a folder with `SR` and `cd`), and another app with the game inside. Of a CD image, `disc.py` makes the full installation from the list that the disc itself carries, with the settings that the original setup writes for the emulated sound and graphics cards.
 
-Only the recognized original versions whose checksums are listed in `import_game.py` are supported. For Rally, the supported raw CD image also works: select the folder with its `.cue` and `.img` files. `disc.py` then recreates the full DOS installation from the disc's own file list, with the settings that the original setup program writes for the emulated Voodoo card and Sound Blaster 16. The other games need an installed copy, since a raw CD image alone does not contain the installed DOS layout. Windows GOG installers, archives and alternative game revisions are not currently handled by the importer.
-
-For Screamer and Screamer 2, the installation needs its DOS program, data directories and original CD cue/image pair (`SCREAM.DAT` / `SCREAM.gog`, or `GAME.DAT` / `GAME.GOG`). An installed Rally copy is a folder containing `SR/` and `cd/srally.cue` plus `cd/srally.img`. The code validates both Classic and Upgraded executable versions before copying.
-
-Screamer 2 Upgraded also needs the recognized genuine DOS `GLIDE2X.OVL` driver. If the selected installation lacks it, the import screen asks for an owned driver file or an owned Rally `.app`/folder containing it. The importer copies that driver locally and does not download or redistribute it.
-
-A successful import contains:
-
-- `game/`: the user's original DOS installation and disc data.
-- `SelectionBackground.png`: original loading artwork decoded locally from the user's files.
-- `S1Scenes/track1` through `track6` for Screamer: original scene data exported locally without running the game.
-- `manifest.json`: completion record, file sizes and SHA-256 hashes.
-
-The importer rejects symbolic links, special files, ambiguous DOS filenames and cue references outside the copied disc folder. It verifies recognized executables, required archives and the disc image before publishing the import. Files are staged beside the destination and published only after validation; failures and cancellation remove staging and preserve any previous completed import. Imported DOS code is never executed by the importer.
-
-The application bundle stays immutable. Saves and writable game sessions remain separate from `Content/`.
-
-## Command line
-
-The app uses its private Python runtime; developers may use Python 3.9 or later from the source checkout:
+One version of the game is known. Its programs, its largest archive and the image of its CD are compared with their checksums. A copy appears only when it is complete, and an earlier one stays if a new one fails.
 
 ```sh
-python3 -B NativeRenderer/Importer/import_game.py \
-  --game screamer \
-  --source '/path/to/owned/Screamer.app' \
-  --destination '/path/to/private/support/Content' \
-  --resources '/path/to/public/Screamer.app/Contents/Resources'
+python3 import_game.py --source '/path/to/the/game' --destination '/path/to/Content'
 ```
 
-Add `--glide '/path/to/owned/GLIDE2X.OVL'` for Screamer 2 when needed. `--probe` checks a selected source without copying. `--validate` instead checks an existing `--destination`, with no `--source` required. Startup validation checks recorded file sizes and hashes of critical executables/archives; `--deep` additionally hashes every imported file, including CD images. Every successful or failed operation prints one JSON result with `ok`, `game`, `content_root`, `error_code` and `message`; success exits 0, a handled failure exits 2.
+prints `{"ok": true, "message": ""}`, or the reason for a refusal in English or German (`--language de`).
 
-Tests use synthetic data and contain no original game payloads:
+`icon.py` makes an icon for a private app from the logo in the setup program on the player's CD.
 
-```sh
-python3 -B -m unittest discover -s NativeRenderer/Importer -p 'test_*.py' -v
-```
+The tests use authored files: `python3 -B -m unittest discover -s NativeRenderer/Importer`.

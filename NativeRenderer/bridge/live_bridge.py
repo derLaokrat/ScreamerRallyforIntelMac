@@ -40,7 +40,9 @@ HEARTBEAT = .05                 # between two messages without anything new
 FILE_EVERY = 1.                 # between two states in the file, once the app gets them directly
 HOLD, HOLD_AGAIN = 12., 4.      # how long a race waits for the app at most, and when that is said once more
 LIBRARY_PATIENCE = 90.          # and for its course, if that still has to be read
-PAUSE_ENDS, RESULT_ENDS = .15, .6       # without a finished step after these pages, something else is loading
+LEAVES, RESUMES = .15, 2.       # without a finished step after a pause, something else is loading: at once, or only if the race should go on
+RESULT_ENDS = .6                # the same after a result
+FIRST_STEPS = .3                # seconds of a race in which it may still lack its instruments
 SAVE_EVERY = 2.                 # between two looks at names, settings and times, in the menus
 START_PATIENCE = 60.            # for the original to begin
 
@@ -123,7 +125,7 @@ class Session:
         self.input, self.pressed = Input(folder/"input.json", self.epoch), threading.Event()
         self.library = None
         self.page, self.track, self.night = None, None, False
-        self.race, self.step, self.finished = None, None, 0
+        self.race, self.step, self.left, self.finished = None, None, None, 0
         self.held_since, self.looked, self.saved, self.saved_at = None, 0, None, 0
         self.error, self.logged = None, None
         self.channel = Channel(args.channel, self.receive) if args.channel else None
@@ -223,6 +225,8 @@ class Session:
                 time.sleep(.001)
             self.feed.capture(step)
             step = self.feed.read(held=True)
+            if not step["race"] or not step["race"]["huds"] and step["clock"] < FIRST_STEPS:
+                raise NotReady("The race is not complete yet")
         except BaseException:
             # Not everything is in its place yet. The next step comes in a moment.
             self.feed.forget()
@@ -231,6 +235,19 @@ class Session:
         self.race = uuid.uuid4().hex
         self.track, self.night = step["track"], step["light"] == "night" and step["track"] != 6
         return step
+
+    def leave(self):
+        """The race is gone from the screen. It may still come back."""
+        self.left = self.race, self.feed.roster, self.step["race"]["clock"]
+        self.race = self.step = None
+        self.feed.forget()
+
+    def comes_back(self, step):
+        """After a pause that took its time, the same race goes on. One that begins again starts its clock anew."""
+        if not self.left or self.left[1].key != step["key"] or step["clock"] < self.left[2]:
+            return False
+        self.race, self.feed.roster, _ = self.left
+        return True
 
     def wait_for_app(self, now):
         """The race goes on as soon as the app shows it."""
@@ -249,14 +266,17 @@ class Session:
         """Something new from the game."""
         self.finished, self.new = time.monotonic(), True
         if step["phase"] == "race":
-            if not self.feed.roster:
+            if self.race and self.step and step["clock"] < self.step["race"]["clock"]:
+                self.leave()            # it has begun again, or this is its replay
+            if not self.feed.roster and not self.comes_back(step):
                 step = self.begin(step)
+            self.left = None
             if step["race"]:
                 self.step = step
             return
-        if self.race or self.feed.roster:
-            self.race = self.step = None
-            self.feed.forget()
+        if self.race and self.step:
+            self.leave()
+        self.left = None
         page = step["menu"]
         if page:        # nothing is there on the way between two menus: the last one stays
             self.page, self.track, self.night = page, page["track"], False
@@ -270,13 +290,18 @@ class Session:
             menu = self.step["menu"]
             if isinstance(what, dict):
                 self.step, self.finished, self.new = dict(self.step, menu=what), time.monotonic(), True
-            elif menu and gone > (PAUSE_ENDS if menu["screen"] == "pause" else RESULT_ENDS):
-                # Restart and exit leave the pause without any steps for a while.
-                self.race, self.step, self.new = None, None, True
-                self.feed.forget()
-                self.page = menu_state.loading(self.track)
+            elif menu and gone > self.patience(menu):
+                self.leave()
+                self.page, self.new = menu_state.loading(self.track), True
         elif what == "loading" and self.page and self.page["screen"] != "loading":
             self.page, self.new = menu_state.loading(self.track), True
+
+    @staticmethod
+    def patience(menu):
+        """How long a race may stand still after a page before that means something else."""
+        if menu["screen"] != "pause":
+            return RESULT_ENDS
+        return RESUMES if menu["selected"] == 0 else LEAVES
 
     def turn(self, now):
         self.error = None

@@ -1,37 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Run synthetic gameplay and rendering tests without launching a game."""
+"""Run every test that needs neither a Mac nor a file of the game."""
 import os
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
-SUITES = (
-    'Conditions',
-    'Games/screamer/Runtime/Tools',
-    'Games/screamer2/Runtime',
-    'Games/screamer2/Runtime/extractor',
-    'extractor',
-    'bridge',
-    'Tools/Execution',
-)
+# Each folder is one program with its modules beside each other.
+SUITES = ('Conditions', 'bridge', 'Importer')
 
 
 def main():
-    # Each adapter has modules with the same names but different profiles.
-    # Keep them in separate interpreters, including the two extractor suites.
-    for directory in SUITES:
-        print(f'Running {directory}', flush=True)
-        suite = ROOT / directory
-        if not any(suite.glob('test_*.py')):
-            raise RuntimeError(f'Missing regression tests in {directory}')
-        env = os.environ.copy()
-        env.pop('PYTHONPATH', None)
-        if directory == 'Tools/Execution':
-            env['PYTHONPATH'] = str(ROOT / 'bridge')
-        subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',
-                        '-s', str(suite), '-v'], check=True, cwd=ROOT.parent, env=env)
+    environment = {name: value for name, value in os.environ.items() if name != 'PYTHONPATH'}
+    for folder in SUITES:
+        print(f'== {folder}', flush=True)
+        subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', str(ROOT / folder)], check=True, cwd=ROOT, env=environment)
+    print('== Units', flush=True)
+    subprocess.run([sys.executable, '-B', str(ROOT / 'NativePreview/Tests/check_units.py')], check=True, env=environment)
 
 
 if __name__ == '__main__':

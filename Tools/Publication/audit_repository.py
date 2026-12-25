@@ -18,7 +18,7 @@ ART = 'NativeRenderer/RallyArtwork/Art/'
 ART_PATHS = {ART + filename: digest for filename, digest in PUBLIC_ART.items()}
 # Manrope 4.505 for the instruments, under the SIL Open Font License beside it.
 ART_PATHS['NativeRenderer/NativePreview/Fonts/Manrope.ttf'] = '3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6'
-PAST_ART = {(ART + filename, digest) for filename, digest in EARLIER_ART.items()}
+PAST_ART = {(ART + filename, digest) for filename, digest in EARLIER_ART}
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 ALLOWED_ROOTS = {"NativeRenderer", "Tools", "wrappers", "checkpoints", ".github", "docs"}
 ALLOWED_ROOT_FILES = {"README.md", "LICENSE", "LICENSING.md", ".gitignore", "SOURCE-MANIFEST.json"}

@@ -5,14 +5,12 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit_repository import content_issues, current_report, history_report, path_issues
-from export_source import export_source
 
 
 class PublicationTests(unittest.TestCase):
@@ -154,64 +152,6 @@ class PublicationTests(unittest.TestCase):
             self.assertTrue(history["passed"])
             self.assertEqual(history["warnings"][0]["issue"], "historical-personal-path")
 
-    def test_export_contains_current_source_new_files_and_hashes_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self.repo(tmp)
-            ignored = root / "Private.app"
-            ignored.mkdir()
-            (ignored / "original.exe").write_bytes(b"MZ\0original")
-            (root / "Tools/new.py").write_text("# new source\n")
-            output = Path(tmp) / "source.tar.gz"
-            result = export_source(root, output)
-            self.assertTrue(result["working_tree_changes"])
-            with tarfile.open(output) as bundle:
-                names = bundle.getnames()
-                self.assertIn("ScreamerTrilogy/Tools/new.py", names)
-                self.assertFalse(any(".git/" in name or ".app/" in name for name in names))
-                manifest = json.load(bundle.extractfile("ScreamerTrilogy/SOURCE-MANIFEST.json"))
-                for name, digest in manifest["files"].items():
-                    self.assertEqual(hashlib.sha256(bundle.extractfile("ScreamerTrilogy/" + name).read()).hexdigest(), digest)
-            with self.assertRaises(FileExistsError):
-                export_source(root, output)
 
-    def test_exported_snapshot_passes_new_repository_checks_and_reexports(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self.repo(tmp)
-            output = Path(tmp) / "source.tar.gz"
-            export_source(root, output)
-            unpacked = Path(tmp) / "unpacked"
-            with tarfile.open(output) as bundle:
-                for member in bundle.getmembers():
-                    self.assertTrue(member.isfile())
-                    target = unpacked / member.name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(bundle.extractfile(member).read())
-            fresh = unpacked / "ScreamerTrilogy"
-            subprocess.run(["git", "init", "-q", str(fresh)], check=True)
-            subprocess.run(["git", "-C", str(fresh), "config", "user.name", "Fixture"], check=True)
-            subprocess.run(["git", "-C", str(fresh), "config", "user.email", "fixture@example.invalid"], check=True)
-            self.commit(fresh)
-            self.assertTrue(current_report(fresh)["passed"])
-            self.assertTrue(history_report(fresh)["passed"])
-            second = Path(tmp) / "second-source.tar.gz"
-            export_source(fresh, second)
-            with tarfile.open(second) as bundle:
-                names = bundle.getnames()
-                self.assertEqual(len(names), len(set(names)))
-                manifest = json.load(bundle.extractfile("ScreamerTrilogy/SOURCE-MANIFEST.json"))
-                self.assertNotIn("SOURCE-MANIFEST.json", manifest["files"])
-                for name, digest in manifest["files"].items():
-                    self.assertEqual(hashlib.sha256(bundle.extractfile("ScreamerTrilogy/" + name).read()).hexdigest(), digest)
-
-    def test_export_refuses_nonignored_game_payload(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self.repo(tmp)
-            (root / "Tools/original.exe").write_bytes(b"MZ\0fixture")
-            output = Path(tmp) / "source.tar.gz"
-            with self.assertRaises(ValueError):
-                export_source(root, output)
-            self.assertFalse(output.exists())
-
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

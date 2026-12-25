@@ -47,17 +47,18 @@ MODES = (("arcade", "Arcade", "One race against five opponents"),
          ("gear", "Settings", "Gearbox, laps, opponents, sound and high scores"))
 LAPS = ("1 lap", "3 laps", "5 laps", "10 laps")
 # Arcade asks for the transmission after the car, the other two take this one (3CB3F, 3D374).
-SETTINGS = (("Transmission in championship and time attack", ("Automatic", "Manual")), ("Detail level", ("Low", "Medium", "High")),
+SETTINGS = (("Transmission in championship and time attack", ("Automatic", "Manual")),
+            None,               # the detail level: everything is always shown, see game_program.py
             ("Laps", ("1", "3", "5", "10")), ("Arcade opponents", ("Rookie", "Normal", "Pro")),
             ("Multiplayer opponents", ("Off", "On")), ("Ghost car in time attack", ("On", "Off")),
             ("Damage", ("Off", "On")), ("Music", ("On", "Off")))
-DETAIL_LEVEL = 1                # its place among them
+DETAIL_LEVEL = SETTINGS.index(None)
 SETUPS = ("Standard", "Custom 1", "Custom 2", "Custom 3", "Custom 4")
 # What the setup of a car consists of, with the place of its value in the record.
 PARTS = (("Handling", 0), ("Brakes", 5), ("Tire type", 2), ("Tire pressure", 1), ("Front suspension", 3), ("Rear suspension", 4))
 LEAGUE_RACES = (4, 5, 6, 7)
 SCORE_MODES = (1, 0, 2)         # arcade, championship, time attack
-PAUSE = ("Resume", "Restart", "CD player", "Exit")
+PAUSE = ("Resume", "Restart", None, "Exit")       # there was a CD player, see game_program.py
 
 CHOOSE, SIDEWAYS = ("up", "down", "Choose"), ("left", "right", "Choose")
 SELECT, BACK = ("enter", "Select"), ("escape", "Back")
@@ -217,10 +218,9 @@ class Menus:
                     hints=[CHOOSE, SELECT, BACK], **listed, **backdrop)
 
     def settings(self):
-        rows = [dict(text=label, value=choices[check(self.value(0x13B074+4*n), len(choices))]) for n, (label, choices) in enumerate(SETTINGS)]
+        rows = [dict(text=setting[0], value=setting[1][check(self.value(0x13B074+4*n), len(setting[1]))]) for n, setting in enumerate(SETTINGS) if setting]
         rows.append(dict(text="High scores", value="Show"))
-        chosen = check(self.local(8), len(rows))
-        del rows[DETAIL_LEVEL]          # see game_program.py
+        chosen = check(self.local(8), len(SETTINGS)+1)
         chosen -= chosen > DETAIL_LEVEL
         return dict(title="Settings", track=self.course()[1], night=True, rows=rows, selected=chosen, hints=[CHOOSE, ("enter", "Change"), BACK])
 
@@ -347,7 +347,7 @@ def idle(layout, data):
         if word(RACE_STATE) & QUIET and layout.to_link(here) == PAUSE_RETURN_TO:
             items, (count, selected) = struct.unpack_from("<4I", block), struct.unpack_from("<2I", block, 0x44)
             items = items[:count]
-            if 1 <= count <= 4 and selected < count and list(items) == sorted(set(items)) and items[-1] < len(PAUSE):
+            if 1 <= count <= 4 and selected < count and list(items) == sorted(set(items)) and items[-1] < len(PAUSE) and all(PAUSE[item] for item in items):
                 return dict(screen="pause", title="Pause", rows=[dict(text=PAUSE[item]) for item in items], selected=selected,
                             hints=[CHOOSE, SELECT])
     except SnapshotError:

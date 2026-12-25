@@ -1,32 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Synthetic regression cases for the shared Rally/S2 reader and car banks."""
+"""Wheels and doors from an authored memory."""
 import struct
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 import live_parts
-from original_3dfx import RawAssets
-from rally import prepare_live_cars
 
 
 class CarPoseTests(unittest.TestCase):
     def setUp(self):
-        self.root = {'id': 'scene:1', 'guest_address': 4096, 'name': 'auto2', 'model': 92}
-        self.table = bytearray(56)
-        struct.pack_into('<8s4xII4xI', self.table, 28, b'auto2', 4096, 4160, 1)
-        self.layout = {'scene:1': ('body', None, 'flx', 'frx', 'brx', 'blx')}
+        self.names = ('body', None, 'flx', 'frx', 'brx', 'blx')
         self.raw = bytearray(64 + 32 * 6)
         struct.pack_into('<i', self.raw, 32, -1)
 
     def read(self):
-        result = dict(self.root)
-        live_parts.apply_live_fields(result, self.raw, self.table, self.layout)
-        return result
+        return live_parts.pose_fields(self.raw, self.names)
 
     def test_spin_steering_suspension_are_independent_of_root_motion(self):
-        self.assertEqual(list(live_parts.ranges([self.root], self.layout)), [(4096, len(self.raw))])
         first = self.read()
         struct.pack_into('<6i', self.raw, 64 + 8, 0, 0, 0, 0, 9, 0)
         for slot in range(2, 6):
@@ -41,8 +30,6 @@ class CarPoseTests(unittest.TestCase):
             self.assertNotEqual(before['rotation'], after['rotation'])
             self.assertAlmostEqual(after['rotation'][5], -1)
             self.assertAlmostEqual(after['rotation'][6], .195090322 if after['slot'] <= 3 else 0)
-        for key, value in self.root.items():
-            self.assertEqual(second[key], value)
 
     def test_signed_animation_and_live_environment_lookup(self):
         self.assertEqual(self.read()['animation'], -1)
@@ -56,48 +43,38 @@ class CarPoseTests(unittest.TestCase):
         self.assertEqual(self.read()['reflection_scroll'], [0., 0.])
         self.assertEqual(self.read()['reflection_phase'], 0)
 
-    def test_changed_scene_or_partial_read_cannot_retarget_a_wheel(self):
-        for field, value in ((0, 0), (16, 4161), (24, 0xffffffff)):
-            original = self.table[:]
-            struct.pack_into('<I', self.table, 28 + field, value)
-            with self.assertRaises(ValueError):
-                self.read()
-            self.table = original
-        self.raw.pop()
+    def test_a_part_that_is_missing_in_the_reading_is_no_part(self):
+        with self.assertRaises((ValueError, struct.error)):
+            live_parts.pose_fields(self.raw[:-1], self.names)
+
+
+class PartNameTests(unittest.TestCase):
+    """What the original calls the parts of a car, whichever of its three shapes has them."""
+
+    def setUp(self):
+        self.data = bytearray(16384)
+        put = lambda at, form, *values: struct.pack_into('<' + form, self.data, at, *values)
+        put(80, 'I', 512)                                       # the table of models
+        put(512 + 4 * 92, 'I', 4096)                            # the model of the car
+        put(4096 + 0x14, 'I', 3)
+        put(4096 + 0x18, '3I', 256, 0, 0)                       # the first shape has the first part only
+        put(4096 + 0x18 + 0x34, '3I', 0, 512, 0)                # the second one the second
+        put(4096 + 256 + 0x68, '16s', b'body')
+        put(4096 + 512 + 0x68, '16s', b'flx')
+        put(1024 + 28, '8s4xII4xI', b'auto2', 8192, 8192 + live_parts.ROOT_SIZE, 1)
+        self.car = {'id': 'scene:1', 'entry': 1, 'address': 8192, 'model': 92}
+
+    link = lambda self, address, size=1: address
+    readable = lambda self, address, size: address + size <= len(self.data)
+    bytes = lambda self, address, size: bytes(self.data[address:address + size])
+    rd32 = pointer = lambda self, address: struct.unpack_from('<I', self.data, address)[0]
+
+    def test_names_come_from_the_first_shape_that_has_the_part(self):
+        self.assertEqual(live_parts.part_names(self, [self.car], 1024, 80), {'scene:1': ('body', 'flx', None)})
+
+    def test_another_thing_in_that_place_is_refused(self):
         with self.assertRaises(ValueError):
-            self.read()
-
-    def test_identity_compares_actual_slots_across_visual_variants(self):
-        first = self.read()
-        identity = live_parts.identity({'dynamic_instances': [first]})
-        first['parts'][1]['slot'] = 1
-        self.assertNotEqual(identity, live_parts.identity({'dynamic_instances': [first]}))
-
-
-class OriginalCarMaterialTests(unittest.TestCase):
-    def test_state_table_preserves_aliases_and_last_frame(self):
-        with tempfile.TemporaryDirectory() as work:
-            mlb = bytearray(1024)
-            struct.pack_into('<5I', mlb, 0, 0x10, 32, 1, 1, 0)
-            struct.pack_into('<2I128I', mlb, 32, 128, 0, *([640] * 127 + [641]))
-            assets = RawAssets(bytes(128), mlb, bytes(520), work, single_model=True)
-            frames = assets.animation_textures(assets.material(0))
-            self.assertEqual(frames, [0] * 127 + [1])
-            self.assertEqual(len(assets.textures), 2)
-
-    def test_archive_failure_leaves_original_capture_intact(self):
-        with tempfile.TemporaryDirectory() as work:
-            base = Path(work)
-            (base / 'cars').mkdir()
-            descriptor = base / 'cars/scene.json'
-            descriptor.write_text('untouched')
-            with patch('rally.export_night_cars', side_effect=ValueError('bad bank')), patch('builtins.print'):
-                class Memory:
-                    def link(self, address, size): return address
-                    def rd32(self, address): return 0
-                self.assertFalse(prepare_live_cars(base, base, Memory(), game='rally'))
-            self.assertEqual(descriptor.read_text(), 'untouched')
-            self.assertEqual(list(base.iterdir()), [base / 'cars'])
+            live_parts.part_names(self, [dict(self.car, address=8160)], 1024, 80)
 
 
 if __name__ == '__main__':

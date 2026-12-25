@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 """The menus, read from an authored memory: no game data here."""
 import struct
 import unittest
@@ -62,7 +63,7 @@ class Pages(unittest.TestCase):
     def test_main_menu(self):
         page = Game(0x41AFC, 0x15C).put(menu.MAIN, 3).put(0x13B058, 4).read()
         self.assertEqual((page["screen"], page["selected"], page["track"], page["night"]), ("main", 3, 1, True))
-        self.assertEqual([card["text"] for card in page["cards"]], ["Arcade", "Championship", "Time attack", "Multiplayer", "Settings"])
+        self.assertEqual([card["text"] for card in page["cards"]], ["Arcade", "Championship", "Time attack", "Two players", "Settings"])
 
     def test_locked_tracks_and_records(self):
         game = Game(0x47E30, 0x100).local(0xD0, 3).put(0x13B058, 1).put(0x13B07C, 2)
@@ -97,18 +98,12 @@ class Pages(unittest.TestCase):
         self.assertIsNone(page["dialog"])
         self.assertEqual(game.put(menu.STEPS, -1).read()["dialog"]["selected"], 1)
 
-    def test_settings(self):
-        page = Game(0x48846, 0x34).local(8, 8).put(0x13B074, 1, 2, 3, 0, 1, 1, 1, 1).read()
-        self.assertEqual([row["value"] for row in page["rows"]], ["Manual", "High", "10", "Rookie", "On", "Off", "On", "Off", "Show"])
-        self.assertEqual(page["selected"], 8)
-
-    def test_settings_without_the_detail_level(self):
+    def test_settings_do_without_the_detail_level(self):
         for selected, shown in ((0, 0), (2, 1), (8, 7)):
-            reader = menu.Menus(Layout)
-            reader.tidy = True
-            page = Game(0x48846, 0x34).local(8, selected).put(0x13B074, 1, 2, 3, 0, 1, 1, 1, 1).read(reader)
+            page = Game(0x48846, 0x34).local(8, selected).put(0x13B074, 1, 2, 3, 0, 1, 1, 1, 1).read()
+            self.assertEqual([row["value"] for row in page["rows"]], ["Manual", "10", "Rookie", "On", "Off", "On", "Off", "Show"])
             self.assertNotIn("Detail level", text(page))
-            self.assertEqual((len(page["rows"]), page["selected"]), (8, shown))
+            self.assertEqual(page["selected"], shown)
 
     def test_high_scores(self):
         game = Game(0x48C8D, 0x130).local(0xD8, 4).local(0x110, 1).put(0x13B094, 0, 2, 1, 4)
@@ -158,37 +153,34 @@ class Pages(unittest.TestCase):
         page = game.put(menu.STEPS, 1).local(0x150, 0).read()
         self.assertEqual((page["tiles"][1]["value"], page["tile"], page["editing"], page["over"]), ("1", 1, True, "Motrail, Custom 2"))
 
-    def test_multiplayer(self):
-        game = Game(0x42801, 0x28).local(-28, 1)
-        self.assertEqual(game.read()["selected"], 1)
-        self.assertEqual(game.put(menu.STEPS, 2).read()["screen"], "picture")
-
-    def test_a_game_for_two_only_passes_its_menu(self):
-        reader = menu.Menus(Layout)
-        reader.tidy = True
-        self.assertEqual(Game(0x42801, 0x28).local(-28, 0).read(reader)["screen"], "picture")
-
-    def test_everything_else_keeps_the_original_picture(self):
-        for game in (Game(0x46D01, 0x40), Game(0x41AFC, 0x15C).put(menu.MAIN, 9), Game(0x47E30, 0x100).local(0xD0, 3).put(0x13B058, 5),
-                     Game(0x48C8D, 0x130).local(0x110, 40)):
-            self.assertEqual(game.read(), menu.picture())
+    def test_nobody_has_to_see_what_is_no_menu(self):
+        for game in (Game(0x46D01, 0x40), Game(0x42801, 0x28).local(-28, 0), Game(0x41AFC, 0x15C).put(menu.MAIN, 9),
+                     Game(0x47E30, 0x100).local(0xD0, 3).put(0x13B058, 5), Game(0x48C8D, 0x130).local(0x110, 40)):
+            self.assertIsNone(game.read())
         game = Game(0x41AFC, 0x15C)
-        self.assertEqual(menu.Menus(Layout).read(game.data(menu.Menus(Layout).ranges()), 0x1000), menu.picture())
+        self.assertIsNone(menu.Menus(Layout).read(game.data(menu.Menus(Layout).ranges()), 0x1000))
+
+    def test_pages_say_what_belongs_beside_the_words(self):
+        """The app draws all of it: a course in a window, a car on its turntable."""
+        for page in (Game(0x47E30, 0x100).local(0xD0, 5).read(), Game(0x45A52, 0x12C).put(0x13B060, 2).read()):
+            self.assertTrue(page["course"])
+        self.assertEqual(Game(0x470C9, 0x1AC).local(0x17C, 2).read()["stage"], 2)
+        self.assertFalse(any(key == "picture" for key in Game(0x470C9, 0x1AC).local(0x17C, 2).read()))
 
 
 class Idle(unittest.TestCase):
-    def pause(self, items=(0, 1, 2, 3), count=4, selected=2, state=menu.QUIET, back=menu.PAUSE_RETURN_TO):
+    def pause(self, items=(0, 1, 3, 0), count=3, selected=2, state=menu.QUIET, back=menu.PAUSE_RETURN_TO):
         game = Game(0x41AFC, 0x15C).put(menu.OUTER, menu.RACE_LOOP+SHIFT).put(menu.PAUSE_LOCALS, *items)
         game.put(menu.PAUSE_LOCALS+0x44, count, selected).put(menu.RACE_STATE, state).put(menu.PAUSE_RETURN, back+SHIFT)
         return menu.idle(Layout, game.data(menu.idle_ranges(Layout)))
 
     def test_pause(self):
         page = self.pause()
-        self.assertEqual((page["screen"], text(page), page["selected"]), ("pause", ["Resume", "Restart", "CD player", "Exit"], 2))
+        self.assertEqual((page["screen"], text(page), page["selected"]), ("pause", ["Resume", "Restart", "Exit"], 2))
         self.assertEqual(text(self.pause((0, 3, 0, 0), 2, 1)), ["Resume", "Exit"])
 
     def test_anything_else_is_loading(self):
-        for changed in (dict(state=0), dict(back=0x36000), dict(selected=4), dict(count=5), dict(items=(1, 0, 2, 3)), dict(items=(0, 1, 2, 9))):
+        for changed in (dict(state=0), dict(back=0x36000), dict(selected=3), dict(count=5), dict(items=(1, 0, 3, 0)), dict(items=(0, 1, 9, 0)), dict(items=(0, 1, 2, 3), count=4)):
             self.assertEqual(self.pause(**changed), "loading")
 
     def test_no_race(self):
@@ -197,7 +189,7 @@ class Idle(unittest.TestCase):
         self.assertIsNone(menu.idle(Layout, {address: bytes(size) for address, size in menu.idle_ranges(Layout)}))
 
     def test_loading_page(self):
-        page = menu.loading(dict(track=1))
+        page = menu.loading(1)
         self.assertEqual((page["screen"], page["title"], page["track"]), ("loading", "Sweden", 1))
         self.assertEqual(menu.loading(None)["title"], "China")
 

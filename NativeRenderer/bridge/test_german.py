@@ -13,10 +13,10 @@ SAME = {"Arcade", "Pause", "Normal", "Standard", "China", "Arizona", "Wales", "S
 class German(unittest.TestCase):
     def test_all_choices_are_translated(self):
         texts = {text for name, _, surface, _ in menu.TRACKS for text in (name, *surface.split(", "))}
-        texts |= {text for _, title, note in (*menu.MODES, menu.TWO_PLAYERS) for text in (title, note)}
-        texts |= {text for name, choices in menu.SETTINGS for text in (name, *choices)}
+        texts |= {text for _, title, note in menu.MODES for text in (title, note)}
+        texts |= {text for name, choices in filter(None, menu.SETTINGS) for text in (name, *choices)}
         texts |= {text for name, _, drive in menu.CARS for text in (name, drive)}
-        texts |= {*menu.LAPS, *menu.PAUSE, *race_result.ORDINALS}
+        texts |= {*menu.LAPS, *filter(None, menu.PAUSE), *race_result.ORDINALS}
         for text in texts-SAME:
             self.assertNotEqual(german.say(text), text)
 
@@ -42,11 +42,6 @@ class German(unittest.TestCase):
         self.assertEqual(result["facts"], [{"label": "Beste Runde", "value": "1:06.44", "note": "Neuer Rekord"}, {"label": "Schwierigkeit", "stars": 3}])
         self.assertEqual(result["dialog"], {"text": "Liga verlassen?", "options": ["Ja", "Nein"], "selected": 1})
         self.assertEqual(result["hints"], [["left", "right", "Wählen"], ["enter", "Bestätigen"]])
-
-    def test_notices(self):
-        self.assertIsNone(german.notice(None))
-        self.assertEqual(german.notice("Preparing the HD view\u2026"), "Die HD-Ansicht wird vorbereitet \u2026")
-        self.assertEqual(german.notice("No HD view: disk full"), "Keine HD-Ansicht: disk full")
 
 
 if __name__ == "__main__":

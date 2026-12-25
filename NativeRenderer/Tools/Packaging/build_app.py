@@ -114,7 +114,7 @@ def check(app):
 def try_out(app, output):
     """The finished app on this Mac: its engine, its Python and its picture."""
     contents = app / 'Contents'
-    run(sys.executable, ROOT / 'Tools/Engine/check_frame_sync.py', '--engine', contents / 'MacOS/dosbox')
+    run(sys.executable, ROOT / 'Tools/Engine/check_engine.py', '--engine', contents / 'MacOS/dosbox')
     python = contents / 'Resources/Python'
     environment = {**os.environ, 'PYTHONHOME': str(python), 'PYTHONNOUSERSITE': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
     for script in ('Live/bridge/live_bridge.py', 'Live/Conditions/library.py', 'Importer/import_game.py'):

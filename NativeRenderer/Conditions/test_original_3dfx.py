@@ -1,13 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
 """Synthetic source-format and original conversion vectors; no game assets."""
 from pathlib import Path
 import random
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from original_3dfx import RawAssets, archive_entry, lzw, palette4444
-from rally import car_choices, export_night
 
 
 def packed_lzw(data):
@@ -120,124 +119,6 @@ class OriginalTextureTests(unittest.TestCase):
             path.write_bytes(entry + struct.pack('<I', 32))
             with self.assertRaises(ValueError):
                 archive_entry(path, 'AUTO1.3DX')
-
-
-class CarIdentityTests(unittest.TestCase):
-    def test_rally_uses_original_scene_join_instead_of_mesh_table_model_id(self):
-        class Capture:
-            metadata = {}
-            def link(self, address, size=4): return address
-            def rd32(self, address):
-                for index in range(6):
-                    if address == 0x1435cc + index * 44: return index % 2
-                    if address == 0x1435d0 + index * 44: return index % 4
-                    if address == 0x1296c8 + index * 0xcc8 + 0xbf0: return 150 + index * 2
-                raise AssertionError(hex(address))
-        roots = [{'id': f'scene:{150 + i * 2}', 'model': 1590 + i} for i in range(6)]
-        result = car_choices(Capture(), roots, 'rally')
-        self.assertEqual(result['scene:160'], (1, 2))
-        self.assertEqual(set(result), {root['id'] for root in roots})
-        roots[-1]['id'] = 'scene:999'
-        with self.assertRaises(ValueError):
-            car_choices(Capture(), roots, 'rally')
-
-    def test_rally_reads_only_the_captured_cars_and_joins_by_scene_id(self):
-        class Capture:
-            def __init__(self, count):
-                self.metadata = {'rally_split_roster': count}
-                self.words = {}
-                for index in range(count):
-                    self.words[0x1435cc + index * 44] = index % 2
-                    self.words[0x1435d0 + index * 44] = index
-                    self.words[0x1296c8 + index * 0xcc8 + 0xbf0] = 150 + index * 2
-
-            def link(self, address, size): return address
-            def rd32(self, address): return self.words[address]
-
-        for count in range(1, 7):
-            with self.subTest(count=count):
-                expected = {f'scene:{150 + i * 2}': (i % 2, i + 1) for i in range(count)}
-                roots = [{'id': key} for key in reversed(expected)]
-                self.assertEqual(car_choices(Capture(count), roots, 'rally'), expected)
-
-    def test_rally_rejects_unverified_or_incomplete_rosters_before_reading_cars(self):
-        class Capture:
-            def __init__(self, metadata): self.metadata = metadata
-
-        for count, size in [(None, 3), (0, 0), (7, 7), ('2', 2), (2.0, 2), (3, 2), (2, 3)]:
-            with self.subTest(count=count, size=size):
-                metadata = {} if count is None else {'rally_split_roster': count}
-                with self.assertRaisesRegex(ValueError, 'captured roster'):
-                    car_choices(Capture(metadata), [{'id': f'scene:{i}'} for i in range(size)], 'rally')
-
-    def test_s2_matches_auto_number_configuration_and_preserves_mesh_identity(self):
-        class Capture:
-            records = [(0, 1), (1, 2), (2, 3), (3, 0)]
-            def link(self, address, size=4): return address
-            def rd32(self, address):
-                if address == 0x151680:
-                    return len(self.records)
-                index, offset = divmod(address - 0x151690, 44)
-                return self.records[index][offset // 4]
-
-        memory = Capture()
-        roots = [{'id': f'scene:{i}', 'model': 628+i, 'name': f'auto{i+1}'} for i in range(4)]
-        self.assertEqual(car_choices(memory, roots[::-1], 'screamer2'),
-                         {'scene:0': (3, 1), 'scene:1': (0, 2),
-                          'scene:2': (1, 3), 'scene:3': (2, 4)})
-        self.assertEqual(roots[0]['model'], 628)
-        for invalid in ([(0, 1)] * 4, [(0, 1)], [(0, 1), (1, 2), (2, 3), (3, 7)]):
-            memory.records = invalid
-            with self.assertRaises(ValueError):
-                car_choices(memory, roots, 'screamer2')
-
-    def test_stadium_original_fog_survives_missing_night_and_needs_no_dpt_file(self):
-        class Capture:
-            def link(self, address, size=4): return address
-            def rd32(self, address): return 0
-        with tempfile.TemporaryDirectory() as name:
-            root = Path(name)
-            (root / 'STRT3FX.EXE').write_bytes(b'synthetic profile fixture')
-            with patch('rally.sha', return_value='9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'), \
-                 patch('rally.archive_entry', return_value=(bytes(256 * 256 * 4), {})) as read:
-                result = export_night(root, 6, root / 'world', root / 'cars', root / 'cache', capture=Capture())
-            self.assertFalse(result['night']['available'])
-            self.assertTrue(result['fog']['available'])
-            self.assertFalse(result['fog']['sky']['enabled'])
-            self.assertEqual(result['fog']['sky']['flat_rgb'], [184,188,184])
-            self.assertEqual(result['fog']['sky']['ground_rgb'], [184,188,184])
-            self.assertEqual(result['fog']['glide_fog']['far_distance'], 25000)
-            self.assertEqual(read.call_args[0][1], 'MAP70.BCK')
-            self.assertEqual(read.call_count, 1)  # No software DEPTH*.DPT read.
-
-    def test_original_night_fog_uses_day_car_banks_and_restorable_day_sky(self):
-        class Capture:
-            def link(self, address, size=4): return address
-            def rd32(self, address):
-                return 1 if address == 0x1435c4 else 80
-        with tempfile.TemporaryDirectory() as name:
-            root = Path(name)
-            (root / 'STRT3FX.EXE').write_bytes(b'synthetic profile fixture')
-            def export_cars(game_root, base, output, **options):
-                return str(Path(output) / 'scene.json')
-            with patch('rally.sha', return_value='9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'), \
-                 patch('rally.archive_entry', return_value=(bytes(256 * 256 * 4), {})), \
-                 patch('rally.export_night_cars', side_effect=export_cars) as cars:
-                result = export_night(root, 2, root / 'world', root / 'cars', root / 'cache', capture=Capture())
-            self.assertEqual(result['original'], 'night')
-            self.assertTrue(result['fog']['available'])
-            self.assertTrue(result['night']['available'])
-            self.assertEqual(cars.call_args_list[0].kwargs['condition'], 0)
-            self.assertEqual(result['fog']['cars_scene'], result['day']['cars_scene'])
-            self.assertTrue(result['day']['sky']['enabled'])
-
-    def test_stadium_does_not_fall_back_to_tinted_day_art(self):
-        class Capture:
-            def link(self, address, size=4): return address
-            def rd32(self, address): return 0
-        result = export_night('/absent', 6, '/absent/world', '/absent/cars', '/absent/cache', capture=Capture())
-        self.assertFalse(result['night']['available'])
-        self.assertNotIn('cars_scene', result['night'])
 
 
 if __name__ == '__main__':

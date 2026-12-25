@@ -1,0 +1,166 @@
+diff -ru a/src/dosbox.cpp b/src/dosbox.cpp
+--- a/src/dosbox.cpp	2026-12-25 00:52:30.295572674 +0100
++++ b/src/dosbox.cpp	2026-12-25 00:52:30.301098050 +0100
+@@ -73,6 +73,7 @@
+ #include "utils/math_utils.h"
+ #include "webserver/webserver.h"
+ #include "webserver/bridge.h"
++#include "webserver/frame_sync.h"
+ 
+ MachineType machine   = MachineType::None;
+ SvgaType    svga_type = SvgaType::None;
+@@ -161,7 +162,7 @@
+ 			if (!GFX_PollAndHandleEvents()) {
+ 				return 0;
+ 			}
+-			if (ticks.remain > 0) {
++			if (ticks.remain > 0 && !Webserver::RallyHeld()) {
+ 				TIMER_AddTick();
+ 				--ticks.remain;
+ 			} else {
+@@ -179,6 +180,19 @@
+ 	// Make it return ticks.remain and set it in the function above to
+ 	// remove the global variable.
+ 
++	// The app prepares a race. No time passes for the emulated computer, and
++	// none is made up for afterwards.
++	if (Webserver::RallyHeld()) {
++		ticks.last      = GetTicks();
++		ticks.remain    = 0;
++		ticks.added     = 0;
++		ticks.done      = 0;
++		ticks.scheduled = 0;
++		Webserver::Bridge::Instance().ProcessRequests();
++		std::this_thread::sleep_for(std::chrono::microseconds(1000));
++		return;
++	}
++
+ 	// For fast-forward mode
+ 	if (ticks.locked) {
+ 		ticks.remain = 5;
+diff -ru a/src/webserver/frame_sync.h b/src/webserver/frame_sync.h
+--- a/src/webserver/frame_sync.h	2026-12-25 00:52:30.386361490 +0100
++++ b/src/webserver/frame_sync.h	2026-12-25 00:52:30.390253595 +0100
+@@ -9,4 +9,9 @@
+ // wait of Screamer Rally it also ends the current slice of emulated time.
+ // Dynrec keeps EIP at the start of the block until it exits.
+ void ObserveFrameWait(uint32_t block_offset) noexcept;
++
++// Whether the emulated computer stands still at the moment. The app asks for
++// that while it prepares a race, so that nothing of it is missed. Time stops
++// between two steps of the game. Requests, keys and the window go on.
++bool RallyHeld() noexcept;
+ }
+diff -ru a/src/webserver/rally.cpp b/src/webserver/rally.cpp
+--- a/src/webserver/rally.cpp	2026-12-25 00:52:30.322358288 +0100
++++ b/src/webserver/rally.cpp	2026-12-25 00:53:42.999951805 +0100
+@@ -57,6 +57,7 @@
+     const uint32_t original_helper=rally?0x504dc:0x519b4;
+     uint32_t pending=0;std::memcpy(&pending,bytes.data()+2,4);
+     if(pending!=address+0x36||address<original_helper)return;
++    if(rally)idle_pc.store(address+6,std::memory_order_relaxed);
+     const uint32_t bias=address-original_helper;
+     const std::array<uint32_t,3> returns=rally?std::array<uint32_t,3>{0x4e016,0x4e02f,0x4e048}:std::array<uint32_t,3>{0x4f44a,0x4f463,0x4f47c};
+     const uint32_t line=rally?0xc0dca:0xc27ea;
+@@ -74,7 +75,6 @@
+     for(const auto ret:returns)if(!guarded_call(ret,line))return;
+     if(!guarded_call(line_return,line_target))return;
+     rally_helper=address;helper_link=original_helper;
+-    if(rally)idle_pc.store(address+6,std::memory_order_relaxed);
+     for(size_t i=0;i<returns.size();++i)needle_returns[i]=bias+returns[i];
+     needle_line_return=bias+line_return;needle_line_target=bias+line_target;
+     app_code_end=bias+(rally?0xeedc0:0xf0ae0);
+@@ -420,6 +420,55 @@
+     CPU_Cycles = 0;
+ }
+ 
++// Standing still: asked for until this moment, and whether it has begun.
++static std::atomic<uint64_t> hold_until{0};
++static std::atomic<bool> held{false};
++
++bool RallyHeld() noexcept
++{
++    if (!held.load(std::memory_order_relaxed))
++        return false;
++    if (monotonic_ns() < hold_until.load(std::memory_order_relaxed))
++        return true;
++    held.store(false, std::memory_order_relaxed);
++    return false;
++}
++
++// Only while the game really waits: then the next read finds a complete step.
++static void begin_hold(const uint32_t pc) noexcept
++{
++    int32_t ticks = 0;
++    const auto helper = pc - 6;
++    if (!valid_frame_helper(helper, false))
++        return;
++    MEM_BlockRead(helper + 0x36, &ticks, sizeof(ticks));
++    if (ticks < 0 || ticks >= 3)
++        return;
++
++    held.store(true, std::memory_order_relaxed);
++    // Nothing more in this millisecond, not even the interrupt that counts.
++    CPU_IODelayRemoved += CPU_Cycles + CPU_CycleLeft;
++    CPU_Cycles = CPU_CycleLeft = 0;
++}
++
++void RallyHold(const httplib::Request& request, httplib::Response& response)
++{
++    if (!RallyEnabled()) {
++        response.status = 404;
++        return;
++    }
++    // {"milliseconds": n}: stand still for n at most. 0 lets the game go on.
++    const auto wanted = json::parse(request.body).at("milliseconds").get<int64_t>();
++    if (wanted < 0 || wanted > 30000)
++        throw std::invalid_argument("Invalid time to stand still");
++    hold_until.store(wanted ? monotonic_ns() + static_cast<uint64_t>(wanted) * 1000000 : 0,
++                     std::memory_order_relaxed);
++    if (!wanted)
++        held.store(false, std::memory_order_relaxed);
++    send_json(response, {{"possible", idle_pc.load(std::memory_order_relaxed) != 0},
++                         {"held", RallyHeld()}});
++}
++
+ static void answer_frame_request(uint32_t pc, uint32_t block_offset) noexcept;
+ 
+ void ObserveFrameWait(const uint32_t block_offset) noexcept
+@@ -432,8 +481,13 @@
+     const auto at = SegPhys(SegNames::cs) + reg_eip + block_offset;
+     if (pc && at == pc)
+         answer_frame_request(pc, block_offset);
+-    if (idle && at == idle)
+-        skip_waiting(idle);
++    if (idle && at == idle) {
++        const auto until = hold_until.load(std::memory_order_relaxed);
++        if (until && monotonic_ns() < until)
++            begin_hold(idle);
++        else
++            skip_waiting(idle);
++    }
+ }
+ 
+ static void answer_frame_request(const uint32_t pc, const uint32_t block_offset) noexcept
+diff -ru a/src/webserver/rally.h b/src/webserver/rally.h
+--- a/src/webserver/rally.h	2026-12-25 00:52:30.342226188 +0100
++++ b/src/webserver/rally.h	2026-12-25 00:52:30.346291561 +0100
+@@ -30,6 +30,7 @@
+ void RallyInputWatchdog();
+ void RallyRead(const httplib::Request&, httplib::Response&);
+ void RallyKeys(const httplib::Request&, httplib::Response&);
++void RallyHold(const httplib::Request&, httplib::Response&);
+ void RallyFrame(const httplib::Request&, httplib::Response&);
+ void RallyOverlay(const httplib::Request&, httplib::Response&);
+ void RallyTmuRead(const httplib::Request&, httplib::Response&);
+diff -ru a/src/webserver/webserver.cpp b/src/webserver/webserver.cpp
+--- a/src/webserver/webserver.cpp	2026-12-25 00:52:30.362359672 +0100
++++ b/src/webserver/webserver.cpp	2026-12-25 00:52:30.370351596 +0100
+@@ -63,6 +63,7 @@
+         server.set_keep_alive_max_count(1000000);
+         server.Post("/api/v1/rally/read",RallyRead);
+         server.Post("/api/v1/rally/keys",RallyKeys);
++        server.Post("/api/v1/rally/hold",RallyHold);
+         server.Get("/api/v1/rally/frame",RallyFrame);
+         server.Get("/api/v1/rally/overlay",RallyOverlay);
+         server.Post("/api/v1/rally/tmu/read",RallyTmuRead);

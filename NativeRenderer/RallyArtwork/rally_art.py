@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Reviewed public source art only. This table is shared by CI and app packaging."""
+"""The artwork of this project by its checksums. The audit lets nothing else pass (Tools/Publication)."""
 
 PUBLIC_ART = {
     'badlands.png': '97c303173f799ca31d3c2f58c70a40b578eb96bdd706d7213d73d258f674e6b3',
     'courtyard.png': '13833ef04026455a7ee77e424d59fcef6d95cb576a04a6492cbcf68b436d2347',
-    'downs.png': '70e8d26551ae67d3f980f00df695de0b6a518ccfe5fa3f0d2af14f7b80f1ba4a',
-    'floodlights.png': 'e2b44fdba5524ab85a1c8c9ebf532f9f8c717ff9ce741fe5b9ad5293811e692e',
     'grain-asphalt.png': 'dd02a9fe3c5b42b5cb664dc81ed128c57b3425345702c9b87447b650e8339f70',
     'grain-dirt.png': '30e085c2e16bd7ac05ca1ef8c760060c8e74b51b01ec5c9aaf938e04d89452fd',
     'grain-grass.png': 'eed602d6a422b45700db63037ff388bee464b4f4724449fca921c76c039141c2',
@@ -16,27 +14,40 @@ PUBLIC_ART = {
     'grain-snow.png': 'e2ed48d629bb2b4144ccbafe37851925c69f3ad2fe5421e63f77844b582c06cb',
     'grain-stone.png': '49acd8f3f37a7e5690ece893929738535c14c7d1f498c4b6149b6239b9fe9c0a',
     'grain-wood.png': 'eb95a61d2709d4ace4c21dbad394181aa1d990e86a2e3c4a2e8790be6947c696',
-    'gravel.png': '57d16c1c7c3b67860fe91767a0e0a4cf1ffa8475b83d0e4c18c10fdef1c7a231',
     'hillside.png': '78812211005448ae85b0048c04ff9a87c563e1402afe38b9d2c7f0c2425f5d7c',
     'hinterland.png': '2d5e24d4e26425cbbc008f7812e2196e038308d0a279f14cd68c0673116a6661',
-    'interior.png': '655dccef8139f684a229497ab16d93a7169665828f53540e5ccccad85eae53b5',
-    'karst.png': '7ffa6ba16ca3be68559a239fd95cad3d3d4ba7cb46c4bd8f61c1ef373f3f1a9c',
-    'mesas.png': '5778a2da631fc3b0e4e11f64370ae229f817d7d828fcbf0f72911bcb9b323bda',
-    'moonlight.png': '7176bb2af9ec6163fec08978a5761d0862fb782b9bf952918fc2d2d422ce8722',
     'outdoors.png': 'f3ea93458ace6b600f167db7f23e00f9982e4303001156b2919bf75cffa8ab7b',
-    'rockies.png': '01fe0fba370d4d2352eb44155fa30747ab6183ab73e30403b759c97b6f79d5a6',
+    'sky-arizona-day.jpg': '4c95a4116ada852b7125b7073f9a4753a9d494e5f7d1c9bfdff65ad01e6f9205',
+    'sky-canada-day.jpg': 'e152d2962b1e12973fe18912df75c75b63a6bfdf0acdc68aa9daf7cec1279945',
+    'sky-canada-night.jpg': 'b2c28db01182b6ec28a774523290a0d7ea06487519d2bdbbcbb89ecbaf1bea0d',
+    'sky-china-day.jpg': '7177e14d4e460367015277eb6e58807a9fadb2e8dad4cdd8c896528381319873',
+    'sky-china-night.jpg': 'ad59037e14b98af7620891417ac45bed707329cf09a8ea4973686e671a3f943c',
+    'sky-italy-day.jpg': 'd409f0dd025dad232d5870fc69e9626ac815d58e9ad5ea788caa8205e612a3d3',
+    'sky-italy-night.jpg': '2b0d6ad086a5990c92a02e897e28b494eacaf57ee1088216a10fe00b5e1f1983',
+    'sky-stadium.jpg': '2ca46cd09f6ab262651958ef9cde064882082f848847ba5c8f432fb54c5f6d85',
+    'sky-sweden-day.jpg': '1c5ca0fca1f0da78bbe7b6d1a20c08aed97b3770e6a755cefa4966f1014d82a5',
+    'sky-sweden-night.jpg': '0e852282e61a30feac5b9b8c1ec6294050e84cb1b7a0ce761ee1533953ed141c',
+    'sky-wales-day.jpg': 'b5121d870c0b5345c27368809aba01f51a491daf85b74de2141780ae24282201',
+    'sky-wales-night.jpg': 'eb572a3a58153cc1daf242bb515e556c42eeed19f9653d307a61fe6c8ee9da8d',
     'spectators.png': '454862eaaae955c0bcc9c089186aa5467859ad8650503c86de348d63ee587793',
-    'taiga.png': 'b2b7cb882ba1374c6d30a46b1aebfacbde4d736ede162b6f8616118900101c70',
-    'tuscany.png': 'acf77a42b4ed0aa4c8e4ec3b5389de1b05354f44cf29fcdacb44a4fa7ec49ace',
-    'verge.png': '09eea4efb9a67ced729d96fb569d4217ecb10b58025308e109f0516ecc0e1a71',
     'woodland.png': '917995de3340d1ed337ae428f88a2ee740d8fbbc2329c1b0770d55a300e80c9d',
     'woodlands.png': 'f793001ee2f27fc31d9c7ff03af3f5b310e86bf19cc080efc88cb699abf63551',
 }
 
-# Reviewed as well, but only in the history: this fork painted Sweden, Italy and
-# the rock of Canada anew.
-EARLIER_ART = {
-    'alpine.png': 'be74bbc3c0c521c905e2b466cbe7e5b5a2e7a4b4e0ac63389d99d15beff60c36',
-    'lowlands.png': 'fac7dc5e96c95a855457425d974d4239f7a80f22a94a1b858f9ddf0437bdf9d3',
-    'rockies.png': '6e2d72edb35a6ddf4e548c9b84299689f32b8241b5da0a8924beeb039a67918e',
-}
+# Reviewed as well, but only in the history.
+EARLIER_ART = (
+    ('alpine.png', 'be74bbc3c0c521c905e2b466cbe7e5b5a2e7a4b4e0ac63389d99d15beff60c36'),
+    ('downs.png', '70e8d26551ae67d3f980f00df695de0b6a518ccfe5fa3f0d2af14f7b80f1ba4a'),
+    ('floodlights.png', 'e2b44fdba5524ab85a1c8c9ebf532f9f8c717ff9ce741fe5b9ad5293811e692e'),
+    ('gravel.png', '57d16c1c7c3b67860fe91767a0e0a4cf1ffa8475b83d0e4c18c10fdef1c7a231'),
+    ('interior.png', '655dccef8139f684a229497ab16d93a7169665828f53540e5ccccad85eae53b5'),
+    ('karst.png', '7ffa6ba16ca3be68559a239fd95cad3d3d4ba7cb46c4bd8f61c1ef373f3f1a9c'),
+    ('lowlands.png', 'fac7dc5e96c95a855457425d974d4239f7a80f22a94a1b858f9ddf0437bdf9d3'),
+    ('mesas.png', '5778a2da631fc3b0e4e11f64370ae229f817d7d828fcbf0f72911bcb9b323bda'),
+    ('moonlight.png', '7176bb2af9ec6163fec08978a5761d0862fb782b9bf952918fc2d2d422ce8722'),
+    ('rockies.png', '01fe0fba370d4d2352eb44155fa30747ab6183ab73e30403b759c97b6f79d5a6'),
+    ('rockies.png', '6e2d72edb35a6ddf4e548c9b84299689f32b8241b5da0a8924beeb039a67918e'),
+    ('taiga.png', 'b2b7cb882ba1374c6d30a46b1aebfacbde4d736ede162b6f8616118900101c70'),
+    ('tuscany.png', 'acf77a42b4ed0aa4c8e4ec3b5389de1b05354f44cf29fcdacb44a4fa7ec49ace'),
+    ('verge.png', '09eea4efb9a67ced729d96fb569d4217ecb10b58025308e109f0516ecc0e1a71'),
+)

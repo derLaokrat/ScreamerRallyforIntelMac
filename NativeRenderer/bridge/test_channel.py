@@ -9,7 +9,7 @@ import time
 import unittest
 
 from channel import Channel
-from input_lease import InputLease
+from input_lease import Input
 
 
 class App:
@@ -119,30 +119,30 @@ class DirectKeys(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="rally-")
         self.path = Path(self.folder.name)/"input.json"
-        self.lease = InputLease(self.path, "test")
+        self.lease = Input(self.path, "test")
 
     def tearDown(self):
         self.folder.cleanup()
 
     def message(self, seq, keys=(), **more):
-        return dict(schema="screamer-input/v1", epoch="test", seq=seq, focused=True, pressed_keys=list(keys), **more)
+        return dict(schema="screamer-rally-input/1", epoch="test", seq=seq, focused=True, pressed_keys=list(keys), press_counts={}, **more)
 
     def test_a_message_counts_like_the_file(self):
-        self.lease.accept(self.message(1, ["up"], original_unseen=True), now=10)
-        self.assertEqual((self.lease.desired(10.1), self.lease.original_unseen), ({"up"}, True))
-        self.assertEqual(self.lease.desired(10.6), set())          # silence releases the keys
+        self.lease.accept(self.message(1, ["up"]), now=10)
+        self.assertEqual((self.lease.keys(10.1), self.lease.focused), ({"up"}, True))
+        self.assertEqual(self.lease.keys(10.6), set())          # silence releases the keys
         self.lease.accept(self.message(2, ["nonexistent"]), now=11)
-        self.assertEqual(self.lease.desired(11), set())
+        self.assertEqual(self.lease.keys(11), set())
         self.assertIn("nonexistent", self.lease.error)
 
     def test_an_old_file_cannot_interfere(self):
         self.path.write_text(json.dumps(self.message(1, ["down"])))
-        self.assertEqual(self.lease.desired(10), {"down"})
+        self.assertEqual(self.lease.keys(10), {"down"})
         self.lease.accept(self.message(2, ["up"]), now=10.1)
         self.path.write_text(json.dumps(self.message(1, ["down", "left"])))
-        self.assertEqual(self.lease.desired(10.2), {"up"})
+        self.assertEqual(self.lease.keys(10.2), {"up"})
         # Without the socket, the file is what counts again.
-        self.assertEqual(self.lease.desired(10.7), {"down", "left"})
+        self.assertEqual(self.lease.keys(10.7), {"down", "left"})
 
 
 if __name__ == "__main__":
