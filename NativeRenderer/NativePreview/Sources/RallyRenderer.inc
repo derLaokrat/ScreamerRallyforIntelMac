@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// From the messages of the bridge to the pictures on the screen. There is one
+// From the moments of the game to the pictures on the screen. There is one
 // renderer for the whole run. It draws a page of the menus, a race, or both.
 
 struct State {
@@ -9,6 +9,10 @@ struct State {
     Shelf shelf;Turntable table;
     RaceInstruments race;MenuPages pages;
     // ---- the game
+    std::unique_ptr<rally::Game> game;uint64_t gameFrames=0;        // none for the pictures of a test
+    GameSound *sound=nil;NSString *library=nil;
+    // ---- the original, for the modes that the game does not have yet
+    bool original=false,leaving=false;int wanted=-1;double pressedAt=0;     // the mode that its menu has to be led to
     NSString *livePath=nil,*inputPath=nil,*session=nil;             // state and input as files, and whose keys are down
     NSTask *sessionTask=nil;NSFileHandle *sessionLog=nil;NSString *startupError=nil;
     dispatch_source_t livePoller=nil,inputHeartbeat=nil;
@@ -29,13 +33,14 @@ struct State {
     // ---- what is on the screen
     enum class Showing { Nothing,Page,Stage,Flight,Race } showing=Showing::Nothing;
     std::string shownRace,paintedRace;int paintedPictures=0;        // the bridge lets a race begin once it is painted
-    int shownCamera=-1;double presentAt=0,flight=0,flightAt=0;int flightTrack=-1;
+    int shownCamera=-1,shownCuts=0;double presentAt=0,flight=0,flightAt=0;int flightTrack=-1;
     int stageCar=-1;double stageSince=0;
     std::array<LookResult,2> looks;                                 // the main one, and the mirror or player two
     bool mirrorShown=false,splitShown=false;double shownScale=1;
     std::optional<Conditions::Light> light;                         // another one than that of the race
     SceneScale sceneScale;
     NSUInteger width=0,height=0;bool fullScreen=false;double fixedTime=-1;
+    std::deque<std::string> script;std::string scriptKey;double scriptAt=0,steadyTime=-1;       // keys that a test presses, and a clock of its own
     // ---- figures
     std::mutex metricsLock;
     FrameMetrics::Samples gpuMs,encodeMs,drawableWaitMs,intervals;
@@ -110,7 +115,12 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
 }
 - (instancetype)initWithShader:(NSString *)shader report:(NSString *)report;
 - (void)startLive:(NSString *)path input:(NSString *)input channel:(LiveChannel *)channel;
+- (void)endLive;
 - (void)takeState:(NSDictionary *)j;
+- (void)keep:(LiveFrame)frame;
+- (void)askGame:(double)shown;
+- (void)leadOriginal:(LiveFrame &)frame;
+@property(nonatomic,copy)void (^asked)(rally::Game::Request);       // what the game cannot do itself
 - (void)publishInput;
 - (void)releaseInput;
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down;
@@ -127,6 +137,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     self=[super init];if(!self)return nil;
     state=std::make_unique<State>();State &s=*state;
     s.reportPath=report;
+    s.files=dispatch_queue_create("local.screamer.files",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
     s.device=graphicsCard();
     if(!s.device)throw std::runtime_error("No Metal device available");
     s.queue=[s.device newCommandQueue];
@@ -147,14 +158,13 @@ static dispatch_queue_t messageQueue() {
     return dispatch_queue_create("local.screamer.messages",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
 }
 - (void)startLive:(NSString *)path input:(NSString *)input channel:(LiveChannel *)channel {
-    State &s=*state;s.livePath=path;s.inputPath=input;s.channel=channel;
+    State &s=*state;s.livePath=path;s.inputPath=input;s.channel=channel;s.lastLiveData=nil;s.sessionStopping=false;
     __weak PreviewRenderer *weakSelf=self;
     dispatch_queue_t queue=channel?channel.queue:messageQueue();
     s.livePoller=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
     dispatch_source_set_timer(s.livePoller,DISPATCH_TIME_NOW,10*NSEC_PER_MSEC,2*NSEC_PER_MSEC);
     dispatch_source_set_event_handler(s.livePoller,^{@autoreleasepool{[weakSelf pollLive];}});
     dispatch_resume(s.livePoller);
-    s.files=dispatch_queue_create("local.screamer.files",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
     channel.received=^(NSData *message){
         id j=[NSJSONSerialization JSONObjectWithData:message options:0 error:nil];
         if([j isKindOfClass:NSDictionary.class])[weakSelf takeState:j];
@@ -193,24 +203,77 @@ static dispatch_queue_t messageQueue() {
             }
         }
         frame.pose.t=s.place;
-        if(!all.empty()){
-            // Never blend one camera into another, or a race into the next.
-            const auto &last=all.back();
-            if(frame.race!=last.race || frame.hidden!=last.hidden || frame.rearHidden!=last.rearHidden ||
-               frame.cameraMode!=last.cameraMode || frame.rearMode!=last.rearMode || frame.split!=last.split)all.clear();
-            else{
-                learnWheelRates(last.pose,frame.pose);
-                if(frame.sampleAt==last.sampleAt)all.pop_back();
-            }
-        }
-        all.push_back(std::move(frame));
-        while(all.size()>8)all.pop_front();
+        [self keep:std::move(frame)];
         s.liveStates++;
     }catch(const std::exception &error){
         std::lock_guard<std::mutex> guard(s.liveLock);
         if(s.parseProblem!=error.what())fprintf(stderr,"Not understood: %s\n",error.what());
         s.parseErrors++;s.parseProblem=error.what();
     }
+}
+
+// With the lock held. The last few moments stay, to draw what lies between them.
+- (void)keep:(LiveFrame)frame {
+    auto &all=state->liveFrames;
+    if(!all.empty()){
+        // Never blend one camera into another, or a race into the next.
+        const auto &last=all.back();
+        if(frame.epoch!=last.epoch || frame.race!=last.race || frame.hidden!=last.hidden || frame.rearHidden!=last.rearHidden || frame.cuts!=last.cuts ||
+           frame.cameraMode!=last.cameraMode || frame.rearMode!=last.rearMode || frame.split!=last.split)all.clear();
+        else if(frame.pose.t<=last.pose.t){frame.pose.t=last.pose.t;all.pop_back();}      // the same step, with something else that is new
+        else learnWheelRates(last.pose,frame.pose);
+    }
+    all.push_back(std::move(frame));
+    while(all.size()>8)all.pop_front();
+}
+// The game goes on until the moment at which this picture will be seen. It is
+// there on time, whatever the display does, and one step always lies ahead.
+- (void)askGame:(double)shown {
+    State &s=*state;
+    if(!s.game || s.original)return;
+    if(!s.script.empty() && shown-s.scriptAt>.2){
+        s.scriptAt=shown;
+        if(!s.scriptKey.empty()){s.game->key(s.scriptKey,false);s.scriptKey.clear();}
+        else {
+            // One key after another. Those with a plus stay down, and a dot waits.
+            std::string key=s.script.front();s.script.pop_front();
+            const bool stays=key.size()>1 && key[0]=='+';if(stays)key.erase(0,1);
+            if(key!="."){s.game->key(key,true);if(!stays)s.scriptKey=key;}
+        }
+    }
+    if(const int race=raceNumber(s.paintedRace))s.game->on_screen(race);
+    s.game->advance(shown);
+    for(const auto &picture:s.game->take_pictures()){
+        LiveFrame frame=frameOf(picture,s.library,++s.gameFrames);
+        std::lock_guard<std::mutex> guard(s.liveLock);
+        [self keep:std::move(frame)];
+    }
+    [s.sound play:s.game->music()];
+    const auto request=s.game->take_request();
+    if(request.what!=rally::Game::Request::None && self.asked)self.asked(request);
+}
+// The original has a main menu of its own. On the way in it is led through it to
+// the mode that was chosen here, and as soon as it is back there, it is over.
+- (void)leadOriginal:(LiveFrame &)frame {
+    State &s=*state;const double now=nowSeconds();
+    const bool atMenu=frame.menu && (frame.menu->screen=="main" || frame.menu->screen=="name");
+    if(s.wanted<0){
+        if(atMenu && !s.leaving){s.leaving=true;[s.sessionTask terminate];}
+        return;
+    }
+    if(frame.menu && !atMenu && frame.menu->screen!="loading"){s.wanted=-1;return;}
+    if(atMenu && frame.menu->screen=="main" && now-s.pressedAt>.35){
+        s.pressedAt=now;
+        const int off=s.wanted-frame.menu->selected;
+        NSString *key=off>0?@"right":off<0?@"left":@"enter";
+        [self press:key code:0xffff down:YES];
+        __weak PreviewRenderer *weakSelf=self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[weakSelf press:key code:0xffff down:NO];});
+    }
+    static const char *names[]={"Arcade","Championship","Time attack","Two players"};
+    MenuHud::Values page;page.screen="loading";page.title=rally::say(names[std::clamp(s.wanted,0,3)]);page.over=rally::say("Loading");
+    if(frame.menu)page.track=frame.menu->track;
+    page.night=true;frame.menu=page;
 }
 
 // ---- keys, and what the bridge has to know -----------------------------------
@@ -231,9 +294,13 @@ static dispatch_queue_t messageQueue() {
     dispatch_async(s.files,^{[data writeToFile:path options:NSDataWritingAtomic error:nil];});
 }
 - (void)releaseInput {
-    State &s=*state;[s.pressedKeys removeAllObjects];[s.pressedCodes removeAllObjects];s.inputFocused=false;[self publishInput];
+    State &s=*state;[s.pressedKeys removeAllObjects];[s.pressedCodes removeAllObjects];s.inputFocused=false;
+    if(s.game && !s.original)s.game->let_go();else [self publishInput];
 }
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down {
+    if(!state->original || state->wanted<0)[self press:key code:code down:down];
+}
+- (void)press:(NSString *)key code:(unsigned short)code down:(BOOL)down {
     State &s=*state;if(!key.length)return;
     NSNumber *number=@(code);
     if(down){
@@ -243,17 +310,27 @@ static dispatch_queue_t messageQueue() {
         NSString *known=s.pressedCodes[number];if(!known)return;
         [s.pressedCodes removeObjectForKey:number];
         if(![s.pressedCodes.allValues containsObject:known])[s.pressedKeys removeObject:known];
+        key=known;
     }
-    [self publishInput];
+    if(s.game && !s.original)s.game->key(key.UTF8String,down);else [self publishInput];
 }
 - (void)stopSession {
     State &s=*state;s.sessionStopping=true;[self releaseInput];
+    [s.sound run:NO];
+    [self endLive];
+    if(s.files)dispatch_sync(s.files,^{});
+    // A drive that is not over counts as far as it has come.
+    [s.sound close];s.sound=nil;s.game=nullptr;
+}
+// No more messages from the bridge.
+- (void)endLive {
+    State &s=*state;
     if(s.inputHeartbeat){dispatch_source_cancel(s.inputHeartbeat);s.inputHeartbeat=nil;}
     if(s.livePoller){dispatch_source_cancel(s.livePoller);s.livePoller=nil;}
-    if(s.files)dispatch_sync(s.files,^{});
-    [s.channel close];
+    [s.channel close];s.channel=nil;
     if(s.sessionTask.running)[s.sessionTask terminate];
     if(s.sessionLog){[s.sessionLog closeFile];s.sessionLog=nil;}
+    s.sessionTask=nil;s.inputPath=s.livePath=nil;s.paintedRace.clear();
 }
 - (void)setForeground:(BOOL)active {
     if(state->foreground.exchange(active)!=bool(active))state->foregroundGeneration.fetch_add(1);
@@ -298,17 +375,24 @@ static dispatch_queue_t messageQueue() {
     const float width=target.width,height=target.height;
 
     // ---- the newest state of the game, and the last few steps of its race
+    const double shown=s.steadyTime>=0?s.steadyTime:std::max(s.presentAt,began);
+    [self askGame:shown];
+    const bool here=s.game && !s.original;
     LiveFrame frame;std::vector<CameraSample> samples;double playAt=0,age=0;bool waiting=false;
     {
         std::lock_guard<std::mutex> guard(s.liveLock);
         if(!s.liveFrames.empty()){
             frame=s.liveFrames.back();
-            age=std::max(0.,nowSeconds()-s.clockOffset-frame.publishedAt);
-            playAt=s.playback.show(began,std::max(s.presentAt,began));
-            waiting=s.playback.waits();
+            if(here)playAt=shown;
+            else{
+                age=std::max(0.,nowSeconds()-s.clockOffset-frame.publishedAt);
+                playAt=s.playback.show(began,shown);
+                waiting=s.playback.waits();
+            }
             if(!frame.race.empty())for(const auto &f:s.liveFrames)samples.push_back(f.pose);
         }
     }
+    if(s.original)[self leadOriginal:frame];
     NSString *session=@(frame.epoch.c_str());
     if(session.length && ![session isEqual:s.session]){[self releaseInput];s.session=session;[s.pressCounts removeAllObjects];[self publishInput];}
     if(age>.75 && s.inputFocused && s.pressedKeys.count)[self releaseInput];
@@ -347,9 +431,9 @@ static dispatch_queue_t messageQueue() {
         if(showing!=Showing::Race)[self requestPainting:page.track night:page.night];
     }
     if(racing)s.race.prepare(s.device,width,height,frame.split);
-    if(showing==Showing::Race && (frame.race!=s.shownRace || frame.cameraMode!=s.shownCamera)){
+    if(showing==Showing::Race && (frame.race!=s.shownRace || frame.cameraMode!=s.shownCamera || frame.cuts!=s.shownCuts)){
         std::lock_guard<std::mutex> guard(s.metricsLock);
-        s.sceneScale.cut();s.shownRace=frame.race;s.shownCamera=frame.cameraMode;
+        s.sceneScale.cut();s.shownRace=frame.race;s.shownCamera=frame.cameraMode;s.shownCuts=frame.cuts;
     }
 
     id<MTLCommandBuffer> command=[s.queue commandBuffer];command.label=@"Rally";
@@ -365,7 +449,7 @@ static dispatch_queue_t messageQueue() {
     size_t first=0,second=0;float share=1;
     std::vector<Actor> actors;
     if(showing==Showing::Race){
-        const double span=sampleInterval(samples,playAt,first,second,share,1+(float)Playback::Clock::reach);
+        const double span=sampleInterval(samples,playAt,first,second,share,here?1:1+(float)Playback::Clock::reach);
         const auto &a=samples[first],&b=samples[second];
         if(span>.1 || simd_distance(a.main.eye,b.main.eye)>3000.f)share=1;
         const CameraSample &now=share<1?a:b;

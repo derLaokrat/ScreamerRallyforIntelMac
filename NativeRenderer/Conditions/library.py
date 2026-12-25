@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The library of the app: all courses and cars, read once from the files of the game.
 
-    library/course-0 to 6       a course as one scene (course_files.py)
+    library/course-0 to 6       a course as one scene (course_files.py), and as a car feels it (drive_files.py)
     library/cars, effects, environments     models of everything that moves (car_files.py)
     library/library.json        written last: which game this was made of, and by which code
 
@@ -22,12 +22,13 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from car_files import CARS, export_car, export_effects, export_environment
 from course_files import COURSES, export_course
+from drive_files import export_cars, export_drive
 from original_3dfx import require, sha
 
 GAME = 'STRT3FX.EXE'
 KNOWN_GAMES = {'9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1'}
 MODELS = 'models'
-CODE = ('car_files.py', 'course_files.py', 'library.py', 'materials.py', 'original_3dfx.py', 'world_motion.py')
+CODE = ('car_files.py', 'course_files.py', 'drive_files.py', 'library.py', 'materials.py', 'original_3dfx.py', 'world_motion.py')
 
 
 def landscapes():
@@ -93,7 +94,7 @@ class Building:
         self.missing = [part for part in (MODELS, *range(COURSES)) if not self.has(part)]
 
     def has(self, part):
-        return (self.root / 'cars/ready' if part == MODELS else course_folder(self.root, part) / 'scene.json').is_file()
+        return (self.root / 'cars/ready' if part == MODELS else course_folder(self.root, part) / 'course.rally').is_file()
 
     def done(self):
         return not self.missing and not self.running
@@ -132,10 +133,12 @@ def build_part(game_root, root, part):
         for name in ('cars', 'environments', 'effects'):
             shutil.rmtree(root / name, ignore_errors=True)
         export_models(game_root, root)
+        export_cars(game_root, root / 'cars')
         (root / 'cars/ready').write_text('')
     else:
         shutil.rmtree(course_folder(root, int(part)), ignore_errors=True)
         export_course(game_root, int(part), course_folder(root, int(part)), landscapes())
+        export_drive(game_root, int(part), course_folder(root, int(part)))      # last: this file says that the part is complete
 
 
 def main():

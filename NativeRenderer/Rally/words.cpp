@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "words.hpp"
+
+#include <cctype>
+#include <map>
+
+#include "RaceHud.hpp"
+
+namespace rally {
+
+namespace {
+
+const std::map<std::string, std::string>& words() {
+    static const std::map<std::string, std::string> all = {
+        {"Alone against the clock", "Allein gegen die Uhr"}, {"Arcade opponents", "Konkurrenz in Arcade"},
+        {"Automatic", "Automatik"}, {"Back", "Zurück"}, {"Best lap", "Beste Runde"}, {"Best time", "Bestzeit"},
+        {"Brakes", "Bremsen"}, {"Canada", "Kanada"}, {"Car", "Auto"}, {"Championship", "Meisterschaft"},
+        {"Change", "Ändern"}, {"Change setup", "Abstimmung ändern"}, {"Choose", "Wählen"},
+        {"Congratulations!", "Glückwunsch!"}, {"Continue", "Weiter"}, {"Damage", "Schäden"},
+        {"Difficulty", "Schwierigkeit"}, {"Dirt", "Erde"}, {"Done", "Fertig"}, {"Drive", "Antrieb"},
+        {"Every distance", "Alle Distanzen"}, {"Exit", "Beenden"}, {"Exit Screamer Rally?", "Screamer Rally beenden?"},
+        {"Finish", "Im Ziel"}, {"Four leagues, race after race", "Vier Ligen, Rennen für Rennen"},
+        {"Four-wheel drive", "Allradantrieb"}, {"Free run", "Freies Fahren"}, {"Front suspension", "Federung vorn"},
+        {"Front-wheel drive", "Frontantrieb"},
+        {"Gearbox, laps, opponents, sound and high scores", "Getriebe, Runden, Konkurrenz, Musik und Bestzeiten"},
+        {"Ghost car in time attack", "Geisterauto im Zeitfahren"}, {"Handling", "Fahrverhalten"},
+        {"High scores", "Bestzeiten"}, {"Italy", "Italien"}, {"Lap time", "Rundenzeit"}, {"Laps", "Runden"},
+        {"Loading", "Lädt"}, {"Main menu", "Hauptmenü"}, {"Manual", "Manuell"},
+        {"Multiplayer opponents", "Konkurrenz zu zweit"}, {"Music", "Musik"}, {"Name", "Name"},
+        {"New record", "Neuer Rekord"}, {"No", "Nein"}, {"Off", "Aus"}, {"On", "An"},
+        {"One race against five opponents", "Ein Rennen gegen fünf andere Autos"}, {"Pro", "Schwer"},
+        {"Quit", "Beenden"}, {"Race again", "Noch einmal"}, {"Rear suspension", "Federung hinten"},
+        {"Restart", "Neu starten"}, {"Result", "Ergebnis"}, {"Resume", "Weiter"}, {"Rookie", "Leicht"},
+        {"Save", "Speichern"}, {"Scroll", "Blättern"}, {"Select", "Bestätigen"}, {"Settings", "Einstellungen"},
+        {"Setup", "Abstimmung"}, {"Show", "Anzeigen"}, {"Snow", "Schnee"}, {"Stadium", "Stadion"},
+        {"Starting", "Startet"}, {"Surface", "Untergrund"}, {"Sweden", "Schweden"}, {"Take over", "Übernehmen"},
+        {"Time attack", "Zeitfahren"}, {"Tire pressure", "Reifendruck"}, {"Tire type", "Reifenart"},
+        {"Top speed", "Spitze"}, {"Total time", "Gesamtzeit"}, {"Track", "Strecke"}, {"Transmission", "Getriebe"},
+        {"Transmission in championship and time attack", "Getriebe in Meisterschaft und Zeitfahren"},
+        {"Two cars on a split screen", "Zwei Autos auf geteiltem Bildschirm"}, {"Two players", "Zu zweit"},
+        {"Type", "Tippen"}, {"Yes", "Ja"}, {"Your name", "Dein Name"}, {"asphalt", "Asphalt"}, {"dirt", "Erde"},
+        {"grass", "Gras"}, {"gravel", "Schotter"}, {"ice", "Eis"}, {"stone", "Stein"},
+    };
+    return all;
+}
+
+/// "3 laps", "Custom 2".
+std::string counted(const std::string& text) {
+    const size_t gap = text.find(' ');
+    if (gap == std::string::npos) return text;
+    const std::string first = text.substr(0, gap), rest = text.substr(gap + 1);
+    const auto number = [](const std::string& s) {
+        for (char c : s)
+            if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        return !s.empty();
+    };
+    if (number(first) && (rest == "lap" || rest == "laps")) return first + (rest == "lap" ? " Runde" : " Runden");
+    if (first == "Custom" && number(rest)) return "Eigene " + rest;
+    return text;
+}
+
+}  // namespace
+
+std::string say(const std::string& english) {
+    if (!RaceHud::german) return english;
+    if (const auto found = words().find(english); found != words().end()) return found->second;
+    if (const size_t comma = english.find(", "); comma != std::string::npos)
+        return say(english.substr(0, comma)) + ", " + say(english.substr(comma + 2));
+    return counted(english);
+}
+
+}  // namespace rally

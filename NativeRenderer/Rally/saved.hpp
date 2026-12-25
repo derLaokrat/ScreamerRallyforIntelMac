@@ -1,0 +1,73 @@
+// Names, settings, best times and leagues: the file CONFIG/CHOICE.DAT of the original.
+// The modes that still belong to the old program read the same file.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace rally {
+
+enum class Kind { League = 0, Arcade = 1, TimeAttack = 2 };     // as the tables count them
+
+/// One line of a table of best times.
+struct BestTime {
+    double seconds = 0;
+    std::string name;
+    int car = 0;
+};
+
+class Saved {
+ public:
+    static constexpr int kLines = 15, kTracks = 7, kDistances = 4, kSetups = 5, kSettings = 8;
+    enum Setting { Transmission, Detail, Laps, Opponents, TwoPlayerOpponents, GhostCar, Damages, Music };
+
+    /// Everything as it is before anybody has played.
+    Saved();
+    /// False if there is no such file, or another one. Then nothing changes.
+    bool load(const std::string& path);
+    /// All or nothing: a power cut must not leave half of it.
+    bool save(const std::string& path) const;
+
+    std::string name() const { return text(kName); }
+    void name(const std::string& letters);
+    /// The chosen course, as a place in the menu.
+    int32_t& course() { return number(0x13B058); }
+    int courses_open() const { return std::min(int(number(0x13B060)) + 3, kTracks); }
+    int32_t& setting(int which) { return number(0x13B074 + 4 * which); }
+    int32_t setting(int which) const { return number(0x13B074 + 4 * which); }
+    /// What the page of the best times shows: total or lap, the mode, the distance, the course.
+    int32_t& shown(int field) { return number(0x13B094 + 4 * field); }
+
+    int32_t& car() { return number(profile()); }
+    int cars_open() const { return number(profile() + 4) != 0 ? 5 : 4; }
+    /// One of the six values of a setup that the player has made: car 0 ... 3, setup 1 ... 4.
+    int32_t& part(int car, int setup, int place) { return number(profile() + 8 + car * 0x60 + (setup - 1) * 24 + 4 * place); }
+
+    std::vector<BestTime> totals(Kind kind, int track, int distance) const { return table(total_at(kind, track, distance)); }
+    std::vector<BestTime> laps(Kind kind, int track) const { return table(lap_at(kind, track)); }
+    /// Takes a time into its table if it is good enough. Returns its line there, or -1.
+    int enter_total(Kind kind, int track, int distance, const BestTime& time) { return enter(total_at(kind, track, distance), time); }
+    int enter_lap(Kind kind, int track, const BestTime& time) { return enter(lap_at(kind, track), time); }
+
+ private:
+    // Addresses of the original's memory: the file is a copy of it, number by number.
+    static constexpr int kStart = 0x13B03C, kSize = 0x8500, kName = 0x13B040;
+    static int total_at(Kind kind, int track, int distance) { return 0x13BA30 + int(kind) * 0x20D0 + track * 0x4B0 + distance * 0x12C; }
+    static int lap_at(Kind kind, int track) { return 0x141CA0 + int(kind) * 0x834 + track * 0x12C; }
+    int profile() const { return 0x13B100 + std::clamp(int(number(kStart)), 0, 3) * 0x188; }
+    int32_t& number(int address) { return block_[size_t(address - kStart) / 4]; }
+    const int32_t& number(int address) const { return block_[size_t(address - kStart) / 4]; }
+    std::string text(int address) const;
+    void write_text(int address, const std::string& text);
+    std::vector<BestTime> table(int address) const;
+    int enter(int address, const BestTime& time);
+    void repair();
+
+    std::array<int32_t, kSize / 4> block_{};
+};
+
+}  // namespace rally

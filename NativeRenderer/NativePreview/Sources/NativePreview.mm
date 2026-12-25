@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Screamer Rally in a window of the Mac: courses, cars, instruments and menus.
-// The original game goes on in a process of its own (Live/bridge) and only says
-// where everything is. None of its pictures are ever shown.
+// The game itself is in NativeRenderer/Rally. For the modes that it does not have yet
+// the original goes on in a process of its own (Live/bridge) and only says where
+// everything is. None of its pictures are ever shown.
 #import <AppKit/AppKit.h>
+#import <AVFAudio/AVFAudio.h>
 #import <MetalKit/MetalKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CAMetalDisplayLink.h>
@@ -23,6 +25,8 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using simd::float2;using simd::float3;using simd::float4;using simd::float4x4;
@@ -36,6 +40,8 @@ using simd::float2;using simd::float3;using simd::float4;using simd::float4x4;
 #include "Playback.hpp"
 #include "SceneScale.hpp"
 #include "LiveChannel.inc"
+#include "game.hpp"
+#include "words.hpp"
 
 static double nowSeconds() {return CACurrentMediaTime();}
 static NSString *applicationTitle() {
@@ -70,8 +76,9 @@ static CGSize synchronizeGameDrawable(MTKView *view) {
 #include "MenuHud.inc"
 #include "RallyFrame.inc"
 #include "RallyView.inc"
-#include "RallyRenderer.inc"
 #include "RallySession.inc"
+#include "RallyGame.inc"
+#include "RallyRenderer.inc"
 #include "RallyImport.inc"
 #include "RallyWindow.inc"
 
@@ -102,6 +109,12 @@ static int drawOffscreen(PreviewRenderer *renderer,NSString *path,NSUInteger wid
         id<MTLCommandBuffer> command=[renderer encodeTo:target drawable:nil];[command waitUntilCompleted];
         if(command.status==MTLCommandBufferStatusError)throw std::runtime_error(command.error.localizedDescription.UTF8String);
     };
+    if(s.game){
+        // A game plays itself: sixty pictures for each second, however long they take.
+        for(int n=0;n<frames;n++){s.steadyTime=n/60.;draw();}
+        savePNG(target,path);[renderer writeMetrics:[renderer metrics]];
+        return s.settled()?0:2;
+    }
     // Until everything that the state asks for is loaded, or cannot be.
     double deadline=nowSeconds()+60;
     do{draw();if(!s.shelf.problem().empty())deadline=std::min(deadline,nowSeconds()+3);}while(!s.settled() && nowSeconds()<deadline);
@@ -114,7 +127,7 @@ int main(int argc,const char **argv) {
     @autoreleasepool {try {
         Places places=findPlaces();
         RaceHud::german=speaksGerman(places);
-        NSString *shader=[places.resources stringByAppendingPathComponent:@"World.metal"],*live=nil,*input=nil,*report=nil,*offscreen=nil,*import=nil;
+        NSString *shader=[places.resources stringByAppendingPathComponent:@"World.metal"],*live=nil,*input=nil,*report=nil,*offscreen=nil,*import=nil,*play=nil;std::deque<std::string> script;
         int width=3840,height=2160,frames=120;double duration=0,fixedTime=-1,sceneScale=0;std::optional<Conditions::Light> light;
         for(int i=1;i<argc;i++){
             const std::string a=argv[i];
@@ -123,6 +136,9 @@ int main(int argc,const char **argv) {
             else if(a=="--report")report=next();else if(a=="--offscreen")offscreen=next();else if(a=="--import")import=next();
             else if(a=="--width")width=next().intValue;else if(a=="--height")height=next().intValue;else if(a=="--frames")frames=next().intValue;
             else if(a=="--duration")duration=next().doubleValue;else if(a=="--time")fixedTime=next().doubleValue;else if(a=="--scene-scale")sceneScale=next().doubleValue;
+            // Another library, and keys that press themselves: "enter . . +up".
+            else if(a=="--play")play=next();
+            else if(a=="--keys"){for(NSString *key in [next() componentsSeparatedByString:@" "])if(key.length)script.push_back(key.UTF8String);}
             else if(a=="--language")RaceHud::german=[next() isEqual:@"de"];
             else if(a=="--light")light=lightNamed(next());
             else throw std::runtime_error("Unknown argument "+a);
@@ -130,18 +146,20 @@ int main(int argc,const char **argv) {
         if(width<64 || height<64 || width>8192 || height>8192 || frames<1 || frames>10000)throw std::runtime_error("Invalid size or number of pictures");
         if(live && !input)input=[live.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"input.json"];
         auto prepare=[=](PreviewRenderer *renderer){
-            State &s=*renderer->state;s.light=light;s.fixedTime=fixedTime;
+            State &s=*renderer->state;s.light=light;s.fixedTime=fixedTime;s.script=script;
             if(sceneScale>0)s.sceneScale.fix(sceneScale);
         };
         if(offscreen){
-            if(!live)throw std::runtime_error("A picture needs a state");
+            if(!live && !play)throw std::runtime_error("A picture needs a state, or a game");
             PreviewRenderer *renderer=[[PreviewRenderer alloc] initWithShader:shader report:report];
-            prepare(renderer);[renderer startLive:live input:input channel:nil];
+            prepare(renderer);
+            if(play){renderer->state->library=play;renderer->state->game=makeGame(places,play);}
+            else [renderer startLive:live input:input channel:nil];
             return drawOffscreen(renderer,offscreen,(NSUInteger)width,(NSUInteger)height,frames);
         }
         [NSApplication sharedApplication];NSApp.activationPolicy=NSApplicationActivationPolicyRegular;
         PreviewApp *app=[PreviewApp new];
-        app->places=places;app->shader=shader;app->live=live;app->input=input;app->report=report;app->import=import;app->duration=duration;app->prepare=prepare;
+        app->places=places;app->shader=shader;app->live=live;app->input=input;app->report=report;app->import=import;app->play=play;app->duration=duration;app->prepare=prepare;
         NSApp.delegate=app;[NSApp run];
         return 0;
     }catch(const std::exception &e){fprintf(stderr,"Screamer Rally: %s\n",e.what());return 1;}}

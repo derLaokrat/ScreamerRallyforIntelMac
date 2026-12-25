@@ -101,6 +101,9 @@ class Engine:
             new = self.data/"Game.new"
             shutil.rmtree(new, ignore_errors=True)
             shutil.copytree(source, new/"SR")
+            if saved_game.path(self.game).is_file():        # somebody has played already, without the original
+                saved_game.path(new/"SR").parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(saved_game.path(self.game), saved_game.path(new/"SR"))
             shutil.rmtree(self.data/"Game", ignore_errors=True)
             new.rename(self.data/"Game")
         named = saved_game.prepare(self.game)

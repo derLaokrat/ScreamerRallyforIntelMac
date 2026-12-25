@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Where everything is: the game's files, the player's own folder, and the
-// process that runs the original (Live/bridge/live_bridge.py).
+// process that runs the original (Live/bridge/live_bridge.py) for the modes that
+// the game here does not have yet.
 
 struct Places {
     NSString *resources=nil;    // inside the app
@@ -52,11 +53,14 @@ static NSTask *pythonTask(const Places &places,NSArray<NSString *> *arguments) {
     return task;
 }
 
-// ---- the game itself. Every run has a folder for its notes.
+// ---- the original. Every run has a folder for its notes.
+static NSString *notesFolder(const Places &places) {
+    return [[places.support stringByAppendingPathComponent:@"Sessions"] stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+}
 struct Session { NSTask *task=nil;NSFileHandle *log=nil;NSString *folder=nil;NSString *problem=nil; };
 static Session makeSession(const Places &places) {
     Session session;
-    session.folder=[[places.support stringByAppendingPathComponent:@"Sessions"] stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    session.folder=notesFolder(places);
     NSString *notes=[session.folder stringByAppendingPathComponent:@"session.log"];
     NSError *error=nil;
     if(![NSFileManager.defaultManager createDirectoryAtPath:session.folder withIntermediateDirectories:YES attributes:nil error:&error] ||

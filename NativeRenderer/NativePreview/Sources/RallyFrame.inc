@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// One moment of the game, as the bridge describes it (live_bridge.py): a page, a race
-// or both. Included after everything that reads a part of it.
+// One moment of the game: a page, a race or both. It comes from the game itself
+// (RallyGame.inc), or from the bridge to the original (live_bridge.py).
+// Included after everything that reads a part of it.
 
 struct LiveFrame {
     uint64_t seq=0;double sampleAt=0,publishedAt=0;
@@ -17,6 +18,7 @@ struct LiveFrame {
     std::set<std::string> hidden,rearHidden;
     int cameraMode=-1,rearMode=-1;
     bool split=false,mirror=false;                  // the second camera belongs to player two, or to the mirror
+    int cuts=0;                                     // of the first camera. Nothing is blended across one
 };
 
 static ViewCamera cameraFromJSON(NSDictionary *camera) {

@@ -18,6 +18,7 @@ import zlib
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / name) for name in ('bridge', 'Conditions')]
 from clock_shared import now_ns
+import drive_files
 from game_scene import camera, projection, rotation
 import german
 import menu_state
@@ -201,9 +202,50 @@ def effects(folder):
         mesh.model()
 
 
+def drive(folder, track):
+    """The same road for the wheels: straight on, with a wall on both sides."""
+    road = drive_files.Road.__new__(drive_files.Road)
+    road.triangles, road.bounds, road.pieces, road.borders, road.ways = [], [], {}, {}, {}
+    cell = lambda x, z: (math.floor((x + drive_files.MIDDLE) / drive_files.CELL), math.floor((z + drive_files.MIDDLE) / drive_files.CELL))
+    for row in range(-8, 60):
+        z, begin = -row * 1000, len(road.triangles)
+        for corners in (((-3000, 0, z), (3000, 0, z), (3000, 0, z - 1000)), ((-3000, 0, z), (3000, 0, z - 1000), (-3000, 0, z - 1000))):
+            road.triangles.append((corners, row % 16 // 8, row + 8))
+            road.bounds.append((-3000, 3000, z - 1000, z))
+        for x in (-1, 0):
+            road.pieces.setdefault(cell(x, z - 500), []).append(range(begin, begin + 2))
+            road.ways.setdefault(cell(x, z - 500), []).append((0., 0, z - 500))
+            road.borders.setdefault(cell(x, z - 500), []).append((0., 2700 if x else -2700, z - 500))
+    # Out and back again on the same road.
+    places = [(300, -1000 - 1800 * n) for n in range(31)] + [(-300, -55000 + 1800 * n) for n in range(31)]
+    line = [(1, x, z, 0, (n + 1) % len(places), x, z, 0, x, z - (900 if n < 31 else -900), 0, 0, 0, 0) for n, (x, z) in enumerate(places)]
+    bends = [value for node, far in zip(line, drive_files.distances(line)) for value in (*node[5:7], *node[8:10], node[3], far)]
+    order, borders, ways, cells, grid = road.grid()
+    faces = b''.join(struct.pack('<9f2i', *(p[axis] for axis in range(3) for p in corners), kind, piece) for corners, kind, piece in road.triangles)
+    # Asphalt, and dirt that raises dust: grip on three kinds of tyres, roughness, dust, its spread, two sounds.
+    kinds = struct.pack('<3f6i', 1.4, 1.3, 1.2, 0, 1, 63, 0, 1, 0) + struct.pack('<3f6i', 1.2, 1.6, 1.5, 2, 5, 63, 0, 3, 0)
+    stands = b''.join(struct.pack('<6fif', x, 900, -4000 - 6000 * n, 0, 0, 0, 0, 0) for n, x in enumerate((1800, -1800) * 4))
+    drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), (len(road.triangles), faces),
+                      (len(order), order.tobytes()), (len(borders) // 3, borders.tobytes()), (len(ways) // 3, ways.tobytes()), (len(cells) // 6, cells.tobytes()),
+                      (len(grid), grid.tobytes()), (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),
+                      (2, struct.pack('<2fi2fi', 0, -20000, 0, 0, -40000, 3)), (8, stands))
+
+
+def garage(folder):
+    """Five cars that are all alike."""
+    place = {name: (slot, at) for slot, (name, at) in enumerate(PARTS)}
+    one = struct.pack('<16f', 140, 9000, 1, .9, .5, 30, -10, 550, 1, .96, 1, .96, .5, .5, .5, .5)
+    one += b''.join(struct.pack('<3f', *place[wheel][1]) for wheel, _ in drive_files.WHEELS) + struct.pack('<2i', 4, 40)
+    one += struct.pack('<8i', *(place[wheel][0] for wheel, _ in drive_files.WHEELS), *(place[axle][0] for _, axle in drive_files.WHEELS))
+    body = [place[name] for name in ('body', 'hatch', 'nose', 'fai')]
+    one += struct.pack('<6i', *(slot for slot, _ in body), -1, -1) + b''.join(struct.pack('<3f', *at) for _, at in body) + bytes(24)
+    drive_files.write(folder / 'cars.rally', (drive_files.CARS,), (5, b''.join(name.encode().ljust(16, b'\0') + one for name in drive_files.NAMES)))
+
+
 def library(root, tracks):
     for track in tracks:
         course(root / f'course-{track}', track)
+        drive(root / f'course-{track}', track)
         effects(root / f'effects/{track}')
         for night in (0, 1):
             folder = root / f'environments/{track}-{night}'
@@ -213,6 +255,7 @@ def library(root, tracks):
     for number in range(5):
         for night in (0, 1):
             car(root / f'cars/{number}-{night}', number, night)
+    garage(root / 'cars')
     return root
 
 
