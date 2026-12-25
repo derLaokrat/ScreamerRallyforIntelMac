@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The way of a course, the ground below it and the land around it, from authored numbers."""
 from array import array
+import json
 import math
 from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 import course_files
@@ -70,6 +72,19 @@ class CourseTests(unittest.TestCase):
                 path.write_bytes(damaged)
                 with self.assertRaises((ValueError, struct.error)):
                     read_land(path)
+
+    def test_things_come_down_to_the_land_and_trees_grow_on_it(self):
+        things = [{'name': '1:2:1:0', 'position': [10, 500, 30]}, {'name': '1:2:1:1', 'position': [40, 80, 60]}]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'wales.json').write_text(json.dumps({'moved': {'1:2:1:0': -420}, 'added': [[7, 1, 2, 3, 900]]}))
+            course = object.__new__(course_files.Course)
+            course.landscape, course.map = Path(folder) / 'wales', b''
+            with patch.object(course_files, 'map_objects', lambda data: iter(json.loads(json.dumps(things)))):
+                placed = list(course.things())
+                self.assertEqual([(t['name'], t['position']) for t in placed], [('1:2:1:0', [10, 80, 30]), ('1:2:1:1', [40, 80, 60]), ('added:0', [1, 2, 3])])
+                self.assertEqual((placed[2]['model'], placed[2]['angles'], placed[2]['listing']), (7, [0, 900, 0], 1))
+                course.landscape = Path(folder) / 'sweden'
+                self.assertEqual(list(course.things()), things)
 
     def test_every_course_has_a_landscape_name(self):
         self.assertEqual(len(course_files.LANDSCAPES), course_files.COURSES)

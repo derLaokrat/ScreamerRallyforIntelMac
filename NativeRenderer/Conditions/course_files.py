@@ -6,9 +6,11 @@ Every course has an archive with its map (MMP), its models (UNR), their pictures
 in them. This module puts it all together into one scene for the app, once and
 for all: a race needs nothing of its course from the running game.
 
-The original has no ground beyond the verges. A landscape of our own for every
-course joins the scene here. It is made from the data of the course, so it comes
-with the player's private pack; without it a course ends where it always did.
+The original has no ground beyond the verges, and much of what stands there hangs
+in the air. A landscape of our own for every course joins the scene here (.land),
+with a list of the trees and people that come down to it, and of trees that grow on
+it besides (.json). All of it is made from the data of the course, so it comes with
+the player's private pack. Without it a course ends where it always did.
 
 The layouts of map and models follow the notes of Rick Barber in
 ScreamerRally-Recomp (GPL-3.0), docs/re/native/world.md and extract.md.
@@ -236,8 +238,18 @@ class Course:
         self.assets.textures.append({'path': 'textures/land.jpg'})
         self.counts['land'] = len(indices)//3
 
-    def write(self):
+    def things(self):
+        """What stands on the map, on the ground of the landscape, and the trees that grow there besides."""
+        path = self.landscape.with_suffix('.json')
+        changes = json.loads(path.read_text()) if path.is_file() else {'moved': {}, 'added': []}
         for thing in map_objects(self.map):
+            thing['position'][1] += changes['moved'].get(thing['name'], 0)
+            yield thing
+        for number, (model, x, y, z, turn) in enumerate(changes['added']):
+            yield {'name': f'added:{number}', 'listing': 1, 'model': model, 'position': [x, y, z], 'angles': [0, turn, 0], 'animation': -1}
+
+    def write(self):
+        for thing in self.things():
             self.add(thing)
         require(self.batches, 'A course without anything in it')
         line = self.road()
