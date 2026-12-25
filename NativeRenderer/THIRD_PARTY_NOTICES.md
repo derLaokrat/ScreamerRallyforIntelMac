@@ -1,19 +1,14 @@
 # Attribution
 
-The scene extractor and memory/transform contracts were developed from the reverse engineering and source in [Rick-Barber/ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp), distributed under GPL-3.0. The local prototype source is licensed under GPL-3.0-only; a copy is in `LICENSE`.
+Reading courses, cars and materials, and the places of everything in the memory of the game, is based on the reverse engineering and source of [Rick-Barber/ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp), distributed under GPL-3.0. Relevant sources there:
 
-Relevant upstream sources include:
+- `docs/re/native/world.md`, `extract.md`, `dynamics.md` and the conventions for cameras and materials
+- `crates/sr-runtime/src/native/{world,extract,transforms,textures,frame}.rs`
 
-- `docs/re/native/world.md`, `extract.md`, and the documented camera/material conventions.
-- `crates/sr-runtime/src/native/{world,extract,transforms,textures,frame}.rs`.
-- The separation of static scene data and dynamic frame data in `sr-scene`.
+The app began as a fork of [ronaldmannak/ScreamerTrilogy](https://github.com/ronaldmannak/ScreamerTrilogy), GPL-3.0-only, which itself builds on the work above. A copy of the license is in `LICENSE`.
 
-The macOS renderer itself is Objective-C++ and Metal. It does not directly execute the Windows x86 runtime or use its Windows exception handling or write-watch rollback mechanism.
+A built app contains [DOSBox Staging](https://github.com/dosbox-staging/dosbox-staging) 0.83.1 with the changes in `Tools/Engine`, under GPL-2.0-or-later (`LICENSE-DOSBOX`), as a program of its own. The libraries that it was built with are pinned by the vcpkg commit in its archive, and their licenses are in the app's `Resources/Licenses/Libraries`. The app also contains Python 3.14, with its license in `Resources/Python`.
 
-The live application bundles a locally built ARM64 DOSBox Staging 0.83.1 runtime. `Tools/Engine` retains its exact source/patch recipe and GPL-2.0-or-later license. The separate engine process owns original game execution; the Objective-C++ renderer consumes read-only snapshots. `Tools/Packaging` bundles Python 3.14 and the engine/Python dependency closure; its runtime manifest lists the actual imported libraries. Python's license is copied with its private standard library. No runtime binary is committed in this source subtree.
+Instruments and menus are set in Manrope 4.505, copyright 2019 The Manrope Project Authors (https://github.com/googlefonts/manrope), under the SIL Open Font License 1.1. The font and its license are in `NativePreview/Fonts` and in the app's `Resources/Fonts`.
 
-Screamer, Screamer 2 and Screamer Rally executables and original assets are owned by their respective rights holders. They are supplied by the user, kept outside version control, and are not included with the prototype source.
-
-Public apps built with `Tools/Packaging/build_public.py` exclude original game data. The bundled importer copies the user's owned files and generates artwork/scenes in private Application Support storage. The app bundle remains unchanged.
-
-The race instruments are set in Manrope 4.505, copyright 2019 The Manrope Project Authors (https://github.com/googlefonts/manrope), under the SIL Open Font License 1.1. The font and its licence are in `NativePreview/Fonts` and in the app's `Resources/Fonts`.
+Screamer Rally, its program and its artwork belong to their rights holders. They are supplied by the player and are not part of this project.

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The bridge with an authored game at one end and an authored app at the other."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import struct
@@ -16,7 +17,7 @@ import live_bridge
 import saved_game
 from guest_memory import RAM_SIZE, Layout, Memory, SnapshotError
 from input_lease import SCHEMA, Input, Keyboard, canonical
-from live_api import LiveAPI, NotReady, sample_time_ns
+from live_api import HEAD, LiveAPI, NotReady, sample_time_ns
 from live_bridge import Session, Shelf, atomic_bytes
 
 
@@ -107,22 +108,59 @@ class LayoutTests(unittest.TestCase):
 
 
 class ConnectionTests(unittest.TestCase):
-    def test_only_this_computer(self):
-        for origin in ("http://example.com:80", "https://127.0.0.1", "http://user@127.0.0.1", "http://127.0.0.1/path"):
-            with self.assertRaises(SnapshotError):
-                LiveAPI(origin)
+    """With a small server in the place of the engine."""
+
+    def setUp(self):
+        self.answers, self.asked, test = [], [], self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                test.asked.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                status, body, closes = test.answers.pop(0)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.close_connection = closes
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, args=(.01,), daemon=True).start()
+        self.api = LiveAPI(server.server_port, timeout=5)
+        self.addCleanup(self.api.close)
+
+    def answer(self, body, status=200, closes=False):
+        self.answers.append((status, body, closes))
+
+    def test_several_places_at_one_moment(self):
+        self.answer(HEAD.pack(5, 500, 15) + b"\0\1\2\3" + b"ab")
+        data, info = self.api.batch([(64, 4), (8, 2)], 0x1000, after=(64, b"\7"))
+        self.assertEqual((data, info), ({64: b"\0\1\2\3", 8: b"ab"}, dict(taken=5, stack=500, caller=15)))
+        self.assertEqual(self.asked, [("/api/v1/rally/read", {"when": "step", "ranges": [[64, 4], [8, 2]], "wait": 0x1000, "after": [64, "Bw=="]})])
 
     def test_answers_have_to_fit_the_question(self):
-        api = LiveAPI("http://127.0.0.1:9")
-        def answer(**changes):
-            return json.dumps(dict(dict(ranges=[dict(address=64, data="AAECAw==")], stack=dict(address=500, data="AAAAAA8AAAA="), capture_ns=5,
-                                        frame_sync=True, linear_eip=0x1006), **changes)).encode()
-        with patch.object(api, "request", return_value=answer()):
-            data, info = api.batch([(64, 4)], 0x1000)
-            self.assertEqual((data[64], info), (b"\0\1\2\3", dict(taken=5, stack=500, caller=15)))
-        for wrong in (dict(ranges=[]), dict(ranges=[dict(address=65, data="AAECAw==")]), dict(ranges=[dict(address=64, data="AAEC")]), dict(linear_eip=0x1001), dict(frame_sync=False)):
-            with patch.object(api, "request", return_value=answer(**wrong)), self.assertRaises(SnapshotError):
-                api.batch([(64, 4)], 0x1000)
+        for body, status, error in ((HEAD.pack(5, 500, 15) + b"\0\1\2", 200, SnapshotError), (HEAD.pack(5, 500, 15) + bytes(5), 200, SnapshotError),
+                                    (b"The game is not there", 409, NotReady), (b"{}", 500, SnapshotError)):
+            self.answer(body, status)
+            with self.assertRaises(error):
+                self.api.batch([(64, 4)], 0x1000)
+        with self.assertRaises(SnapshotError):
+            self.api.read(RAM_SIZE-2, 4)
+        self.assertEqual(len(self.asked), 4)
+
+    def test_a_closed_connection_is_opened_again(self):
+        for closes in (True, False, True):
+            self.answer(b'{"held": true}', closes=closes)
+            self.assertTrue(self.api.hold(1.5))
+        self.answer(b'{"ok": true}')
+        self.api.keys({"up", "left"})
+        self.assertEqual([body for _, body in self.asked], [{"milliseconds": 1500}]*3 + [{"down": ["left", "up"]}])
 
     def test_a_reading_has_a_time_of_its_own(self):
         self.assertEqual(sample_time_ns(dict(taken=15), 10, 20), 15)

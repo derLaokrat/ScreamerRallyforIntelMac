@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Derive the deployment target from the complete bundled runtime."""
-import os
+"""Which macOS an app needs: the highest that anything inside it asks for."""
 import re
 import subprocess
 
-# SCREAMER_ARCH=x86_64 builds for Intel Macs, which macOS 27 no longer supports.
-ARCH = os.environ.get('SCREAMER_ARCH', 'arm64')
-MACOS_FLOOR = {"arm64": "27.2", "x86_64": "12.0"}[ARCH]
+ARCH, MACOS_FLOOR = 'x86_64', '12.0'
 
 
 def minimum_macos(app):

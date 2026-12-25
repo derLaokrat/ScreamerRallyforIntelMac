@@ -1,58 +1,45 @@
-# Screamer Rally: Classic and native Metal
+# How it works
 
-For current source-only setup and the game-data-free **0.4.0** apps, start with the [repository README](../README.md). App names are now Screamer, Screamer 2 and Screamer Rally; internal support folders retain their legacy Metal names. The **0.3.x** measurements below describe earlier local data-bearing builds.
+The app and the original are two separate programs.
 
-Version **0.3.7 / build 12** gives all three Metal apps a simple prelaunch **Classic / Upgraded** choice over each game's original loading-screen background. Classic starts an embedded stable Apple Silicon wrapper with the original renderer, 4:3 framing and original draw distance. Upgraded runs the original game in ARM64 DOSBox while Metal draws the world and cars. The chosen experience is remembered; Cancel leaves it unchanged.
-
-Upgraded renders at the window's display pixel resolution, including Retina scaling, with a 16:9 view and Full track draw distance. Widescreen extends the horizontal field of view without stretching the geometry. Full track uses the exported scene's range and can reveal authored scenery gaps. Resolution follows the window and display; there are no separate resolution, aspect or distance choices. Original textures retain their source resolution.
-
-Original physics remains unchanged: about 33 Hz for Rally and 50 Hz for Screamer and Screamer 2. Upgraded presentation targets 60 FPS with delayed camera/car interpolation. Menus, loading, pause and unsupported modes use the original framebuffer. These transitions happen automatically inside Upgraded; launching Classic selects the original renderer for the entire session.
-
-The Rally builder produces `<output>/Screamer Rally.app`, with identifier `local.screamer-rally.metal-player`. Double-click it to choose an experience and play using the original keyboard controls. Closing the window or ⌘Q stops its private engine. It bundles ARM64 Python, DOSBox and their libraries; Homebrew, Rosetta and an Xcode project are not runtime requirements. Original game files are owned local build inputs and remain excluded from Git.
-
-Upgraded configuration/saves live under `~/Library/Application Support/Screamer Rally Metal/GameData`; logs and per-session metrics are in its `Sessions` directory. Classic uses its existing `Screamer Native/screamerrally` support folder. Launch preferences are stored separately as `LaunchOptions.json` in the Metal support folder. The original installed wrappers and the `working-wrappers-2026-11-24` checkpoint remain independent.
-
-## Verified milestone and limitations
-
-A short actual China Arcade race exercised acceleration, steering, pause/resume and key release. Live native output measured **59.583 displayed FPS**, with 16.6668 ms presentation-interval p95 on the M5 Max. Original game-clock increments indicated **32.997 physics steps/s**. A separate live **3840×2160 offscreen render** passed with 0.7652 ms GPU-time p95; this is genuine geometry rasterization, not framebuffer upscaling. Offscreen output does not measure displayed FPS. See [Validation/LIVE.md](Validation/LIVE.md) for the reports and scope.
-
-The current renderer reads original car part transforms, environment texture selectors, reflection scroll and active effect slots from the same guest frame. It sorts transparency by batch. The original sky and HUD use the game's own drawing data. When weather changes, a validated rear camera renders the centered mirror in a second pass with its own depth buffer. Other views retain the original mirror pixels. Upgraded viewports preserve 16:9 framing, including constrained windows and fullscreen; Classic uses 4:3. Native races currently require the six-car profile; other modes preserve the original framebuffer. Broader track/race-transition and long-session validation remains outstanding. Original textures retain their source resolution.
-
-## Screamer and Screamer 2: experimental Metal
-
-Current builds name the three apps **Screamer.app**, **Screamer 2.app** and **Screamer Rally.app**. The same selector is included in each app. Their original executables and roughly 50 Hz timing remain unchanged. Both passed genuine 3840×2160 offscreen geometry checks. Screamer additionally passed an isolated 36.3-second native 4K player race at about 59.98 observed foreground FPS; its minimap preserves the original translucent darkening. Screamer 0.3.5/build10 also restores the original reflective window geometry/material with live environment offsets and frame selection; isolated 4K capture and original-UV GPU checks pass. See [Games/screamer/NATIVE-GRAPHICS.md](Games/screamer/NATIVE-GRAPHICS.md) and [minimap validation](Validation/screamer-minimap-runtime.json).
-
-Screamer 2's original sky/clouds and exact transparent original LFB overlays are now restored and validated in an input-free automatic demo. Player-race inputs and displayed 4K cadence remain unverified. Car animation, reflections, smoke, shadows and moving scenery have offline tests. Visual parity in every camera and effect combination is still unverified. See [Games/README.md](Games/README.md) for coverage and build instructions.
-
-## Rebuild the playable app
-
-The engine recipe and required build dependencies are documented in [Tools/Engine/README.md](Tools/Engine/README.md). Build into fresh directories:
-
-```sh
-python3 NativeRenderer/Tools/Engine/build_engine.py --output /path/to/fresh-engine
-python3 NativeRenderer/build_playable.py \
-  --engine /path/to/fresh-engine/build/dosbox \
-  --classic-app "/Applications/Screamer Rally.app" \
-  --game-root "/Applications/Screamer Rally.app/Contents/Resources/game" \
-  --initial-scene NativeRenderer/Assets/Extracted/china \
-  --initial-cars NativeRenderer/Assets/Extracted/cars \
-  --output NativeRenderer/build-live-new
+```text
+Screamer Rally (this app)            live_bridge.py                   DOSBox Staging
+window, keys, Metal          <-->    reads one finished step    <-->  runs the original, unseen
+menus, instruments, races            after the other                  driving, rules, sounds
+        |                                   |
+        '------------- library -------------'
+                courses and cars, read once from the files of the game
 ```
 
-The initial owned scene is a startup resource only. The bridge extracts the actual loaded race into a private per-session cache and publishes complete assets atomically. [Tools/Execution/LIVE_ENGINE.md](Tools/Execution/LIVE_ENGINE.md) covers engine lifecycle and original executable guards. [bridge/README.md](bridge/README.md) documents snapshots/input. [NativePreview/README-live.md](NativePreview/README-live.md) covers the native client, interpolation, asset replacement and presentation scheduling. [Tools/Packaging/README.md](Tools/Packaging/README.md) covers the private runtime.
+**The library** (`Conditions`) holds all seven courses, five cars, effects and surroundings as scenes of the app. `library.py` makes it from the files of the game, once, after the import or while the first pages are up. A race therefore needs nothing of its course from the running game.
 
-```sh
-python3 -m unittest discover -s NativeRenderer/bridge -p 'test_*.py'
-python3 -m unittest discover -s NativeRenderer/extractor -p 'test_*.py'
-python3 -m unittest discover -s NativeRenderer/Tools/Execution -p 'test_*.py'
-python3 NativeRenderer/bridge/verify_metal_contract.py
-'NativeRenderer/build-live/Screamer Rally.app/Contents/MacOS/RallyMetalPreview' --check-math
-```
+**The original** runs from a private copy of the game in the folder of the session. Its program file is made anew from the player's own (`bridge/game_program.py`): without the title, the demo, the CD player, the detail level, and without the drawing of the races. Between two steps it waits, and there the bridge reads where everything is.
 
-The separately retained captured-scene preview in `build/Screamer Rally Metal Preview.app` does not execute the game. Its historical measurements are in [Validation/README.md](Validation/README.md). The `--scene`, `--cars`, `--replay`, `--offscreen`, `--width`, `--height`, `--frames`, `--report` and `--check-math` diagnostic options remain available. Explicit `--live` accepts an externally supervised session; explicit offscreen rendering skips app-owned startup. Standalone developer previews and explicit `--live` diagnostics retain the Rendering menu and command-line rendering controls; bundled game sessions use the two launch experiences.
+**The bridge** (`bridge`) turns the numbers of the original into messages: which menu is open and what is chosen, or which race it is, where cameras and things are, and what the instruments say. There are thirty-three a second. The other way it takes the keys. When a race begins, it lets the emulated computer stand still until the app reports the race on its screen.
 
-## Attribution and local assets
+**The app** (`NativePreview`) is one Objective-C++ file with its parts (`Sources/NativePreview.mm`) and one file for the graphics card (`World.metal`), which is compiled at the start for the card that is there. It draws sixty pictures a second between the steps of the game (`Playback.hpp`). Pages of the menus, flights over a course, the turntable of the cars, races, the mirror and both halves of a game for two come from the same renderer.
 
-The extractor and transform/material conventions follow Rick Barber's [ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp). See `LICENSE` and `THIRD_PARTY_NOTICES.md`. Native renderer/extractor adaptations use GPL-3.0-only; the DOSBox engine modifications use GPL-2.0-or-later.
+## What makes a picture
 
-Original games, disc images, memory captures, extracted meshes/textures, PNGs, built apps and Instruments traces stay local and ignored. No game download or remote publication is part of the build.
+- The course, sorted by material, with a first pass for the depth alone. Walls and grounds get a grain of the same material that lies in the world in fixed sizes, so it stays where it is while the camera moves (`RallySurfaces.inc`).
+- The land around the course, if there is one, which blends into the painted sky (`RallyCourse.inc`).
+- Cars with round wheels and wheel wells, which reflect their surroundings (`RallyShape.hpp`, `RallyCars.inc`).
+- Dust, shadows and marks, sorted by distance.
+- Instruments and menus as letters and boxes at the full resolution of the display (`RaceHud.hpp`, `MenuHud.hpp`).
+
+The view itself can have fewer pixels than the display when a card is short of time (`SceneScale.hpp`). It changes its size only at a cut, never while driving.
+
+## Folders
+
+| Folder | What is in it |
+| --- | --- |
+| `NativePreview/Sources` | the app |
+| `NativePreview/Tests` | a made-up course and game, and all checks of the app ([README](NativePreview/Tests/README.md)) |
+| `bridge` | the connection to the original ([README](bridge/README.md)) |
+| `Conditions` | the library: courses, cars, materials |
+| `Importer` | the player's own game ([README](Importer/README.md)) |
+| `RallyArtwork` | skies, charts and grains ([where they come from](RallyArtwork/PROMPTS.md)) |
+| `Tools/Engine` | the changes to DOSBox Staging ([README](Tools/Engine/README.md)) |
+| `Tools/Packaging` | from the source to the disk image |
+
+`python3 NativeRenderer/run_regressions.py` runs every test that needs neither a Mac nor a file of the game.

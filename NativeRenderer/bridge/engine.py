@@ -2,7 +2,7 @@
 """The original inside its emulated computer: DOSBox Staging without a window.
 
 It plays the sounds, and everything else about it stays unseen. The bridge reads
-its memory through the connection that Tools/Engine/rally-bridge.patch adds.
+its memory through the connection that Tools/Engine/rally.patch adds.
 """
 import collections
 import fcntl
@@ -110,7 +110,7 @@ class Engine:
             self.port = free.getsockname()[1]
         configuration = self.session/"dosbox.conf"
         configuration.write_text(CONFIGURATION.format(session=plain(self.session), port=self.port, disc=plain(self.content/"game/cd/srally.cue")))
-        environment = dict(os.environ, SCREAMER_METAL_BRIDGE="1", SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software")
+        environment = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software")
         environment.pop("SDL_AUDIODRIVER", None)
         if not self.sound:
             environment["SDL_AUDIODRIVER"] = "dummy"
@@ -119,10 +119,6 @@ class Engine:
         self.log = (self.session/"runtime.log").open("wb")
         self.process = subprocess.Popen([str(self.program), "--noprimaryconf", "--nolocalconf", "--conf", str(configuration)],
                                         cwd=self.data/"Game", env=environment, stdout=self.log, stderr=subprocess.STDOUT)
-
-    @property
-    def address(self):
-        return f"http://127.0.0.1:{self.port}"
 
     def running(self):
         return self.process is not None and self.process.poll() is None

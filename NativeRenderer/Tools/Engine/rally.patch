@@ -1,0 +1,623 @@
+--- a/src/cpu/core_dyn_x86/decoder.h
++++ b/src/cpu/core_dyn_x86/decoder.h
+@@ -1300,6 +1300,13 @@
+ 		else gen_releasereg(DREG(EA));
+ 		gen_releasereg(DREG(TMPW));
+ 	} else {
++		const auto imm = withbyte ? static_cast<int8_t>(decode_fetchb()) : int8_t{0};
++		if (withbyte && op==DOP_CMP && decode.big_op && decode.modrm.rm==G_EAX && imm==3) {
++			// This can be the wait of Screamer Rally. The call reads the registers
++			// from memory, and the comparison then replaces all flags anyway.
++			dyn_save_critical_regs();
++			gen_call_function((void*)&Webserver::RallyObserve,"%Id",decode.op_start-decode.code_start);
++		}
+ 		if (op<=DOP_TEST) {
+ 			if (op==DOP_ADC || op==DOP_SBB) gen_needcarry();
+ 			else gen_discardflags();
+@@ -1307,7 +1314,7 @@
+ 		if (!withbyte) {
+ 			dyn_dop_word_imm(op,decode.big_op,&DynRegs[decode.modrm.rm]);
+ 		} else {
+-			gen_dop_word_imm(op,decode.big_op,&DynRegs[decode.modrm.rm],(int8_t)decode_fetchb());
++			gen_dop_word_imm(op,decode.big_op,&DynRegs[decode.modrm.rm],imm);
+ 		}
+ 	}
+ }
+--- a/src/cpu/core_dyn_x86.cpp
++++ b/src/cpu/core_dyn_x86.cpp
+@@ -32,6 +32,7 @@
+ #include "fpu/fpu.h"
+ #include "hardware/memory.h"
+ #include "hardware/port.h"
++#include "webserver/rally.h"
+ 
+ #define CACHE_MAXSIZE	(4096*3)
+ #define CACHE_TOTAL		(1024*1024*8)
+--- a/src/dosbox.cpp
++++ b/src/dosbox.cpp
+@@ -73,6 +73,7 @@
+ #include "utils/math_utils.h"
+ #include "webserver/webserver.h"
+ #include "webserver/bridge.h"
++#include "webserver/rally.h"
+ 
+ MachineType machine   = MachineType::None;
+ SvgaType    svga_type = SvgaType::None;
+@@ -118,6 +119,7 @@
+ 		if (PIC_RunQueue()) {
+ 			if (WEBSERVER_IsEnabled()) {
+ 				Webserver::Bridge::Instance().ProcessRequests();
++				Webserver::RallyTick();
+ 			}
+ 
+ 			ret = (*cpudecoder)();
+@@ -161,7 +163,7 @@
+ 			if (!GFX_PollAndHandleEvents()) {
+ 				return 0;
+ 			}
+-			if (ticks.remain > 0) {
++			if (ticks.remain > 0 && !Webserver::RallyHeld()) {
+ 				TIMER_AddTick();
+ 				--ticks.remain;
+ 			} else {
+@@ -179,6 +181,20 @@
+ 	// Make it return ticks.remain and set it in the function above to
+ 	// remove the global variable.
+ 
++	// The emulated computer stands still until an app is ready for a race.
++	// No time passes in it, and none is made up for afterwards.
++	if (Webserver::RallyHeld()) {
++		ticks.last      = GetTicks();
++		ticks.remain    = 0;
++		ticks.added     = 0;
++		ticks.done      = 0;
++		ticks.scheduled = 0;
++		Webserver::Bridge::Instance().ProcessRequests();
++		Webserver::RallyTick();
++		std::this_thread::sleep_for(std::chrono::microseconds(1000));
++		return;
++	}
++
+ 	// For fast-forward mode
+ 	if (ticks.locked) {
+ 		ticks.remain = 5;
+--- a/src/webserver/CMakeLists.txt
++++ b/src/webserver/CMakeLists.txt
+@@ -3,6 +3,7 @@
+   webserver.cpp
+   cpu.cpp
+   memory.cpp
+-  dos.cpp)
++  dos.cpp
++  rally.cpp)
+ 
+ target_link_libraries(libdosboxcommon PRIVATE simde)
+--- a/src/webserver/meson.build
++++ b/src/webserver/meson.build
+@@ -3,6 +3,7 @@
+     'cpu.cpp',
+     'dos.cpp',
+     'memory.cpp',
++    'rally.cpp',
+     'webserver.cpp',
+ ]
+ 
+--- /dev/null
++++ b/src/webserver/rally.cpp
+@@ -0,0 +1,457 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Between two steps, Screamer Rally waits for its clock in a few instructions:
++//
++//      0   push  eax
++//      1   mov   eax,[ticks]       ticks: 36h behind the beginning
++//      6   cmp   eax,3             a step takes three ticks of 10 ms
++//      9   jl    1
++//     11   pop   eax
++//     12   ret
++//
++// Whoever looks into the memory during this wait finds a complete step, nothing
++// half old and half new. The comparison is reached in every step, even when the
++// time is up already. So RallyObserve() is the place where a reader gets its
++// data, where the emulated computer can stand still, and where the rest of a
++// millisecond can be skipped, because nothing happens before the next tick.
++//
++// None of this changes the memory, the registers or the timing of the game.
++
++#include "webserver/rally.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstring>
++#include <ctime>
++#include <map>
++#include <mutex>
++#include <set>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#ifdef __APPLE__
++#include <pthread.h>
++#include <sys/qos.h>
++#endif
++
++#include "webserver/bridge.h"
++#include "webserver/webserver.h"
++
++#include "cpu/cpu.h"
++#include "cpu/paging.h"
++#include "cpu/registers.h"
++#include "hardware/input/keyboard.h"
++#include "hardware/memory.h"
++#include "libs/base64/base64.h"
++#include "libs/json/json.h"
++
++using json = nlohmann::json;
++
++namespace Webserver {
++
++// ---------------------------------------------------------------------------
++// Time
++// ---------------------------------------------------------------------------
++
++constexpr uint64_t NanosInMillisecond = 1'000'000;
++
++// The clock that the app and its bridge read as well. On a Mac that is
++// mach_absolute_time, which stands still while the computer sleeps.
++// steady_clock goes on there, and after the first sleep every step would seem
++// to come from the future.
++static uint64_t now_ns()
++{
++#ifdef __APPLE__
++	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++#else
++	using namespace std::chrono;
++	return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
++#endif
++}
++
++// ---------------------------------------------------------------------------
++// The wait
++// ---------------------------------------------------------------------------
++
++constexpr uint32_t WaitSize = 13, Comparison = 6, Ticks = 0x36, TicksOfStep = 3;
++constexpr uint32_t LowestWait = 0x100000; // the game is loaded above that
++
++// Where the readers say that the wait is. 0: nobody has said so yet.
++static std::atomic<uint32_t> wait_at = 0;
++
++static uint64_t memory_size()
++{
++	return static_cast<uint64_t>(MEM_TotalPages()) * MemPageSize;
++}
++
++// Whether the instructions above really stand there, in the flat memory of a
++// program that has no pages. Only for the thread of the emulation.
++static bool is_wait(const uint32_t address)
++{
++	if (address < LowestWait || uint64_t{address} + Ticks + 4 > memory_size() ||
++	    PAGING_Enabled() || SegPhys(SegNames::cs) || SegPhys(SegNames::ds) ||
++	    SegPhys(SegNames::ss)) {
++		return false;
++	}
++	std::array<uint8_t, WaitSize> code = {};
++	MEM_BlockRead(address, code.data(), code.size());
++
++	uint32_t ticks = 0;
++	std::memcpy(&ticks, &code[2], sizeof(ticks));
++
++	constexpr std::array<uint8_t, 7> rest = {0x83, 0xf8, TicksOfStep, 0x7c, 0xf6, 0x58, 0xc3};
++	return code[0] == 0x50 && code[1] == 0xa1 && ticks == address + Ticks &&
++	       std::equal(rest.begin(), rest.end(), code.begin() + Comparison);
++}
++
++// Whether the next tick is still to come. Then the game stays where it is.
++static bool is_waiting(const uint32_t address)
++{
++	int32_t ticks = 0;
++	MEM_BlockRead(address + Ticks, &ticks, sizeof(ticks));
++	return ticks >= 0 && ticks < static_cast<int32_t>(TicksOfStep);
++}
++
++// ---------------------------------------------------------------------------
++// Reading
++// ---------------------------------------------------------------------------
++
++constexpr size_t MostRanges = 64;
++constexpr uint64_t MostBytes = 16 * 1024 * 1024;
++
++// How long a reader waits for the end of a step. When the game stands still by
++// itself, as in its pause, the same step is sent again after a step and a half.
++constexpr auto LongestStep = std::chrono::milliseconds(65);
++constexpr uint64_t SameStepAgain = 45 * NanosInMillisecond;
++
++struct Range {
++	uint32_t address = 0;
++	uint32_t size    = 0;
++};
++
++// Several places of the memory at one moment.
++class Reading final : public Command {
++public:
++	std::vector<Range> ranges = {};
++
++	// Only while the emulated computer stands still in this wait. 0: whenever
++	uint32_t held_in = 0;
++
++	// A place and its bytes in a step that the reader has already
++	Range known             = {};
++	std::string known_bytes = {};
++	uint64_t patience       = 0;
++
++	bool ready         = false;
++	std::string answer = {};
++
++	void Execute() override
++	{
++		if (held_in) {
++			const auto eip = SegPhys(SegNames::cs) + reg_eip;
++			if (!RallyHeld() || eip < held_in || eip >= held_in + WaitSize) {
++				return;
++			}
++		}
++		Take();
++	}
++
++	bool IsKnownStep() const
++	{
++		if (!known.size || now_ns() >= patience) {
++			return false;
++		}
++		std::array<uint8_t, 8> bytes = {};
++		MEM_BlockRead(known.address, bytes.data(), known.size);
++		return !std::memcmp(bytes.data(), known_bytes.data(), known.size);
++	}
++
++	// When, where the stack is, who called the wait, and then all places one
++	// after the other.
++	void Take()
++	{
++		const struct {
++			uint64_t taken;
++			uint32_t stack;
++			uint32_t caller;
++		} head = {now_ns(), SegPhys(SegNames::ss) + reg_esp, Caller()};
++
++		size_t size = sizeof(head);
++		for (const auto& range : ranges) {
++			size += range.size;
++		}
++		answer.resize(size);
++
++		auto at = answer.data();
++		std::memcpy(at, &head, sizeof(head));
++		at += sizeof(head);
++		for (const auto& range : ranges) {
++			MEM_BlockRead(range.address, at, range.size);
++			at += range.size;
++		}
++		ready = true;
++	}
++
++private:
++	// The wait has pushed eax. The address of its caller stands above that.
++	static uint32_t Caller()
++	{
++		const uint64_t at = uint64_t{SegPhys(SegNames::ss)} + reg_esp + 4;
++		uint32_t caller   = 0;
++		if (at + sizeof(caller) <= memory_size()) {
++			MEM_BlockRead(static_cast<uint32_t>(at), &caller, sizeof(caller));
++		}
++		return caller;
++	}
++};
++
++// One reader at a time can wait for the end of a step. The emulation never waits
++// for a reader: if the lock is taken, there is another chance in a moment.
++static std::mutex reader_mutex;
++static std::condition_variable reader_done;
++static Reading* reader                = nullptr;
++static std::atomic<bool> reader_waits = false;
++
++static void read_next_step(Reading& reading)
++{
++	std::unique_lock lock(reader_mutex);
++	if (reader) {
++		return;
++	}
++	reader = &reading;
++	reader_waits.store(true, std::memory_order_relaxed);
++	reader_done.wait_for(lock, LongestStep, [&] { return reader != &reading; });
++	if (reader == &reading) {
++		reader_waits.store(false, std::memory_order_relaxed);
++		reader = nullptr;
++	}
++}
++
++static void serve_reader() noexcept
++{
++	std::unique_lock lock(reader_mutex, std::try_to_lock);
++	if (!lock || !reader || reader->IsKnownStep()) {
++		return;
++	}
++	// Nothing may be thrown through a translated block.
++	try {
++		reader->Take();
++	} catch (...) {
++	}
++	reader_waits.store(false, std::memory_order_relaxed);
++	reader = nullptr;
++	reader_done.notify_one();
++}
++
++static Range to_range(const json& value)
++{
++	const auto address = value.at(0).get<uint64_t>();
++	const auto size    = value.at(1).get<uint64_t>();
++	if (!size || size > MostBytes || address > MostBytes || address + size > memory_size()) {
++		throw std::invalid_argument("Invalid place in the memory");
++	}
++	return {static_cast<uint32_t>(address), static_cast<uint32_t>(size)};
++}
++
++// {"ranges": [[address, size], ...], "when": "step", "wait": address,
++//  "after": [address, "bytes in base64"]}
++//
++// "step": at the end of the next step, or of the next one that has other bytes
++// at the address in "after". "held": while the emulated computer stands still.
++// "now": whatever the game does, and without "wait".
++void RallyRead(const httplib::Request& req, httplib::Response& res)
++{
++	const auto wanted = json::parse(req.body);
++	const auto when   = wanted.at("when").get<std::string>();
++
++	Reading reading = {};
++	uint64_t total  = 0;
++	for (const auto& value : wanted.at("ranges")) {
++		reading.ranges.push_back(to_range(value));
++		total += reading.ranges.back().size;
++	}
++	if (reading.ranges.empty() || reading.ranges.size() > MostRanges || total > MostBytes) {
++		throw std::invalid_argument("Invalid number of places");
++	}
++	if (when != "now") {
++		const auto address = wanted.at("wait").get<uint32_t>();
++		wait_at.store(address, std::memory_order_relaxed);
++		reading.held_in = when == "held" ? address : 0;
++	}
++	if (when == "step") {
++		if (wanted.contains("after")) {
++			reading.known_bytes = base64::from_base64(
++			        wanted["after"].at(1).get<std::string>());
++			reading.known = to_range({wanted["after"].at(0), reading.known_bytes.size()});
++			if (reading.known.size > 8) {
++				throw std::invalid_argument("Too much to compare");
++			}
++			reading.patience = now_ns() + SameStepAgain;
++		}
++		read_next_step(reading);
++	} else if (when == "held" || when == "now") {
++		reading.WaitForCompletion();
++	} else {
++		throw std::invalid_argument("Unknown moment");
++	}
++
++	if (!reading.ready) {
++		res.status = httplib::StatusCode::Conflict_409;
++		res.set_content("The game is not there at the moment", "text/plain");
++		return;
++	}
++	res.set_content(std::move(reading.answer), TypeBinary);
++}
++
++// ---------------------------------------------------------------------------
++// Standing still
++// ---------------------------------------------------------------------------
++
++constexpr int64_t LongestHold = 30'000;
++
++// Wanted until then, and whether it has begun
++static std::atomic<uint64_t> hold_until = 0;
++static std::atomic<bool> held           = false;
++
++bool RallyHeld()
++{
++	if (!held.load(std::memory_order_relaxed)) {
++		return false;
++	}
++	if (now_ns() < hold_until.load(std::memory_order_relaxed)) {
++		return true;
++	}
++	held.store(false, std::memory_order_relaxed);
++	return false;
++}
++
++// {"milliseconds": n}: stand still from the end of a step on, for n at most.
++// 0 goes on. Nothing is made up for afterwards.
++void RallyHold(const httplib::Request& req, httplib::Response& res)
++{
++	const auto wanted = json::parse(req.body).at("milliseconds").get<int64_t>();
++	if (wanted < 0 || wanted > LongestHold) {
++		throw std::invalid_argument("Invalid time to stand still");
++	}
++	hold_until.store(wanted ? now_ns() + wanted * NanosInMillisecond : 0,
++	                 std::memory_order_relaxed);
++	if (!wanted) {
++		held.store(false, std::memory_order_relaxed);
++	}
++	send_json(res, {{"held", RallyHeld()}});
++}
++
++void RallyObserve(const uint32_t behind_eip) noexcept
++{
++	const auto address = wait_at.load(std::memory_order_relaxed);
++	if (!address ||
++	    SegPhys(SegNames::cs) + reg_eip + behind_eip != address + Comparison ||
++	    !is_wait(address)) {
++		return;
++	}
++	if (reader_waits.load(std::memory_order_relaxed)) {
++		serve_reader();
++	}
++	if (!is_waiting(address)) {
++		return;
++	}
++	if (now_ns() < hold_until.load(std::memory_order_relaxed)) {
++		held.store(true, std::memory_order_relaxed);
++		// Nothing more in this millisecond, not even the interrupt that counts.
++		CPU_IODelayRemoved += CPU_Cycles + CPU_CycleLeft;
++		CPU_Cycles = CPU_CycleLeft = 0;
++	} else if (CPU_Cycles > 0) {
++		// The rest until the next event is skipped, as for HLT. The interrupt
++		// that counts comes when it always did, and the computer may rest.
++		CPU_IODelayRemoved += CPU_Cycles;
++		CPU_Cycles = 0;
++	}
++}
++
++// ---------------------------------------------------------------------------
++// Keys
++// ---------------------------------------------------------------------------
++
++constexpr uint64_t KeysLast = 600 * NanosInMillisecond;
++
++// Only the thread of the emulation touches these two.
++static std::set<KBD_KEYS> keys_down = {};
++static uint64_t keys_until          = 0;
++
++static const std::map<std::string, KBD_KEYS> key_names = {
++        {"up", KBD_up},           {"down", KBD_down},
++        {"left", KBD_left},       {"right", KBD_right},
++        {"enter", KBD_enter},     {"escape", KBD_esc},
++        {"space", KBD_space},     {"tab", KBD_tab},
++        {"backspace", KBD_backspace},
++        {"lshift", KBD_leftshift}, {"rshift", KBD_rightshift},
++        {"lctrl", KBD_leftctrl},  {"rctrl", KBD_rightctrl},
++        {"lalt", KBD_leftalt},    {"ralt", KBD_rightalt},
++        {"a", KBD_a}, {"b", KBD_b}, {"c", KBD_c}, {"d", KBD_d}, {"e", KBD_e},
++        {"f", KBD_f}, {"g", KBD_g}, {"h", KBD_h}, {"i", KBD_i}, {"j", KBD_j},
++        {"k", KBD_k}, {"l", KBD_l}, {"m", KBD_m}, {"n", KBD_n}, {"o", KBD_o},
++        {"p", KBD_p}, {"q", KBD_q}, {"r", KBD_r}, {"s", KBD_s}, {"t", KBD_t},
++        {"u", KBD_u}, {"v", KBD_v}, {"w", KBD_w}, {"x", KBD_x}, {"y", KBD_y},
++        {"z", KBD_z},
++        {"0", KBD_0}, {"1", KBD_1}, {"2", KBD_2}, {"3", KBD_3}, {"4", KBD_4},
++        {"5", KBD_5}, {"6", KBD_6}, {"7", KBD_7}, {"8", KBD_8}, {"9", KBD_9},
++        {"f1", KBD_f1},   {"f2", KBD_f2},   {"f3", KBD_f3},   {"f4", KBD_f4},
++        {"f5", KBD_f5},   {"f6", KBD_f6},   {"f7", KBD_f7},   {"f8", KBD_f8},
++        {"f9", KBD_f9},   {"f10", KBD_f10}, {"f11", KBD_f11}, {"f12", KBD_f12}};
++
++static void press(const std::set<KBD_KEYS>& wanted)
++{
++	for (const auto key : keys_down) {
++		if (!wanted.contains(key)) {
++			KEYBOARD_AddKey(key, false);
++		}
++	}
++	for (const auto key : wanted) {
++		if (!keys_down.contains(key)) {
++			KEYBOARD_AddKey(key, true);
++		}
++	}
++	keys_down  = wanted;
++	keys_until = now_ns() + KeysLast;
++}
++
++class Pressing final : public Command {
++public:
++	std::set<KBD_KEYS> wanted = {};
++
++	void Execute() override
++	{
++		press(wanted);
++	}
++};
++
++// {"down": ["up", "left"]}: these keys and no others. They come up by
++// themselves if nobody says so again in time.
++void RallyKeys(const httplib::Request& req, httplib::Response& res)
++{
++	const auto wanted = json::parse(req.body);
++	Pressing pressing = {};
++	for (const auto& name : wanted.at("down")) {
++		pressing.wanted.insert(key_names.at(name.get<std::string>()));
++	}
++	pressing.WaitForCompletion();
++	send_json(res, {{"ok", true}});
++}
++
++void RallyTick()
++{
++#ifdef __APPLE__
++	// This thread runs the game. It has no window, but somebody is playing.
++	[[maybe_unused]] static const auto priority =
++	        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
++	if (!keys_down.empty() && now_ns() > keys_until) {
++		press({});
++	}
++}
++
++} // namespace Webserver
+--- /dev/null
++++ b/src/webserver/rally.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#ifndef DOSBOX_WEBSERVER_RALLY_H
++#define DOSBOX_WEBSERVER_RALLY_H
++
++#include <cstdint>
++
++#include "libs/http/http.h"
++
++// What an app needs that draws Screamer Rally by itself, while the original
++// goes on in here: the memory of a finished step, a keyboard, and a way to make
++// the emulated computer stand still. rally.cpp tells how.
++namespace Webserver {
++
++void RallyRead(const httplib::Request& req, httplib::Response& res);
++void RallyKeys(const httplib::Request& req, httplib::Response& res);
++void RallyHold(const httplib::Request& req, httplib::Response& res);
++
++// The main loop calls this at least once in every millisecond.
++void RallyTick();
++
++// Whether the emulated computer stands still at the moment.
++bool RallyHeld();
++
++// The recompiler calls this before every "cmp eax,3" with 32 bits, on the thread
++// of the emulation. EIP is still at the beginning of the block then.
++void RallyObserve(uint32_t behind_eip) noexcept;
++
++} // namespace Webserver
++
++#endif // DOSBOX_WEBSERVER_RALLY_H
+--- a/src/webserver/webserver.cpp
++++ b/src/webserver/webserver.cpp
+@@ -6,6 +6,7 @@
+ #include "cpu.h"
+ #include "dos.h"
+ #include "memory.h"
++#include "rally.h"
+ 
+ #include <set>
+ #include <string>
+@@ -65,6 +66,14 @@
+ 	server.Get("/api/v1/memory/:segment/:offset/:len", ReadMemoryCommand::Get);
+ 	server.Put("/api/v1/memory/:offset", WriteMemoryCommand::Put);
+ 	server.Put("/api/v1/memory/:segment/:offset", WriteMemoryCommand::Put);
++
++	server.Post("/api/v1/rally/read", RallyRead);
++	server.Post("/api/v1/rally/keys", RallyKeys);
++	server.Post("/api/v1/rally/hold", RallyHold);
++
++	// An app asks many times a second, always through the same connection.
++	server.set_tcp_nodelay(true);
++	server.set_keep_alive_max_count(1'000'000);
+ }
+ 
+ static std::string strip_port(const std::string& host)

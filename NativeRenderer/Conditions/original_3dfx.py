@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Bounded offline readers for owned Screamer 2/Rally model/material assets.
+"""Readers for the files of the game: its archives, models and pictures.
 
-No guest execution or guest memory writes. DAT/LZW and geometry conventions
-follow the retained reverse-engineering attribution in THIRD_PARTY_NOTICES.md.
+Nothing in here trusts a number that it reads. The layouts follow the notes of
+Rick Barber in ScreamerRally-Recomp (GPL-3.0), see THIRD_PARTY_NOTICES.md.
 """
 from array import array
 import binascii

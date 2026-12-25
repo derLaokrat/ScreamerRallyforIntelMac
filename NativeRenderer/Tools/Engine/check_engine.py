@@ -6,9 +6,10 @@ Runs a tiny authored DOS program (check_engine.asm.txt) that waits for ticks the
 the game does. The pair of values it publishes only agrees during that wait, so a
 read taken at any other moment is recognizably torn. A read that knows the last
 step has to bring the next one. While the engine stands still, everything stays as
-it is, and afterwards the program goes on at its usual pace. The times the engine
-stamps on its data must come from the clock of the app. On a Mac the check runs a
-second time as if the computer had slept for hours since it was started.
+it is, and afterwards the program goes on at its usual pace. Keys that do not exist
+are refused. The times the engine stamps on its data must come from the clock of the
+app. On a Mac the check runs a second time as if the computer had slept for hours
+since it was started.
 """
 import argparse
 import base64
@@ -87,14 +88,13 @@ def slept_mac():
         yield environment
 
 
-def read_pair(api, wait, known=None):
+def read_pair(api, when, known=None):
     before = now_ns()
-    # The engine gets to know the wait when somebody reads its code, as the bridge always does.
-    data, info = api.batch([(PAIR, 8), (HELPER, 13)], HELPER, wait=wait, after=None if known is None else (PAIR, struct.pack('<I', known)))
+    data, info = api.batch([(PAIR, 8)], HELPER, when=when, after=None if known is None else (PAIR, struct.pack('<I', known)))
     sample_time_ns(info, before, now_ns())      # raises an error when the engine reads another clock than the app
     value, complement = struct.unpack('<2I', data[PAIR])
     # Recompilers keep registers in the processor; the place on the stack must be current too.
-    return value, value ^ complement == 0xffffffff and (wait != 'step' or info['stack'] == WAIT_STACK)
+    return value, value ^ complement == 0xffffffff and (when != 'step' or info['stack'] == WAIT_STACK)
 
 
 @contextmanager
@@ -109,18 +109,17 @@ def running_engine(engine, extra_environment=()):
         probe.close()
         config = run / 'dosbox.conf'
         config.write_text(CONFIGURATION.format(session=run, port=port, disc=run / 'no-disc.cue'))
-        environment = dict(os.environ, SCREAMER_METAL_BRIDGE='1', SDL_VIDEODRIVER='dummy',
-                           SDL_RENDER_DRIVER='software', SDL_AUDIODRIVER='dummy', **dict(extra_environment))
+        environment = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_RENDER_DRIVER='software', SDL_AUDIODRIVER='dummy', **dict(extra_environment))
         with (run / 'engine.log').open('wb') as log:
             process = subprocess.Popen(
                 [str(engine), '--noprimaryconf', '--nolocalconf', '--conf', str(config)],
                 cwd=run / 'Game', env=environment, stdout=log, stderr=subprocess.STDOUT)
         try:
-            api = LiveAPI(f'http://127.0.0.1:{port}', timeout=2)
+            api = LiveAPI(port, timeout=2)
             deadline = time.monotonic() + 60
             while True:
                 try:
-                    if read_pair(api, None)[0] > 20:
+                    if read_pair(api, 'now')[0] > 20:
                         break
                 except (OSError, ValueError):
                     pass
@@ -163,6 +162,18 @@ def stand_still(api):
     return wrong, paces
 
 
+def knows_its_keys(api):
+    for down in ({'enter', 'up'}, {'z', 'f12'}, ()):
+        api.keys(down)
+    try:
+        api.keys({'no such key'})
+    except NotReady:
+        return False
+    except ValueError:
+        return True
+    return False
+
+
 def check(engine, reads, extra_environment=()):
     result = {'consistent': 0, 'torn': 0, 'not_ready': 0, 'next': 0, 'again': 0}
     with running_engine(engine, extra_environment) as api:
@@ -182,13 +193,14 @@ def check(engine, reads, extra_environment=()):
             known = value
         pace = (known - first) / (time.monotonic() - began)
         result['wrong while it stood still'], paces = stand_still(api)
+        result['keys'] = knows_its_keys(api)
         result['pace'], result['paces after standing still'] = round(pace, 1), [round(value, 1) for value in paces]
     return result
 
 
 def reliable(result, reads):
     # A busy machine may miss a step now and then, but never tear one.
-    return (not result['torn'] and result['consistent'] >= .9 * reads and result['next'] >= .85 * reads and result['again'] <= .05 * reads
+    return (result['keys'] and not result['torn'] and result['consistent'] >= .9 * reads and result['next'] >= .85 * reads and result['again'] <= .05 * reads
             and not result['wrong while it stood still'] and len(result['paces after standing still']) == 3
             and all(value < 1.15 * result['pace'] for value in result['paces after standing still']))
 

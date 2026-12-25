@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Common S2/Rally world placements and culling for RAM and archive exports."""
+"""Things of a course that turn or swing, and which surfaces are seen from both sides."""
 import struct
 
 

@@ -18,8 +18,6 @@ import subprocess
 import sys
 import time
 
-# Before anything reads it: the last macOS for Intel Macs is 26.
-os.environ.setdefault('SCREAMER_ARCH', 'x86_64')
 from macos_deployment import ARCH, minimum_macos
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +87,10 @@ def build(output, engine, engine_resources, python_prefix):
     licenses.mkdir()
     for source in (ROOT / 'LICENSE', ROOT / 'THIRD_PARTY_NOTICES.md', ROOT / 'Tools/Engine/LICENSE-DOSBOX'):
         shutil.copyfile(source, licenses / source.name)
+    # Those of the libraries that DOSBox was linked with. vcpkg keeps one for each.
+    (licenses / 'Libraries').mkdir()
+    for source in sorted(engine.parent.glob('vcpkg_installed/*/share/*/copyright')):
+        shutil.copyfile(source, licenses / 'Libraries' / f'{source.parent.name}.txt')
     minimum = minimum_macos(app)['minimum_macos']
     (contents / 'Info.plist').write_bytes(plistlib.dumps(information(minimum)))
     check(app)

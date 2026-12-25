@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Bake the grain of walls and grounds (Art/grain-*.png) from the charts next to it.
+"""Bake the grain of walls and grounds (Art/grain-*.png) from charts beside them. Two of these, gravel and
+verge, are only in the history of the repository (a86c740).
 
 Red and green hold the slope of the surface, blue its light and dark spots, all
 neutral at one half. Each tile repeats without a seam. The renderer lays it over

@@ -47,7 +47,7 @@ def pose_fields(raw, names):
                       'rotation': [v for row in rotation(values[:3]) for v in row],
                       'wheel': name in WHEEL_FACES})
     x, _, z, phase = struct.unpack_from('<3fI', raw, 0x30)
-    # Rally 824B7 -> 7BB98 -> D5A03 and S2 83EE7 -> 7D5C8 -> D7723:
+    # 824B7 -> 7BB98 -> D5A03 in the original:
     # +3C is multiplied by the ENV frame count, then shifted right 16.
     # Before placement, the guest can leave uninitialized words in +3C.
     return {'parts': parts, 'animation': struct.unpack_from('<i', raw, 0x20)[0],

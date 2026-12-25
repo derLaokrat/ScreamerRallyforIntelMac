@@ -134,7 +134,7 @@ class Session:
 
     def start(self):
         self.engine.start()
-        self.api, self.keyboard = LiveAPI(self.engine.address), Keyboard(LiveAPI(self.engine.address))
+        self.api, self.keyboard = LiveAPI(self.engine.port), Keyboard(LiveAPI(self.engine.port))
         self.library = Library(self.args.content/"library", self.args.data_dir/"Library", self.args.content/"game/SR")
 
     # ---- the app ------------------------------------------------------------

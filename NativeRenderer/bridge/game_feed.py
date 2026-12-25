@@ -166,7 +166,7 @@ class Feed:
         """The next finished step, or the one at which the game stands still."""
         before, ranges = now_ns(), self.ranges()
         if held:
-            data, info = self.api.batch(ranges, self.wait, wait="held")
+            data, info = self.api.batch(ranges, self.wait, when="held")
         else:
             known = (self.fixed["clocks"][0], self.clocks) if self.phase == "race" and self.clocks else None
             data, info = self.api.batch(ranges, self.wait, after=known)
@@ -223,11 +223,11 @@ class Feed:
 
     def capture(self, step):
         """Look through the whole memory once, for a race that begins. The game stands still meanwhile."""
-        data, _ = self.api.batch([(0, RAM_SIZE)], self.wait, wait="held", full=True)
+        data, _ = self.api.batch([(0, RAM_SIZE)], self.wait, when="held", full=True)
         self.roster = Roster(Memory(data[0], self.layout), self.layout, step)
         self.duel.restart()
 
     def idle(self):
         """Loading and pausing finish no steps, but a few words tell them apart."""
-        data, _ = self.api.batch(menu_state.idle_ranges(self.layout), self.wait, wait=None)
+        data, _ = self.api.batch(menu_state.idle_ranges(self.layout), self.wait, when="now")
         return menu_state.idle(self.layout, data)

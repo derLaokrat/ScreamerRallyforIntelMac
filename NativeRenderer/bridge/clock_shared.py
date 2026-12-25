@@ -1,7 +1,7 @@
-"""Cross-process clock shared with CACurrentMediaTime on macOS.
+"""The clock that the bridge, the engine and the app have in common.
 
-Python3.9's macOS time.monotonic epoch is process-local. Live producer/consumer
-timestamps therefore use the underlying Mach absolute clock explicitly.
+On a Mac it is the one of CACurrentMediaTime, which stands still while the
+computer sleeps. Python's own clocks promise neither its beginning nor that.
 """
 import ctypes
 import sys
