@@ -12,7 +12,7 @@ struct State {
     std::unique_ptr<rally::Game> game;uint64_t gameFrames=0;        // none for the pictures of a test
     GameSound *sound=nil;NSString *library=nil;
     // ---- the original, for the modes that the game does not have yet
-    bool original=false,leaving=false;int wanted=-1;double pressedAt=0;     // the mode that its menu has to be led to
+    bool original=false,leaving=false,entered=false;int wanted=-1;double pressedAt=0;       // the mode that its menu has to be led to
     NSString *livePath=nil,*inputPath=nil,*session=nil;             // state and input as files, and whose keys are down
     NSTask *sessionTask=nil;NSFileHandle *sessionLog=nil;NSString *startupError=nil;
     dispatch_source_t livePoller=nil,inputHeartbeat=nil;
@@ -122,6 +122,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
 - (void)leadOriginal:(LiveFrame &)frame;
 @property(nonatomic,copy)void (^asked)(rally::Game::Request);       // what the game cannot do itself
 - (void)publishInput;
+- (void)letGo;
 - (void)releaseInput;
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down;
 - (void)stopSession;
@@ -256,15 +257,13 @@ static dispatch_queue_t messageQueue() {
 // the mode that was chosen here, and as soon as it is back there, it is over.
 - (void)leadOriginal:(LiveFrame &)frame {
     State &s=*state;const double now=nowSeconds();
-    const bool atMenu=frame.menu && (frame.menu->screen=="main" || frame.menu->screen=="name");
-    if(s.wanted<0){
-        if(atMenu && !s.leaving){s.leaving=true;[s.sessionTask terminate];}
-        return;
-    }
-    if(frame.menu && !atMenu && frame.menu->screen!="loading"){s.wanted=-1;return;}
-    if(atMenu && frame.menu->screen=="main" && now-s.pressedAt>.35){
-        s.pressedAt=now;
+    const std::string screen=frame.menu?frame.menu->screen:"";
+    if(s.wanted<0){if(screen=="main")[self leaveOriginal];return;}
+    if(!screen.empty() && screen!="main" && screen!="loading"){s.wanted=-1;return;}
+    // It takes its time to open a page. A second enter would already choose something there.
+    if(screen=="main" && !s.leaving && now-s.pressedAt>(s.entered?3:.35)){
         const int off=s.wanted-frame.menu->selected;
+        s.pressedAt=now;s.entered=!off;
         NSString *key=off>0?@"right":off<0?@"left":@"enter";
         [self press:key code:0xffff down:YES];
         __weak PreviewRenderer *weakSelf=self;
@@ -274,6 +273,10 @@ static dispatch_queue_t messageQueue() {
     MenuHud::Values page;page.screen="loading";page.title=rally::say(names[std::clamp(s.wanted,0,3)]);page.over=rally::say("Loading");
     if(frame.menu)page.track=frame.menu->track;
     page.night=true;frame.menu=page;
+}
+- (void)leaveOriginal {
+    State &s=*state;
+    if(!s.leaving){s.leaving=true;[s.sessionTask terminate];}
 }
 
 // ---- keys, and what the bridge has to know -----------------------------------
@@ -293,12 +296,17 @@ static dispatch_queue_t messageQueue() {
     NSString *path=s.inputPath;
     dispatch_async(s.files,^{[data writeToFile:path options:NSDataWritingAtomic error:nil];});
 }
-- (void)releaseInput {
-    State &s=*state;[s.pressedKeys removeAllObjects];[s.pressedCodes removeAllObjects];s.inputFocused=false;
+// Nothing is held any more.
+- (void)letGo {
+    State &s=*state;[s.pressedKeys removeAllObjects];[s.pressedCodes removeAllObjects];
     if(s.game && !s.original)s.game->let_go();else [self publishInput];
 }
+// The window has lost the keyboard.
+- (void)releaseInput {state->inputFocused=false;[self letGo];}
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down {
-    if(!state->original || state->wanted<0)[self press:key code:code down:down];
+    // On the way to a page of the original nobody else presses its keys. Escape leads back.
+    if(down && state->original && state->wanted>=0){if([key isEqual:@"escape"])[self leaveOriginal];}
+    else [self press:key code:code down:down];
 }
 - (void)press:(NSString *)key code:(unsigned short)code down:(BOOL)down {
     State &s=*state;if(!key.length)return;
@@ -394,8 +402,8 @@ static dispatch_queue_t messageQueue() {
     }
     if(s.original)[self leadOriginal:frame];
     NSString *session=@(frame.epoch.c_str());
-    if(session.length && ![session isEqual:s.session]){[self releaseInput];s.session=session;[s.pressCounts removeAllObjects];[self publishInput];}
-    if(age>.75 && s.inputFocused && s.pressedKeys.count)[self releaseInput];
+    if(session.length && ![session isEqual:s.session]){[self letGo];s.session=session;[s.pressCounts removeAllObjects];[self publishInput];}
+    if(age>.75 && s.pressedKeys.count)[self letGo];
 
     // ---- what is there to draw it with
     const bool racing=!frame.race.empty();

@@ -234,8 +234,8 @@ static NSString *gameKey(NSEvent *event) {
         if(![session.task launchAndReturnError:&error])session.problem=error.localizedDescription;
     }
     if(session.problem){[self say:session.problem];return;}
-    [s.sound run:NO];
-    s.original=true;s.leaving=false;s.wanted=mode;s.pressedAt=0;
+    [s.sound run:NO];[self.renderer letGo];
+    s.original=true;s.leaving=s.entered=false;s.wanted=mode;s.pressedAt=0;
     {std::lock_guard<std::mutex> guard(s.liveLock);s.liveFrames.clear();}
     s.sessionTask=session.task;s.sessionLog=session.log;
     [self.renderer startLive:[session.folder stringByAppendingPathComponent:@"state.json"] input:[session.folder stringByAppendingPathComponent:@"input.json"] channel:channel];
@@ -244,8 +244,8 @@ static NSString *gameKey(NSEvent *event) {
     if(!self.renderer)return;
     State &s=*self.renderer->state;
     if(!s.original || s.sessionTask!=task || s.sessionStopping)return;
-    const bool good=task.terminationReason==NSTaskTerminationReasonExit && task.terminationStatus==0;
-    [self.renderer endLive];
+    const bool good=s.leaving || (task.terminationReason==NSTaskTerminationReasonExit && task.terminationStatus==0);
+    [self.renderer letGo];[self.renderer endLive];
     s.original=s.leaving=false;s.wanted=-1;s.game->come_back();
     if(self.window.keyWindow)[s.sound run:YES];
     if(!good)[self say:say(@"The race stopped unexpectedly. Please try again.",@"Das Rennen wurde unerwartet beendet. Bitte noch einmal versuchen.")];
