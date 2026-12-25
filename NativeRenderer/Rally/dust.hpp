@@ -34,8 +34,9 @@ class Dust {
  public:
     static constexpr size_t most = 2400;
 
-    /// What the wheels of a car throw up during the step that ends at this moment.
-    void raise(const Car& car, const Course& course, const Step& step, double clock);
+    /// What the wheels of a car throw up during the step that ends at this moment. From close by many
+    /// thin clouds make one that moves, from afar fewer and thicker ones do.
+    void raise(const Car& car, const Course& course, const Step& step, double clock, bool close_by);
     /// Takes away what was over at this moment.
     void settle(double clock);
     const std::vector<Grain>& grains() const { return grains_; }

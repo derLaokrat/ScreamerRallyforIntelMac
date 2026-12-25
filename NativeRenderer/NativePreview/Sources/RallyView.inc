@@ -11,7 +11,7 @@ struct QuadUniforms { float4 destination,source; };
 struct ContactGroup { float4 center,wheels[4]; };
 struct Contacts { float4 info;ContactGroup groups[6]; };
 
-static constexpr MTLPixelFormat colorFormat=MTLPixelFormatBGRA8Unorm,depthFormat=MTLPixelFormatDepth32Float_Stencil8;
+static constexpr MTLPixelFormat colorFormat=MTLPixelFormatBGRA8Unorm,hazeFormat=MTLPixelFormatRGBA16Float,depthFormat=MTLPixelFormatDepth32Float_Stencil8;
 
 // Rally never had a depth buffer. It painted each car over the road, first its
 // wheels, then the body over them, and the paint of a window over its
@@ -32,7 +32,7 @@ struct Pipelines {
     id<MTLRenderPipelineState> depthOnly,scenery,surface,land,tree,back,stand;  // of a course
     id<MTLRenderPipelineState> car,mark,glass,clearDepth,sky,backdrop,sight;    // on it and behind it
     std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
-    id<MTLRenderPipelineState> grains,resolve,page,window,letters,present;      // over the finished view
+    id<MTLRenderPipelineState> clouds,haze,clods,resolve,page,window,letters,present;       // over the finished view
     id<MTLComputePipelineState> capture;
     id<MTLDepthStencilState> solid,nearer,mixedDepth,behind,flat;
     id<MTLDepthStencilState> gear,sunk,clearSunk,decal,overReflection,besideReflection;
@@ -107,8 +107,9 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
     p.resolve=finish(start(@"quadVertex",@"rallyResolve",false));
     p.page=finish(start(@"quadVertex",@"menuBackdropFragment",false));
     p.present=finish(start(@"quadVertex",@"plainFragment",false));
-    for(auto [state,above,below]:{std::tuple(&p.grains,@"rallyGrainVertex",@"rallyGrainFragment"),std::tuple(&p.window,@"quadVertex",@"menuWindowFragment"),std::tuple(&p.letters,@"raceHudVertex",@"raceHudFragment")}){
-        auto d=start(above,below,false);
+    for(auto [state,above,below]:{std::tuple(&p.clouds,@"rallyGrainVertex",@"rallyCloudFragment"),std::tuple(&p.haze,@"quadVertex",@"rallyHazeFragment"),
+                                  std::tuple(&p.clods,@"rallyGrainVertex",@"rallyClodFragment"),std::tuple(&p.window,@"quadVertex",@"menuWindowFragment"),std::tuple(&p.letters,@"raceHudVertex",@"raceHudFragment")}){
+        auto d=start(above,below,false);if(state==&p.clouds)d.colorAttachments[0].pixelFormat=hazeFormat;
         d.colorAttachments[0].blendingEnabled=YES;
         d.colorAttachments[0].sourceRGBBlendFactor=d.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;
         d.colorAttachments[0].destinationRGBBlendFactor=d.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
@@ -233,7 +234,8 @@ struct Look {
     bool night=false,fog=false;uint16_t clock=0;          // of the game, for what moves by itself
     const std::vector<Actor> *actors=nullptr;
     const std::set<std::string> *hidden=nullptr;
-    const std::vector<rally::Grain> *grains=nullptr;double moment=0;DustRooms *dust=nullptr;   // what is in the air at this moment of the race, and room for it
+    const std::vector<rally::Grain> *grains=nullptr;double moment=0;    // what is in the air at this moment of the race,
+    DustRooms *dust=nullptr;id<MTLTexture> haze=nil;    // and room for it
     const std::string *watched=nullptr;id<MTLBuffer> sight=nil;NSUInteger sightAt=0;      // a car, and where the card writes how much of it the course hides
     const MenuBackdrop *backdrop=nullptr;std::array<id<MTLTexture>,2> paintings={};    // of a page, behind the turntable
     id<MTLTexture> reflections=nil;                     // for a copy of the course that the windows can show
@@ -278,17 +280,17 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         if(actor.car<0)result.effects++;else result.cars++;
     }
     const bool capture=course && look.reflections && result.cars && !look.fog;
-    std::vector<RallyDust::Grain> grains;
+    RallyDust::Air air;
     if(course && look.grains && look.dust)
-        grains=RallyDust::seen(*look.grains,look.moment,{eye.place.x,eye.place.y,eye.place.z},{-eye.turn.columns[0].z,-eye.turn.columns[1].z,-eye.turn.columns[2].z});
-    result.grains=(uint32_t)grains.size();
+        air=RallyDust::seen(*look.grains,look.moment,{eye.place.x,eye.place.y,eye.place.z},{-eye.turn.columns[0].z,-eye.turn.columns[1].z,-eye.turn.columns[2].z});
+    result.grains=(uint32_t)air.grains.size();
 
     MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=color;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
     pass.colorAttachments[0].loadAction=look.first?MTLLoadActionClear:MTLLoadActionLoad;pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
     pass.depthAttachment.texture=pass.stencilAttachment.texture=depthTexture;
     pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.clearDepth=0;pass.stencilAttachment.clearStencil=SceneSurface;
-    pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=capture || !grains.empty()?MTLStoreActionStore:MTLStoreActionDontCare;
+    pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=capture || !air.grains.empty()?MTLStoreActionStore:MTLStoreActionDontCare;
     if(look.watched)pass.visibilityResultBuffer=look.sight;
     Brush brush;
     float4 region={0,0,0,0};                            // of the copy for the windows
@@ -303,12 +305,13 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         if(count==4){contacts.info.x++;result.wheels+=4;}
     }
 
-    auto begin=[&]{
+    auto begin=[&](double scale=1){
         brush=Brush();brush.e=[command renderCommandEncoderWithDescriptor:pass];
         id<MTLRenderCommandEncoder> e=brush.e;
-        [e setViewport:look.viewport];
-        const NSUInteger x=(NSUInteger)floor(look.viewport.originX),y=(NSUInteger)floor(look.viewport.originY);
-        [e setScissorRect:(MTLScissorRect){x,y,(NSUInteger)ceil(look.viewport.originX+look.viewport.width)-x,(NSUInteger)ceil(look.viewport.originY+look.viewport.height)-y}];
+        const MTLViewport all={scale*look.viewport.originX,scale*look.viewport.originY,scale*look.viewport.width,scale*look.viewport.height,0,1};
+        [e setViewport:all];
+        const NSUInteger x=(NSUInteger)floor(all.originX),y=(NSUInteger)floor(all.originY);
+        [e setScissorRect:(MTLScissorRect){x,y,(NSUInteger)ceil(all.originX+all.width)-x,(NSUInteger)ceil(all.originY+all.height)-y}];
         [e setFrontFacingWinding:eye.mirrored?MTLWindingCounterClockwise:MTLWindingClockwise];
         [e setVertexBytes:&view length:sizeof(view) atIndex:1];[e setFragmentBytes:&view length:sizeof(view) atIndex:1];
         [e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];[e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:6];
@@ -459,7 +462,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         region=(float4){(float)look.viewport.originX,(float)look.viewport.originY,(float)look.viewport.width,(float)look.viewport.height};
         result.reflected=true;
         pass.colorAttachments[0].loadAction=pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionLoad;
-        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=grains.empty()?MTLStoreActionDontCare:MTLStoreActionStore;pass.visibilityResultBuffer=nil;
+        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=air.grains.empty()?MTLStoreActionDontCare:MTLStoreActionStore;pass.visibilityResultBuffer=nil;
         begin();
     }
     auto each=[&](auto wanted,Layer layer){
@@ -493,18 +496,33 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         drawActor(*item.actor,*item.batch);
     }
     [brush.e endEncoding];
-    // What is in the air comes last, in a pass of its own, because it asks for the depth of everything else.
-    const auto [room,at]=grains.empty()?std::pair<id<MTLBuffer>,size_t>{nil,0}:look.dust->keep(grains,color.device);
-    if(room){
-        pass.depthAttachment=nil;pass.stencilAttachment=nil;pass.visibilityResultBuffer=nil;
-        pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
-        begin();
-        [brush.e setRenderPipelineState:pipes.grains];
-        [brush.e setVertexBuffer:room offset:at atIndex:0];
-        [brush.e setFragmentTexture:depthTexture atIndex:0];[brush.e setFragmentTexture:course->dust.clouds atIndex:1];[brush.e setFragmentTexture:course->dust.clods atIndex:2];
-        [brush.e setFragmentSamplerState:pipes.clamped atIndex:0];
-        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:grains.size()];
-        [brush.e endEncoding];result.draws++;
+    // What is in the air comes last, because it asks for the depth of everything else.
+    const auto [room,at]=air.grains.empty()?std::pair<id<MTLBuffer>,size_t>{nil,0}:look.dust->keep(air.grains,color.device);
+    if(!room)return result;
+    auto fly=[&,room=room,at=at](id<MTLRenderPipelineState> pipeline,id<MTLTexture> pictures,size_t from,size_t to){
+        [brush.e setRenderPipelineState:pipeline];
+        [brush.e setVertexBuffer:room offset:at+from*sizeof(RallyDust::Grain) atIndex:0];
+        [brush.e setFragmentTexture:depthTexture atIndex:0];[brush.e setFragmentTexture:pictures atIndex:1];[brush.e setFragmentSamplerState:pipes.clamped atIndex:0];
+        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:to-from];
+        result.draws++;
+    };
+    pass.depthAttachment=nil;pass.stencilAttachment=nil;pass.visibilityResultBuffer=nil;
+    if(air.clouds){
+        pass.colorAttachments[0].texture=look.haze;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);
+        begin(.5);
+        fly(pipes.clouds,course->dust.clouds,0,air.clouds);
+        [brush.e endEncoding];
     }
+    pass.colorAttachments[0].texture=color;pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
+    begin();
+    if(air.clouds){
+        const QuadUniforms all={(float4){0,0,1,1},(float4){0,0,1,1}};
+        [brush.e setRenderPipelineState:pipes.haze];
+        [brush.e setVertexBytes:&all length:sizeof(all) atIndex:0];[brush.e setFragmentTexture:look.haze atIndex:0];
+        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        result.draws++;
+    }
+    if(air.grains.size()>air.clouds)fly(pipes.clods,course->dust.clods,air.clouds,air.grains.size());
+    [brush.e endEncoding];
     return result;
 }

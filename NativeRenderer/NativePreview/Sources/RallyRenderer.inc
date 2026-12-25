@@ -5,7 +5,7 @@
 struct State {
     id<MTLDevice> device=nil;id<MTLCommandQueue> queue=nil;
     Pipelines pipes;
-    id<MTLTexture> white=nil,view=nil,depth=nil,reflections=nil,letterbox=nil;
+    id<MTLTexture> white=nil,view=nil,depth=nil,reflections=nil,haze=nil,letterbox=nil;
     Shelf shelf;Turntable table;DustRooms dust;
     RaceInstruments race;MenuPages pages;
     // ---- the game
@@ -250,10 +250,11 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         if(!made)throw std::runtime_error("No memory left for the picture");
         return made;
     };
-    s.view=nil;s.depth=nil;s.reflections=nil;
+    s.view=nil;s.depth=nil;s.reflections=nil;s.haze=nil;
     s.view=texture(colorFormat,target.width,target.height,MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead);
     s.depth=texture(depthFormat,target.width,target.height,MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead);
     s.reflections=texture(MTLPixelFormatRGBA16Float,(target.width+1)/2,(target.height+1)/2,MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite);
+    s.haze=texture(hazeFormat,(target.width+1)/2,(target.height+1)/2,MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead);
 }
 // The painting behind a page. The last one stays until the next is ready.
 - (void)requestPainting:(int)track night:(bool)night {
@@ -368,7 +369,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
             l.viewport=viewport;l.course=l.around=course;l.night=night;l.fog=light==Light::Fog;l.clock=now.animationClock;
             l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1);
             l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
-            l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.dust=&s.dust;
+            l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.dust=&s.dust;l.haze=s.haze;
             const std::string &label=moment.labels[mirror || viewport.originY==0?0:1];
             if(!mirror && !label.empty()){l.watched=&label;l.sight=s.sight;l.sightAt=32*s.sightRoom+(viewport.originY==0?0:16);}
             return drawLook(l,s.pipes,command,s.view,s.depth,s.white);

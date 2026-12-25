@@ -68,7 +68,7 @@ float Dust::chance() {
     return float(seed_ >> 8) / float(1 << 24);
 }
 
-void Dust::raise(const Car& car, const Course& course, const Step& step, double clock) {
+void Dust::raise(const Car& car, const Course& course, const Step& step, double clock, bool close_by) {
     const Motion& m = car.now;
     const float fast = std::min(std::abs(m.speed) / 90, 1.0f);
     const float slide = std::max(float(slipping(car)), std::min(2 * std::abs(std::sin(car.drift)), 1.0f) * fast);
@@ -92,7 +92,7 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             g.place.y = wheel.ground;
             return g;
         };
-        for (int n = count(kClouds * share * (0.55f + 0.45f * much) * step.clock); n > 0 && grains_.size() < most; --n) {
+        for (int n = count(kClouds * (close_by ? 1 : 0.4f) * share * (0.55f + 0.45f * much) * step.clock); n > 0 && grains_.size() < most; --n) {
             Grain& g = start(ground.snow ? Grain::kPowder : Grain::kDust);
             // Half of it stays in the air where it was raised. The other half whirls behind the tail
             // and goes along with the car, until the wake lets go of it.
@@ -104,7 +104,7 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             g.lasts = chance(0.7f, 1.3f);
             g.size = chance(90, 150), g.grown = chance(300, 480) + 200 * much;
             g.place.y += 0.55f * g.size;
-            g.thick = 0.3f + 0.35f * much;
+            g.thick = (0.3f + 0.35f * much) * (close_by ? 1 : 1.5f);
             g.color = ground.smoke ? ground.color : paler(ground.color, ground.snow ? 0.75f : 0.3f);
         }
         const float clods = share * ground.clods * std::min(0.3f * fast * fast + slides * (0.3f + 0.7f * fast), 1.0f);
@@ -114,7 +114,7 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             g.speed = Vec3{speed.x * along + chance(-aside, aside), up, speed.z * along + chance(-aside, aside)};
             // Many small ones, and a few that one can see from afar.
             const float big = chance();
-            g.size = g.grown = 5 + (ground.snow ? 26.0f : 17.0f) * big * big * big;
+            g.size = g.grown = 5 + (ground.snow ? 20.0f : 17.0f) * big * big * big;
             g.lasts = 2 * up / kGravity;                 // until it is on the ground again
             g.thick = 1;
             g.color = ground.snow ? paler(ground.color, 0.6f) : ground.color;

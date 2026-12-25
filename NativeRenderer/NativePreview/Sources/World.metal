@@ -170,7 +170,7 @@ fragment float4 farthestFragment() {return float4(0.f);}
 struct RallyGrain {
     float4 place;               // from the eye; from the middle to the edge
     float4 color;               // and how much of what is behind it hides
-    float4 look;                // its picture, and a second one for a cloud; how far a cloud has dissolved; 1 for a clod
+    float4 look;                // its picture, and for a cloud a second one, and how far it has dissolved
     float4 turn;                // of both pictures, each as its cosine and sine
 };
 struct RallyGrainOut {
@@ -193,28 +193,34 @@ vertex RallyGrainOut rallyGrainVertex(uint id [[vertex_id]],uint which [[instanc
     o.color=g.color;o.look=g.look;
     return o;
 }
-// Drawn over the finished view. Its depth tells what is hidden, and how close a cloud is
-// to the ground, a wall or the car: there it thins out, where a flat picture would show
-// its edge. Close to the eye it does the same.
-fragment float4 rallyGrainFragment(RallyGrainOut v [[stage_in]],constant View &view [[buffer(1)]],depth2d<float,access::read> scene [[texture(0)]],
-                                   texture2d_array<float> clouds [[texture(1)]],texture2d_array<float> clods [[texture(2)]],sampler sampling [[sampler(0)]]) {
-    const float room=nearest/max(scene.read(uint2(v.position.xy)),1e-7f)-v.viewDepth;
+// Drawn over the finished view. Its depth tells what is hidden, and how much room a cloud
+// has before the ground, a wall or the car: where there is little it thins out, or it would
+// show that it is flat. Close to the eye it does the same. Clouds are soft, so half as many
+// rows and columns are enough for them.
+static float rallyRoom(depth2d<float,access::read> scene,float2 place,float viewDepth) {
+    const uint2 at=min(uint2(place),uint2(scene.get_width(),scene.get_height())-1u);
+    return nearest/max(scene.read(at),1e-7f)-viewDepth;
+}
+fragment float4 rallyCloudFragment(RallyGrainOut v [[stage_in]],constant View &view [[buffer(1)]],depth2d<float,access::read> scene [[texture(0)]],
+                                   texture2d_array<float> clouds [[texture(1)]],sampler sampling [[sampler(0)]]) {
+    const float room=rallyRoom(scene,2.f*v.position.xy,v.viewDepth);
     if(room<=0.f)discard_fragment();
-    float3 rgb;float alpha;
-    if(v.look.w>.5f){
-        // Its own light and shade, mostly in the color of the ground.
-        const float4 clod=clods.sample(sampling,v.uv,uint(v.look.x));
-        const float3 own=clod.rgb/max(clod.a,.02f);
-        rgb=mix(own,v.color.rgb*(.30f+1.25f*dot(own,float3(.30f,.59f,.11f))),.65f);
-        alpha=clod.a*v.color.a;
-    }else{
-        const float own=clouds.sample(sampling,v.uv,uint(v.look.x)).r,other=clouds.sample(sampling,v.other,uint(v.look.y)).r;
-        // The thin parts dissolve first.
-        const float dense=own*(.55f+.9f*other),thin=.45f*v.look.z;
-        alpha=.66f*v.color.a*smoothstep(thin,thin+.75f,dense)*saturate(room/(.7f*v.size))*smoothstep(200.f,900.f,v.viewDepth);
-        // Thick parts and the upper side get more of the light.
-        rgb=v.color.rgb*(.80f+.24f*saturate(dense)+.09f*v.up);
-    }
+    const float own=clouds.sample(sampling,v.uv,uint(v.look.x)).r,other=clouds.sample(sampling,v.other,uint(v.look.y)).r;
+    // The thin parts dissolve first.
+    const float dense=own*(.55f+.9f*other),thin=.45f*v.look.z;
+    const float alpha=.72f*v.color.a*smoothstep(thin,thin+.75f,dense)*saturate(room/(.7f*v.size))*smoothstep(200.f,900.f,v.viewDepth);
+    // Thick parts and the upper side get more of the light.
+    const float3 rgb=v.color.rgb*(.80f+.24f*saturate(dense)+.09f*v.up);
+    return float4(conditionsWorldRGB(rgb,v.viewDepth,view.conditions)*alpha,alpha);
+}
+fragment float4 rallyClodFragment(RallyGrainOut v [[stage_in]],constant View &view [[buffer(1)]],depth2d<float,access::read> scene [[texture(0)]],
+                                  texture2d_array<float> clods [[texture(1)]],sampler sampling [[sampler(0)]]) {
+    if(rallyRoom(scene,v.position.xy,v.viewDepth)<=0.f)discard_fragment();
+    // Its own light and shade, mostly in the color of the ground.
+    const float4 clod=clods.sample(sampling,v.uv,uint(v.look.x));
+    const float3 own=clod.rgb/max(clod.a,.02f);
+    const float3 rgb=mix(own,v.color.rgb*(.25f+1.05f*dot(own,float3(.30f,.59f,.11f))),.65f);
+    const float alpha=clod.a*v.color.a;
     return float4(conditionsWorldRGB(rgb,v.viewDepth,view.conditions)*alpha,alpha);
 }
 
@@ -227,6 +233,11 @@ vertex QuadOut quadVertex(uint id [[vertex_id]],constant Quad &u [[buffer(0)]]) 
     o.position=float4(u.destination.xy+corners[id]*u.destination.zw,0.f,1.f);
     o.uv=u.source.xy+float2((corners[id].x+1.f)*.5f,(1.f-corners[id].y)*.5f)*u.source.zw;
     return o;
+}
+// The clouds, which have half of the rows and columns, over the view.
+fragment float4 rallyHazeFragment(QuadOut v [[stage_in]],texture2d<float> haze [[texture(0)]]) {
+    constexpr sampler smooth(filter::linear,address::clamp_to_edge);
+    return haze.sample(smooth,.5f*v.position.xy/float2(haze.get_width(),haze.get_height()));
 }
 fragment float4 plainFragment(QuadOut v [[stage_in]],texture2d<float> picture [[texture(0)]]) {
     constexpr sampler smooth(filter::linear,address::clamp_to_edge);

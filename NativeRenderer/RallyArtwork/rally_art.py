@@ -4,7 +4,7 @@
 PUBLIC_ART = {
     'badlands.png': '97c303173f799ca31d3c2f58c70a40b578eb96bdd706d7213d73d258f674e6b3',
     'courtyard.png': '13833ef04026455a7ee77e424d59fcef6d95cb576a04a6492cbcf68b436d2347',
-    'dust-clods.png': 'f546f872b95263859f6a8d95efa296c5750b08fa04ae71a7e746a1eb1711dfd6',
+    'dust-clods.png': '576dc5a9f8d4189ab6873ad90beda8d2baf251b1050cfc89b80dbf2b8eebe8ac',
     'dust-clouds.jpg': '874b12bcca6f0b6befe4eacedb2e2cf22ccd3684a5f6908119c177f04bf0d643',
     'grain-asphalt.png': 'dd02a9fe3c5b42b5cb664dc81ed128c57b3425345702c9b87447b650e8339f70',
     'grain-dirt.png': '30e085c2e16bd7ac05ca1ef8c760060c8e74b51b01ec5c9aaf938e04d89452fd',

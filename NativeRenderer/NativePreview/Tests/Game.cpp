@@ -142,13 +142,17 @@ void dust(const std::string &library) {
         }
         const Eye eye = eye_of(race.camera().pose());
         const Vec3 ahead{-eye.turn[2], -eye.turn[5], -eye.turn[8]};
+        const auto air = RallyDust::seen(race.grains(), race.clock() - .4 * kTick, eye.place, ahead);
+        assert(air.clouds <= air.grains.size() && air.grains.size() <= race.grains().size());
         float before = 1e9f;
-        for (const auto &one : RallyDust::seen(race.grains(), race.clock() - .4 * kTick, eye.place, ahead)) {
+        for (size_t n = 0; n < air.grains.size(); ++n) {
+            const auto &one = air.grains[n];
             const float distance = one.place[0] * ahead.x + one.place[1] * ahead.y + one.place[2] * ahead.z;
+            if (n == air.clouds) before = 1e9f;
             assert(distance <= before + .1f && distance >= RallyDust::nearest);      // the farthest first
             before = distance;
             for (const float part : one.color) assert(part >= 0 && part <= 1);
-            assert(one.look[0] < (one.look[3] > 0 ? 2 * RallyDust::clods : 2 * RallyDust::clouds));
+            assert(one.look[0] < float(n < air.clouds ? 2 * RallyDust::clouds : 2 * RallyDust::clods));
         }
     }
     printf("dust: %zu clouds, %zu of smoke, %zu clods, at most %zu at once\n", clouds, smoke, clods, most);

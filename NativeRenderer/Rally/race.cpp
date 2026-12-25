@@ -353,7 +353,7 @@ void Race::show(Racer& racer, const Step& step) {
     scroll(pose.scroll_z, 2);
 
     racer.skid = int(slipping(racer.car) * 100);
-    dust_.raise(racer.car, course_, step, clock_);
+    dust_.raise(racer.car, course_, step, clock_, player_of(racer) != nullptr);
 }
 
 void Race::fly(const Step& step) {
