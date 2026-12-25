@@ -5,9 +5,9 @@
 #include <optional>
 
 // The menus of Screamer Rally in the look of the race instruments, over the
-// whole screen. The bridge says which texts there are and what is chosen
-// (menu_state.py). This file decides what goes where, again in units of a
-// 1920 x 1080 screen and without anything of the system.
+// whole screen. The game says which texts there are and what is chosen. This
+// file decides what goes where, again in units of a 1920 x 1080 screen and
+// without anything of the system.
 namespace MenuHud {
 using RaceHud::Color;using RaceHud::Painter;using RaceHud::white;using RaceHud::ink;using RaceHud::hot;
 
@@ -43,7 +43,9 @@ struct Values {
 
 // Where the window with the course goes, in pixels. The app draws it before the rest.
 struct Frame { float x=0,y=0,width=0,height=0,radius=0; bool shown=false; };
-struct Page { std::vector<RaceHud::Quad> quads; Frame window; };
+// What the mouse can reach, in pixels: one of the items to choose from, or a key.
+struct Target { float x=0,y=0,width=0,height=0; int item=-1; std::string key; };
+struct Page { std::vector<RaceHud::Quad> quads; Frame window; std::vector<Target> targets; };
 
 enum Style { Title, Over, Big, RowText, RowValue, Name, Label, Data, Note, Key, HintText, CardText, Mode, Letter, Typed, StyleCount };
 inline const RaceHud::Fonts &fonts(){
@@ -59,7 +61,6 @@ inline const RaceHud::Fonts &fonts(){
     };
     static const auto capitals=[]{std::vector<std::string> all;for(char c='A';c<='Z';c++)all.push_back(std::string(1,c));all.push_back("–");return all;};
     // Whole words look better than single letters, so the large ones are known by name.
-    // The bridge translates its pages (german.py).
     static const auto either=[](const std::vector<std::string> &english,const std::vector<std::string> &german,std::vector<std::string> same){
         const auto &own=RaceHud::german?german:english;same.insert(same.end(),own.begin(),own.end());return same;
     };
@@ -83,6 +84,8 @@ class Sketch {
 public:
     Sketch(const RaceHud::Sheet &sheet,float width,float height):p(sheet,width,height),k(p.scale()),w(width/k),h(height/k){}
     Painter p;const float k,w,h;            // pixels per unit, and the screen in units
+    std::vector<Target> targets;
+    void reach(float x,float y,float width,float height,int item,const std::string &key=""){targets.push_back({x*k,y*k,width*k,height*k,item,key});}
     void box(float x,float y,float width,float height,float radius,Color c,float border=0){p.box(x*k,y*k,width*k,height*k,radius,c,border);}
     float text(float x,float y,const std::string &s,int style,Color c,float align=0){return p.text(x*k,y*k,s,style,c,align);}
     float length(const std::string &s,int style)const{return p.length(s,style);}
@@ -115,21 +118,25 @@ public:
 
     // What the keys do, at the bottom left.
     void hints(const std::vector<Hint> &all,float x,float y){
+        static const std::array<const char *,4> ways={"up","right","down","left"};
         for(const auto &hint:all){
+            const float begin=x;
             auto cap=[&](const std::string &label,int way){
                 const float width=way<0?std::max(34.f,length(label,Key)+22):34;
                 box(x,y-17,width,34,9,ink(.55f));box(x,y-17,width,34,9,white(.38f),1.5f);
-                if(way<0)centred(x+.5f*width,y,label,Key,white(),.5f);else arrow(x+17,y,way,white());
+                if(way<0)centred(x+.5f*width,y,label,Key,white(),.5f);else {arrow(x+17,y,way,white());reach(x-3,y-26,width+6,52,-1,ways[(size_t)way]);}
                 x+=width+6;
             };
             for(const auto &key:hint.keys){
-                static const std::array<const char *,4> ways={"up","right","down","left"};
                 const auto way=std::find(ways.begin(),ways.end(),key);
                 if(way!=ways.end())cap("",(int)(way-ways.begin()));
                 else if(key=="arrows")for(int n:{3,0,2,1})cap("",n);
                 else cap(key=="enter"?"Enter":key=="escape"?"Esc":key=="letters"?"A – Z":key,-1);
             }
-            x+=6;x+=centred(x,y,hint.text,HintText,white(.88f))+34;
+            x+=6;x+=centred(x,y,hint.text,HintText,white(.88f));
+            // A key with a text is as good as a button.
+            if(hint.keys.size()==1 && (hint.keys[0]=="enter" || hint.keys[0]=="escape"))reach(begin-12,y-30,x-begin+24,60,-1,hint.keys[0]);
+            x+=34;
         }
     }
 
@@ -142,6 +149,7 @@ public:
         }
         for(size_t n=0;n<rows.size();n++){
             const auto &row=rows[n];const float middle=y+12+(n+.5f)*step;const Color c=row.locked?white(.36f):white();
+            if(!row.locked)reach(x,middle-.5f*step,width,step,(int)n);
             float room=width-76;
             if(!row.value.empty())room-=centred(x+width-38,middle,row.value,RowValue,(int)n==selected?white():white(.78f),1)+24;
             if(row.locked){lock(x+width-48,middle,white(.36f));room-=40;}
@@ -158,6 +166,7 @@ public:
         }
         for(size_t n=0;n<rows.size();n++){
             const auto &row=rows[n];const float middle=x+12+(n+.5f)*step;const Color c=row.locked?white(.36f):white();
+            if(!row.locked)reach(middle-.5f*step,y,step,height+24,(int)n);
             const std::string s=fit(row.text,RowText,step-(row.locked?64:28));const float size=length(s,RowText);
             centred(middle-(row.locked?16:0),y+12+.5f*height,s,RowText,c,.5f);
             if(row.locked)lock(middle+.5f*size+4,y+12+.5f*height,white(.36f));
@@ -241,7 +250,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         s.line(margin+4,h-78,margin+4+length,h-78,5,white(.24f));
         const float from=std::max(0.f,x),to=std::min(length,x+part);
         if(to>from)s.line(margin+4+from,h-78,margin+4+to,h-78,5,hot());
-        page.quads=s.p.finish();return page;
+        page.quads=s.p.finish();page.targets=std::move(s.targets);return page;
     }
     if(pause){
         const float step=82,wide=520,tall=v.rows.size()*step+24,top=.5f*(h-tall)+40;
@@ -249,9 +258,10 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         s.text(.5f*w,top-44,v.title,Title,white(),.5f);
         s.list(v.rows,v.selected,v.at,.5f*(w-wide),top,wide,step);
         s.hints(v.hints,margin,foot);
-        page.quads=s.p.finish();return page;
+        page.quads=s.p.finish();page.targets=std::move(s.targets);return page;
     }
     if(v.screen=="finish"){
+        s.reach(0,0,w,h,-1,"enter");
         // The place, or the time of a race against the clock.
         const bool place=!v.title.empty() && v.title.find(':')==std::string::npos,won=v.title=="1st"||v.title=="Platz 1";     // then the wreath says it
         const float wide=600,tall=won?500:place?372:284,x=.5f*(w-wide),y=.40f*h-.5f*tall,each=(wide-60)/std::max<size_t>(v.facts.size(),1);
@@ -264,7 +274,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
             const float middle=x+30+(n+.5f)*each;
             s.text(middle,y+tall-78,v.facts[n].label,Label,white(.80f),.5f);s.text(middle,y+tall-42,v.facts[n].value,Data,white(),.5f);
         }
-        page.quads=s.p.finish();return page;
+        page.quads=s.p.finish();page.targets=std::move(s.targets);return page;
     }
     if(result)s.box(-4,-4,w+8,h+8,0,ink(.36f));
 
@@ -284,6 +294,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         const float gap=22,each=(w-2*margin-gap*(v.cards.size()-1))/v.cards.size(),tall=330,y=.5f*h-110;
         for(size_t n=0;n<v.cards.size();n++){
             const auto &card=v.cards[n];const float x=margin+n*(each+gap);const bool chosen=(int)n==v.selected;
+            s.reach(x,y,each,tall,(int)n);
             s.box(x,y,each,tall,28,chosen?hot():ink(tone));
             s.icon(card.icon,x+.5f*each,y+126,white(chosen?1:.92f));
             s.centred(x+.5f*each,y+tall-72,s.fit(card.text,CardText,each-32),CardText,white(),.5f);
@@ -295,6 +306,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         s.box(x0,y0,7*cell+24,4*row+24,26,ink(tone));
         for(int n=0;n<28;n++){
             const float x=x0+12+(n%7+.5f)*cell,y=y0+12+(n/7+.5f)*row;const bool chosen=n==g.cursor;
+            s.reach(x-.5f*cell,y-.5f*row,cell,row,n);
             if(chosen)s.box(x-.5f*cell+3,y-.5f*row+3,cell-6,row-6,17,hot());
             const Color c=white(chosen?1:.9f);
             if(n<26)s.centred(x,y,std::string(1,(char)('A'+n)),Letter,c,.5f);
@@ -330,6 +342,8 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         for(size_t n=0;n<v.tiles.size();n++){
             const auto &tile=v.tiles[n];const float x=margin+(n%2)*(each+gap),y=top+(n/2)*(tall+gap);
             const bool chosen=(int)n==v.tile,button=tile.label.empty();const float high=button?76:tall;
+            if(chosen && v.editing){s.reach(x+each-84,y+40,38,64,-1,"left");s.reach(x+each-46,y+40,46,64,-1,"right");}
+            s.reach(x,y,each,high,(int)n);
             s.box(x,y,each,high,22,chosen && (button||v.editing)?hot():ink(chosen?.62f:tone));
             if(chosen && !button && !v.editing)s.box(x,y,each,high,22,hot(),4);
             if(button){s.centred(x+.5f*each,y+.5f*high,tile.value,RowText,white(),.5f);continue;}
@@ -379,12 +393,14 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         const size_t n=std::max<size_t>(v.dialog->options.size(),1);const float each=(wide-80-16*(n-1))/n;
         for(size_t i=0;i<v.dialog->options.size();i++){
             const float at=x+40+i*(each+16);
+            d.reach(at,y+150,each,80,(int)i);
             d.box(at,y+150,each,80,18,(int)i==v.dialog->selected?hot():white(.14f));d.centred(at+.5f*each,y+190,v.dialog->options[i],RowText,white(),.5f);
         }
         const auto more=d.p.finish();page.quads.insert(page.quads.end(),more.begin(),more.end());
+        page.targets=std::move(d.targets);
         return page;
     }
-    page.quads=s.p.finish();
+    page.quads=s.p.finish();page.targets=std::move(s.targets);
     return page;
 }
 

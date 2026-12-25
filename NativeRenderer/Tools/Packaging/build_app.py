@@ -4,8 +4,7 @@
 
 No part of the original game goes in or comes out: the app asks for the player's
 own copy when it is opened for the first time. Needs a Mac with Xcode's command
-line tools, CMake, Ninja, pkg-config, and Python 3.14 from python.org, whose
-framework is copied into the app.
+line tools, and Python 3.14 from python.org, whose framework is copied into the app.
 """
 import argparse
 import hashlib
@@ -23,10 +22,7 @@ from compile_app import NATIVE as ROOT, SOURCES, compile_app
 from macos_deployment import ARCH, minimum_macos
 
 FRAMEWORK = Path('/Library/Frameworks/Python.framework/Versions/3.14')
-NAME, IDENTIFIER, VERSION, BUILD = 'Screamer Rally', 'local.screamer-rally.metal-player', '6.0', 60
-# What DOSBox needs beside itself. Nothing else is taken from its build.
-ENGINE_FOLDERS = ('mapping', 'freedos-cpi', 'freedos-keyboard', 'mapperfiles', 'shaders', 'disk-noises', 'translations', 'shader-presets')
-ENGINE_FILES = ('mapping-freedos.org', 'mapping-wikipedia.org', 'mapping-unicode.org')
+NAME, IDENTIFIER, VERSION, BUILD = 'Screamer Rally', 'local.screamer-rally.metal-player', '6.1', 61
 # Signs of files of the game. None of them may ever be in this app.
 GAME_FOLDERS = {'game', 'sr', 'library', 'rallycarshd', 'rallyworldhd'}
 GAME_SUFFIXES = {'.exe', '.ovl', '.dat', '.cue', '.img', '.iso', '.386', '.mlb', '.bkk', '.pcx', '.icns'}
@@ -38,7 +34,7 @@ def run(*arguments):
 
 def copy_modules(source, target):
     """The Python of a folder, without its tests."""
-    target.mkdir(parents=True)
+    target.mkdir()
     for path in sorted(source.glob('*.py')):
         if not path.name.startswith('test_'):
             shutil.copyfile(path, target / path.name)
@@ -65,7 +61,7 @@ def copy_sounds(source, target):
         shutil.copyfile(source / name, target / name)
 
 
-def build(output, engine, engine_resources, python_prefix):
+def build(output):
     app = output / f'{NAME}.app'
     contents = app / 'Contents'
     resources = contents / 'Resources'
@@ -77,26 +73,14 @@ def build(output, engine, engine_resources, python_prefix):
     shutil.copytree(ROOT / 'NativePreview/Fonts', resources / 'Fonts')
     shutil.copytree(ROOT / 'RallyArtwork/Art', resources / 'RallyArt')
     copy_sounds(ROOT / 'Rally/Sounds', resources / 'Sounds')
-    copy_modules(ROOT / 'bridge', resources / 'Live/bridge')
-    copy_modules(ROOT / 'Conditions', resources / 'Live/Conditions')
     copy_modules(ROOT / 'Importer', resources / 'Importer')
-    for name in ENGINE_FOLDERS + ENGINE_FILES:
-        entry = engine_resources / name
-        if entry.is_dir():
-            shutil.copytree(entry, resources / name)
-        elif entry.is_file():
-            shutil.copyfile(entry, resources / name)
     # Its information says which macOS it needs, and that depends on what else is inside.
     (contents / 'Info.plist').write_bytes(plistlib.dumps(information('12.0')))
-    run(sys.executable, Path(__file__).with_name('bundle_runtime.py'), '--app', app, '--engine', engine, '--python-prefix', python_prefix)
+    run(sys.executable, Path(__file__).with_name('bundle_python.py'), '--app', app, '--python-prefix', FRAMEWORK.parents[3])
     licenses = resources / 'Licenses'
     licenses.mkdir()
-    for source in (ROOT / 'LICENSE', ROOT / 'THIRD_PARTY_NOTICES.md', ROOT / 'Tools/Engine/LICENSE-DOSBOX'):
+    for source in (ROOT / 'LICENSE', ROOT / 'THIRD_PARTY_NOTICES.md'):
         shutil.copyfile(source, licenses / source.name)
-    # Those of the libraries that DOSBox was linked with. vcpkg keeps one for each.
-    (licenses / 'Libraries').mkdir()
-    for source in sorted(engine.parent.glob('vcpkg_installed/*/share/*/copyright')):
-        shutil.copyfile(source, licenses / 'Libraries' / f'{source.parent.name}.txt')
     minimum = minimum_macos(app)['minimum_macos']
     (contents / 'Info.plist').write_bytes(plistlib.dumps(information(minimum)))
     check(app)
@@ -119,13 +103,12 @@ def check(app):
 
 
 def try_out(app):
-    """The finished app on this Mac: its engine, its Python and its picture."""
+    """The finished app on this Mac: its Python and its seal."""
     contents = app / 'Contents'
-    run(sys.executable, ROOT / 'Tools/Engine/check_engine.py', '--engine', contents / 'MacOS/dosbox')
     python = contents / 'Resources/Python'
     environment = {**os.environ, 'PYTHONHOME': str(python), 'PYTHONNOUSERSITE': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
-    for script in ('Live/bridge/live_bridge.py', 'Live/Conditions/library.py', 'Importer/import_game.py'):
-        subprocess.run([str(python / 'bin/python3.14'), str(contents / 'Resources' / script), '--help'], check=True, env=environment, stdout=subprocess.DEVNULL)
+    for script in ('library.py', 'import_game.py'):
+        subprocess.run([str(python / 'bin/python3.14'), str(contents / 'Resources/Importer' / script), '--help'], check=True, env=environment, stdout=subprocess.DEVNULL)
     run('codesign', '--verify', '--deep', '--strict', app)
 
 
@@ -150,7 +133,6 @@ def disk_image(app, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='A new folder')
-    parser.add_argument('--engine', type=Path, help='The folder of a DOSBox that build_engine.py has built. Default: build one')
     args = parser.parse_args()
     if sys.platform != 'darwin':
         parser.error('This needs a Mac')
@@ -158,11 +140,7 @@ def main():
         parser.error('Install Python 3.14 from python.org first')
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True)
-    engine = args.engine
-    if not engine:
-        run(sys.executable, ROOT / 'Tools/Engine/build_engine.py', '--output', output / 'engine')
-        engine = output / 'engine/build'
-    app = build(output, engine / 'dosbox', engine / 'Resources', FRAMEWORK.parents[3])
+    app = build(output)
     if platform.machine() == ARCH:
         try_out(app)
     print(json.dumps({'app': str(app), 'version': VERSION, 'minimum_macos': plistlib.loads((app / 'Contents/Info.plist').read_bytes())['LSMinimumSystemVersion']}))

@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <set>
@@ -24,12 +25,11 @@ struct Picture {
     std::optional<MenuHud::Values> page;
     int track = 2;
     bool night = false;                             // behind the pages
+    Light light = Light::Day;                       // in the race
     int race = 0;                                   // which drive. 0: there is none
     Scene scene;
-    View view = View::Behind;
-    int cuts = 0;                                   // nothing is blended across a cut
-    std::optional<RaceHud::Values> hud;
-    std::string leader;                             // who is first, if it is not the player
+    std::vector<RaceHud::Values> huds;              // of each player, or none
+    std::vector<std::string> labels;                // for each of them: the car that gets a label
     double clock = 0;                               // of the race
     uint16_t moving = 0;                            // where things are that move by themselves
 };
@@ -42,17 +42,14 @@ class Game {
         std::string drives;                         // a folder for the best drives
         std::string sounds;
     };
-    /// What the game cannot do itself.
-    struct Request {
-        enum { None, Quit, OldMode } what = None;
-        int mode = 0;                               // the card of the main menu
-    };
-
     Game(const Files& files, double sound_rate);
     ~Game();
 
     /// Keys by the names that the app gives them: "up", "enter", "f1", "a" ...
     void key(std::string_view name, bool down);
+    /// The mouse is over an item of the page, or has clicked on it.
+    void point(int item);
+    void click(int item);
     /// The window has lost the keyboard: nothing is held any more, and a race waits.
     void let_go();
     /// Does everything that is due until `time`, in seconds on the clock of the display.
@@ -62,9 +59,10 @@ class Game {
 
     /// The pictures since the last call. The last one of all stays valid until there is another.
     std::vector<Picture> take_pictures() { return std::exchange(pictures_, {}); }
-    Request take_request() { return std::exchange(request_, {}); }
-    /// The old program is done: names, times and settings may be others.
-    void come_back();
+    /// Whether somebody has had enough since the last call.
+    bool take_farewell() { return std::exchange(farewell_, false); }
+    /// For tests and pictures: the computer drives for the players, from the next race on.
+    void autopilot(bool on) { autopilot_ = on; }
     /// The words are others now.
     void refresh() { fresh_ = true; }
 
@@ -75,25 +73,44 @@ class Game {
     const Race* race() const { return race_.get(); }
 
  private:
-    enum class Phase { Pages, Loading, Driving, Pause, Finish, Result };
+    enum class Phase { Pages, Loading, Driving, Pause, Finish, Result, Replay };
+    enum class Choice { Resume, Restart, Again, Continue, Replay, Exit };
 
     void press(Key key, char letter = 0);
+    void follow(const Wish& wish);
     void press_pause(Key key);
     void press_result(Key key);
     void begin(int laps);
-    std::vector<int> opponents(int car) const;
+    std::vector<int> opponents(const std::vector<Driver>& players) const;
     void leave();
+    void end_race();
+    void start_engines();
+    void replay();
+    void end_replay();
+    /// What there is to choose from on this page over a race.
+    std::vector<Choice> choices() const;
+    std::vector<MenuHud::Row> choice_rows() const;
+    void choose(int way);
+    /// The race on the screen.
+    const Race& seen() const { return replay_ ? *replay_ : *race_; }
+    std::vector<int> order(bool given_up) const;
     void step();
     void finish();
+    void remember(const Race& race);
     void look(View view);
     void show(double at);
     MenuHud::Values pause_page() const;
     MenuHud::Values finish_page() const;
     MenuHud::Values result_page() const;
     MenuHud::Values loading_page() const;
+    MenuHud::Table arrived() const;
+    MenuHud::Table best_times() const;
     std::vector<MenuHud::Fact> result_facts() const;
-    RaceHud::Values instruments() const;
-    Controls controls();
+    MenuHud::Values duel_result_page() const;
+    RaceHud::Values instruments(size_t player) const;
+    /// What stays of them behind a pause of two: its page needs the middle and the lower edge.
+    static void calm(RaceHud::Values& values);
+    Controls controls(size_t player);
     bool held(std::string_view name) const { return held_.count(std::string(name)) > 0; }
     std::string drive_file(int track) const;
     void save();
@@ -110,26 +127,34 @@ class Game {
     Phase phase_ = Phase::Pages;
     std::unique_ptr<Race> race_;
     Ghost ghost_;
+    Records before_;                                // the best times before this race
+    /// The keys of every step. The same keys make the same race.
+    std::vector<Controls> driven_;
+    std::unique_ptr<Race> replay_;
+    size_t replayed_ = 0;
     int race_number_ = 0, laps_ = 3, distance_ = 1, reached_ = -1;
     Kind kind_ = Kind::TimeAttack;
 
-    bool record_ = false, mirror_ = false;
+    bool mirror_ = false;
     View view_ = View::Behind;
     int choice_ = 0;                                // on the pages over a race
 
-    // What the instruments still say.
-    double gap_left_ = 0, gap_ = 0, best_left_ = 0, turn_left_ = 0;
-    int turn_ = 0;
+    struct Messages {                               // what the instruments still say, and for how long
+        double gap = 0, gap_left = 0, best_left = 0, turn_left = 0;
+        int turn = 0;
+    };
+    std::array<Messages, 2> messages_;
+    double measured_ = 0;                           // seconds until the next look at the lead of a duel
 
     std::set<std::string> held_;
-    int shift_ = 0;
+    std::array<int, 2> shift_{};                    // the gear lever of each player
     std::optional<Key> repeated_;
     double repeat_in_ = 0;
 
     double time_ = -1, step_at_ = 0;
     bool fresh_ = true;                             // the page has changed
     std::vector<Picture> pictures_;
-    Request request_;
+    bool farewell_ = false, autopilot_ = false;
 };
 
 }  // namespace rally

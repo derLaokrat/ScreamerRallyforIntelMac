@@ -1,25 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Install Screamer Rally from its raw CD image without running DOS programs.
-
-The disc carries the file list of its own full installation. The remaining
-files are the ones its installer and setup program write for the emulated
-machine: a Voodoo card and a Sound Blaster 16 at port 220, IRQ 7, DMA 1.
-"""
-from fnmatch import fnmatchcase
+"""Read files out of the raw image of the CD."""
 import os
 import shutil
 import struct
 
 RAW_SECTOR, SECTOR = 2352, 2048
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
-FULL_INSTALLATION = 'FILES/FILESALL.NRF'
-WRITTEN_BY_SETUP = {
-    'SCREAMER.CFG': b'C:\\SR\tD:\tC:\\SR\tc',
-    'CONFIG/CARD3D.CFG': struct.pack('<4I', 0, 0, 1, 0),
-    'CONFIG/SETUP.CFG': struct.pack(
-        '<8I28x4I2I12s56x2I', 15, 0, 0xe016, 18, 0x220, 7, 1, 0x225,
-        9600, 1, 2, 0, 9, 0x5a205441, b'\\N0', 1, 1),
-}
 
 
 class Disc:
@@ -66,33 +52,16 @@ class Disc:
         return self.sectors(first, -(-size // SECTOR))[:size]
 
 
-def installed_files(disc):
-    """Map installed paths to disc paths, as the disc's full installation does."""
-    result = {}
-    for line in disc.read(FULL_INSTALLATION).decode('ascii').splitlines():
-        if not line.strip():
-            continue
-        _, _, pattern, source, target = line.upper().split()
-        pattern = '*' if pattern == '*.*' else pattern
-        for path in disc.files:
-            folder, _, name = path.rpartition('/')
-            if folder == source and fnmatchcase(name, pattern):
-                result[name if target == '.' else target + '/' + name] = path
-    result['GLIDE2X.OVL'] = 'HOTCGL/VOODOO.OVL'
-    result['CONFIG/CONTROLS.CFG'] = 'CONFIG/DEFCTRL.CFG'
-    return result
-
-
-def install(cue, image, target):
-    """Create the SR and cd folders of an installed game below target."""
+def unpack(cue, image, target, names):
+    """The folders SR and cd below target, as the app uses them. On the CD the first one is the root."""
     with image.open('rb') as stream:
         disc = Disc(stream)
-        contents = {path: disc.read(source) for path, source in installed_files(disc).items()}
-    contents.update(WRITTEN_BY_SETUP)
-    for path, data in contents.items():
-        output = target / 'SR' / path
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(data)
+        for name in names:
+            folder, _, path = name.partition('/')
+            if folder == 'SR':
+                output = target / name
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(disc.read(path))
     (target / 'cd').mkdir()
     shutil.copyfile(cue, target / 'cd/srally.cue')
     try:

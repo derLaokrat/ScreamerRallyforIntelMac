@@ -9,11 +9,11 @@ from array import array
 import json
 from pathlib import Path
 
-from live_parts import WHEEL_FACES
 from original_3dfx import RawAssets, archive_entry, require, rgb565, write_array
 
 CARS = 5
 FLAT, ENVIRONMENT = 2, 5
+WHEEL_FACES = frozenset(('flx', 'frx', 'blx', 'brx'))
 # What moves in a race besides the cars: the file of its model, and what it is for the app.
 EFFECTS = {'asmoke': 'smoke', 'a2smoke': 'smoke', 'aztri': 'mark', 'az1tri': 'mark', 'ashadow': 'shadow'}
 

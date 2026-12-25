@@ -42,11 +42,18 @@ struct Eye {
     Turned turn{};
 };
 
+/// What a player looks at.
+struct Sight {
+    Eye eye;
+    View view = View::Behind;
+    int cuts = 0;            // nothing is blended across a cut
+    std::string car, shadow; // the names of the things that are the player's own
+};
+
 struct Scene {
     std::vector<Thing> things;
-    Eye eye;
+    std::vector<Sight> sights;       // of each player
     std::optional<Eye> mirror;
-    bool inside = false;     // the eye is in the car, which cannot be seen from there
 };
 
 Thing car_thing(const std::string& id, int number, const Model& model, const Pose& pose);
@@ -54,8 +61,8 @@ Thing shadow_thing(const std::string& id, const Pose& pose, Vec3 eye);
 Eye eye_of(const CameraPose& camera);
 Scene scene_of(const Race& race, bool mirror);
 
-/// The names of the things that belong to the car of the player.
-inline constexpr const char* kOwnCar = "car";
-inline constexpr const char* kOwnShadow = "shadow";
+/// How a car and its shadow are called among the things. The first car is the player's.
+std::string car_name(size_t number);
+std::string shadow_name(size_t number);
 
 }  // namespace rally

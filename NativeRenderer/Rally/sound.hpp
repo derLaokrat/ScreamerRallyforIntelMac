@@ -120,7 +120,7 @@ class Mixer {
     struct Scene {
         std::array<Level, kLoops> loops{};
         std::array<Motor::Tone, kMostCars> engines{};
-        float room = 0, pan = 0, doppler = 1, volume = 1;
+        float room = 0, doppler = 1, volume = 1;
         bool paused = false;
     };
     struct Echo {              // walls of a tunnel
@@ -130,6 +130,8 @@ class Mixer {
     };
 
     void take_over();
+    /// The car of a player, from the driver's seat or from beside the course.
+    void hear_player(const Race& race, size_t number, Scene& scene);
     void hear_others(const Race& race, Scene& scene);
     void room(float in, float& left, float& right);
     float chance();
@@ -145,10 +147,13 @@ class Mixer {
     bool new_race_ = false;
 
     // Only the game's side.
-    float boost_ = 0, last_throttle_ = 0, lifted_ = 1;
-    std::array<float, kMostCars> distance_{};     // from the ear. Below 0: not known yet
-    int cuts_ = 0;                                // of the camera
-    double silent_ = 0;
+    struct Ear {               // of a player
+        float boost = 0, throttle = 0, lifted = 1;
+        std::array<float, kMostCars> distance{};  // of each car. Below 0: not known yet
+        int cuts = 0;                             // of the camera
+        double silent = 0;
+    };
+    std::array<Ear, 2> ears_;
     uint32_t seed_ = 7;
 
     // Only the loudspeaker's side.

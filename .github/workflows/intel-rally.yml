@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
       machine:
-        description: The kind of Mac, whichever is free. Disk images need one of the first two
+        description: The kind of Mac, whichever is free. Disk images need an Intel one
         type: choice
         options: [macos-26-intel, macos-15-intel, macos-15, macos-26]
         default: macos-26-intel
@@ -21,8 +21,7 @@ permissions:
   contents: read
 jobs:
   renderer:
-    # A quick look at a change before the whole app is built. Intel Macs are
-    # scarce at GitHub, and the disk image is tested on one anyway.
+    # A quick look at a change, also on a Mac with an Apple chip.
     if: ${{ inputs.renderer_only && !inputs.image_of_run }}
     runs-on: ${{ inputs.machine }}
     timeout-minutes: 45
@@ -31,7 +30,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - name: Compile and test the renderer
+      - name: Compile and test the app
         # What it reports is the result here, so a problem is no failed run.
         continue-on-error: true
         run: |
@@ -42,7 +41,6 @@ jobs:
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
           try check_units.py
           try check_game.py
-          try check_channel.py
           try check_spare_graphics.py
           try check_pictures.py --output "$RUNNER_TEMP/renderer/pictures"
           echo "Failed: ${failed[*]:-none}"
@@ -61,36 +59,23 @@ jobs:
             ${{ runner.temp }}/renderer/**/report.json
   disk-image:
     if: ${{ !inputs.renderer_only && !inputs.image_of_run }}
-    # DOSBox Staging builds its own Intel release with this system's tools.
-    # The newer kind serves when none of the usual one is free.
-    runs-on: ${{ inputs.machine == 'macos-26-intel' && 'macos-26-intel' || 'macos-15-intel' }}
-    timeout-minutes: 180
+    # An Intel Mac, so that the app can be tried where it will be used.
+    runs-on: ${{ inputs.machine == 'macos-15-intel' && 'macos-15-intel' || 'macos-26-intel' }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/vcpkg/archives
-          key: vcpkg-${{ hashFiles('NativeRenderer/Tools/Engine/build_engine.py') }}
-          restore-keys: vcpkg-
       - name: Build the game-data-free app and its disk image
         run: python3 NativeRenderer/Tools/Packaging/build_app.py --output "$RUNNER_TEMP/intel-rally"
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # Keep finished libraries even when a later step fails.
-        if: always()
-        with:
-          path: ~/.cache/vcpkg/archives
-          key: vcpkg-${{ hashFiles('NativeRenderer/Tools/Engine/build_engine.py') }}
-      - name: Render an authored race, strictly and with the finished app
+      - name: Let it play, strictly and as the finished app
         run: |
           cd NativeRenderer/NativePreview/Tests
           failed=()
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
           try check_units.py
           try check_game.py
-          try check_channel.py
           try check_pictures.py --output "$RUNNER_TEMP/strict" --quick
           try check_pictures.py --output "$RUNNER_TEMP/finished" --app "$RUNNER_TEMP/intel-rally/Screamer Rally.app"
           echo "Failed: ${failed[*]:-none}"

@@ -67,6 +67,8 @@ void Saved::repair() {
     const auto within = [](int32_t& value, int count) { value = value >= 0 && value < count ? value : 0; };
     within(number(kStart), 4);
     within(course(), courses_open());
+    within(league(), leagues_open());
+    for (int player : {0, 1}) within(duel_car(player), cars_open()), within(by_hand(player), 2);
     constexpr int options[kSettings] = {2, 3, 4, 3, 2, 2, 2, 2};
     for (int n = 0; n < kSettings; ++n) within(setting(n), options[n]);
     constexpr int fields[4] = {2, 3, 4, 7};
@@ -75,6 +77,13 @@ void Saved::repair() {
     for (int c = 0; c < 4; ++c)
         for (int setup = 1; setup < kSetups; ++setup)
             for (int place = 0; place < 6; ++place) within(part(c, setup, place), place == 2 ? 3 : 5);
+}
+
+void Saved::win_league(int league) {
+    const auto at_least = [this](int address, int value) { number(address) = std::max(number(address), int32_t(value)); };
+    at_least(0x13B064, std::min(league + 1, 3));
+    at_least(0x13B060, league + 1);
+    if (league == 3) number(profile() + 4) = 1;
 }
 
 bool Saved::save(const std::string& path) const {
@@ -90,11 +99,7 @@ bool Saved::save(const std::string& path) const {
     return good && std::rename(fresh.c_str(), path.c_str()) == 0;
 }
 
-void Saved::name(const std::string& letters) {
-    write_text(kName, letters);
-    // The second player of the old program has the same one until somebody changes it.
-    if (text(kName + 4).empty()) write_text(kName + 4, letters);
-}
+void Saved::name(const std::string& letters, int player) { write_text(kName + 4 * player, letters); }
 
 std::string Saved::text(int address) const {
     char letters[5] = {};

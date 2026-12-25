@@ -20,7 +20,8 @@ constexpr Mode kModes[] = {{"arcade", "Arcade", "One race against five opponents
                            {"clock", "Time attack", "Alone against the clock"},
                            {"players", "Two players", "Two cars on a split screen"},
                            {"gear", "Settings", "Gearbox, laps, opponents, sound and high scores"}};
-constexpr int kArcade = 0, kTimeAttack = 2, kSettingsCard = 4, kModeCount = 5;
+constexpr int kDone = 27, kCells = 28;          // of the letters for a name
+constexpr int kArcade = 0, kChampionship = 1, kTimeAttack = 2, kDuel = 3, kSettingsCard = 4, kModeCount = 5;
 
 struct Choice {
     int number;                       // see Saved::Setting
@@ -62,6 +63,16 @@ Values titled(const char* title, const std::string& over, int track, bool night)
 int step_of(Key key, Key less, Key more) { return key == less ? -1 : key == more ? 1 : 0; }
 
 }  // namespace
+
+std::string mode_name(Kind kind) {
+    switch (kind) {
+        case Kind::League: return "Championship";
+        case Kind::Arcade: return "Arcade";
+        case Kind::TimeAttack: return "Time attack";
+        case Kind::Duel: break;
+    }
+    return "Two players";
+}
 
 std::string clock_text(double seconds) {
     if (!std::isfinite(seconds) || seconds <= 0 || seconds >= 3599) return "–:––.––";
@@ -108,6 +119,14 @@ std::vector<MenuHud::Fact> Menus::parts(const std::array<int, 6>& values) const 
     return shown;
 }
 
+std::vector<Driver> Menus::drivers() const {
+    if (race_ != Kind::Duel) return {{saved_.car(), saved_.name(), saved_.setting(Saved::Transmission) == 0, setup()}};
+    std::vector<Driver> both;
+    for (int n : {0, 1}) both.push_back({saved_.duel_car(n), saved_.name(n), saved_.by_hand(n) == 0, {}});
+    if (both[0].name == both[1].name) both[0].name += " 1", both[1].name += " 2";
+    return both;
+}
+
 Setup Menus::setup() const {
     Setup s;
     if (setup_ == 0 || setups() == 1) return s;
@@ -125,12 +144,18 @@ Values Menus::page() const {
         case Page::Scores: return scores_page();
         case Page::Trial: return trial_page();
         case Page::Tuning: return tuning_page();
+        case Page::Leagues: return leagues_page();
+        case Page::NextRace: return next_race_page();
+        case Page::Standings: return standings_page();
+        case Page::LeagueEnd: return league_end_page();
+        case Page::Duel: return duel_page();
         default: return garage_page();
     }
 }
 
 Values Menus::name_page() const {
-    Values v = titled("Your name", "", track(), true);
+    Values v = titled(whose_ ? "Name" : "Your name", "", track(), true);
+    if (whose_) v.title += " " + std::to_string(whose_), v.over = say("Two players");
     v.screen = "name";
     MenuHud::Grid grid;
     grid.cursor = cursor_, grid.typed = typed_;
@@ -188,7 +213,7 @@ Values Menus::trial_page() const {
     const TrackInfo& course = kTrackList[size_t(chosen)];
     const bool clock = race_ == Kind::TimeAttack;
     const int distance = clock ? 1 : saved_.setting(Saved::Laps);
-    Values v = titled("Track", say(clock ? "Time attack" : "Arcade"), course.number, false);
+    Values v = titled("Track", say(mode_name(race_)), course.number, false);
     v.screen = "trial";
     for (int n = 0; n < int(kTrackList.size()); ++n) v.rows.push_back({say(kTrackList[size_t(n)].name), "", n >= open});
     v.selected = chosen, v.course = v.across = true;
@@ -196,8 +221,10 @@ Values Menus::trial_page() const {
     const auto best = [&](const std::string& label, const BestTime& time) {
         v.facts.push_back({label, clock_text(time.seconds), time.name, 0, -1});
     };
-    best(say("Best time") + ", " + say(kLapWords[distance]), saved_.totals(race_, course.number, distance).front());
-    best(say("Best lap"), saved_.laps(race_, course.number).front());
+    if (race_ != Kind::Duel) {
+        best(say("Best time") + ", " + say(kLapWords[distance]), saved_.totals(race_, course.number, distance).front());
+        best(say("Best lap"), saved_.laps(race_, course.number).front());
+    }
     v.hints = {hint(kLeftRight, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
     return v;
 }
@@ -205,7 +232,7 @@ Values Menus::trial_page() const {
 Values Menus::garage_page() const {
     const int car = saved_.car();
     const CarInfo& info = kCarList[size_t(car)];
-    Values v = titled("Car", say(race_ == Kind::TimeAttack ? "Time attack" : "Arcade"), track(), false);
+    Values v = titled("Car", say(mode_name(race_)), track(), false);
     v.screen = "garage", v.stage = car, v.facts = car_facts(car);
     if (page_ == Page::Car) {
         for (int n = 0; n < int(kCarList.size()); ++n) v.rows.push_back({kCarList[size_t(n)].name, "", n >= saved_.cars_open()});
@@ -222,10 +249,70 @@ Values Menus::garage_page() const {
         return v;
     }
     v.title = info.name;
-    v.choices = {{say("3 laps"), "", false}, {say("Free run"), "", false}};
+    if (race_ == Kind::TimeAttack) v.choices = {{say("3 laps"), "", false}, {say("Free run"), "", false}};
+    else v.choices = {{say("Race"), "", false}};
     if (setup_) v.choices.push_back({say("Change setup"), "", false});
     v.choice = start_;
     v.hints = {hint(kLeftRight, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
+    return v;
+}
+
+// ---- two players ------------------------------------------------------------
+/// One after the other chooses a car, and how to change gears.
+Values Menus::duel_page() const {
+    const int player = whose_ - 1, car = saved_.duel_car(player);
+    Values v = titled("Car", say("Two players") + ", " + saved_.name(player), track(), false);
+    v.screen = "garage", v.stage = car, v.facts = car_facts(car);
+    v.facts.push_back({say("Transmission"), say(saved_.by_hand(player) ? "Manual" : "Automatic"), "", 0, -1});
+    for (int n = 0; n < int(kCarList.size()); ++n) v.rows.push_back({kCarList[size_t(n)].name, "", n >= saved_.cars_open()});
+    v.selected = car, v.across = true;
+    v.hints = {hint(kLeftRight, "Car"), hint(kUpDown, "Transmission"), hint(kEnter, "Select"), hint(kEscape, "Back")};
+    return v;
+}
+
+// ---- the championship ---------------------------------------------------------
+Values Menus::leagues_page() const {
+    const int chosen = saved_.league(), races = kLeagues[size_t(chosen)].races;
+    Values v = titled("League", say("Championship"), kTrackList[size_t(races - 1)].number, false);
+    v.screen = "leagues";
+    for (int n = 0; n < int(kLeagues.size()); ++n) v.rows.push_back({say("League " + std::to_string(n + 1)), "", n >= saved_.leagues_open()});
+    v.selected = chosen;
+    for (int n = 0; n < races; ++n) v.facts.push_back({say("Race " + std::to_string(n + 1)), say(kTrackList[size_t(n)].name), "", 0, -1});
+    v.hints = {hint(kUpDown, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
+    return v;
+}
+
+Values Menus::next_race_page() const {
+    const TrackInfo& course = kTrackList[size_t(league_->race())];
+    Values v = titled(course.name, say(league_name() + ", race " + std::to_string(league_->race() + 1) + " of " + std::to_string(league_->rules().races)), course.number, false);
+    v.screen = "league_race", v.course = true;
+    v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1}};
+    if (asking_) v.dialog = MenuHud::Dialog{say("Leave the league?"), {say("Yes"), say("No")}, answer_};
+    v.hints = {hint(kEnter, "Continue"), hint(kEscape, "Leave")};
+    return v;
+}
+
+Values Menus::standings_page() const {
+    const int races = league_->rules().races, driven = league_->race();
+    Values v = titled("Standings", say(league_name() + ", " + std::to_string(driven) + " of " + std::to_string(races) + " races"), kTrackList[size_t(driven - 1)].number, false);
+    v.screen = "league_report";
+    MenuHud::Table table;
+    for (const League::Line& line : league_->table()) {
+        if (line.driver == 0) table.selected = int(table.rows.size());
+        table.rows.push_back({std::to_string(table.rows.size() + 1), line.driver ? "CP" + std::to_string(line.driver) : saved_.name(), "", std::to_string(line.points), ""});
+    }
+    v.table = std::move(table);
+    if (!league_->over()) v.facts = {{say("Next race"), say(kTrackList[size_t(driven)].name), "", 0, -1}};
+    v.hints = {hint(kEnter, "Continue")};
+    return v;
+}
+
+/// The car that has won the league, or lost it, stands on the turntable.
+Values Menus::league_end_page() const {
+    const bool won = league_->won();
+    Values v = titled(won ? "Congratulations" : "Better luck next time", say(league_name()), track(), !won);
+    v.screen = "league_report", v.stage = saved_.car();
+    v.hints = {hint(kEnter, "Continue")};
     return v;
 }
 
@@ -251,13 +338,27 @@ Wish Menus::press(Key key, char letter) {
         case Page::Scores: press_scores(key); break;
         case Page::Trial: press_trial(key); break;
         case Page::Tuning: press_tuning(key); break;
+        case Page::Duel: return press_duel(key);
+        case Page::Leagues:
+        case Page::NextRace:
+        case Page::Standings:
+        case Page::LeagueEnd: press_league(key); break;
         default: return press_garage(key);
     }
     return {};
 }
 
+void Menus::ask_name(int whose) {
+    whose_ = whose;
+    const std::string known = saved_.name(std::max(whose - 1, 0));
+    // One that is there already only has to be confirmed.
+    letters_ = known.size() == 3 ? known : "AAA";
+    typed_ = whose && known.size() == 3 ? 3 : 0, cursor_ = typed_ ? kDone : 0;
+    open(Page::Name);
+}
+
 Wish Menus::press_name(Key key, char letter) {
-    constexpr int kColumns = 7, kErase = 26, kDone = 27, kCells = 28;
+    constexpr int kColumns = 7, kErase = 26;
     const auto write = [&](char c) {
         if (typed_ < 3) letters_[size_t(typed_++)] = c;
         if (typed_ == 3) cursor_ = kDone;
@@ -281,29 +382,75 @@ Wish Menus::press_name(Key key, char letter) {
             } else if (cursor_ != kDone) {
                 write(char('A' + cursor_));
             } else if (typed_ == 3) {
-                saved_.name(letters_);
+                saved_.name(letters_, std::max(whose_ - 1, 0));
                 changed_ = true;
                 sound("choose");
-                open(Page::Main);
+                if (whose_ == 1) ask_name(2);
+                else open(whose_ == 2 ? Page::Trial : Page::Main);
             }
             break;
         case Key::Escape:
-            if (!saved_.name().empty()) sound("back"), open(Page::Settings);
+            if (whose_ == 0 && saved_.name().empty()) break;       // nobody drives without a name
+            sound("back");
+            if (whose_ == 2) ask_name(1);
+            else open(whose_ == 1 ? Page::Main : Page::Settings);
             break;
     }
     return {};
 }
 
-Wish Menus::press_main(Key key) {
-    if (asking_) {
-        if (key == Key::Left || key == Key::Right || key == Key::Up || key == Key::Down) move(answer_, step_of(key, Key::Left, Key::Right) + step_of(key, Key::Up, Key::Down), 2);
-        if (key == Key::Escape || key == Key::Enter) {
-            asking_ = false;
-            sound(key == Key::Enter && answer_ == 0 ? "choose" : "back");
-            if (key == Key::Enter && answer_ == 0) return {Wish::Quit, 0, 0};
-        }
-        return {};
+// ---- the mouse ----------------------------------------------------------------
+bool Menus::select(int item) {
+    const auto set = [&](auto& choice, int count) {
+        if (item < 0 || item >= count || int(choice) == item) return false;
+        choice = item;
+        sound("move");
+        return true;
+    };
+    const auto keep = [&](int32_t& value, int count) {
+        const bool other = set(value, count);
+        changed_ |= other;
+        return other;
+    };
+    if (asking_) return set(answer_, 2);
+    switch (page_) {
+        case Page::Name: return set(cursor_, kCells);
+        case Page::Main: return set(card_, kModeCount);
+        case Page::Settings: return set(row_, int(choices().size()) + 2);
+        case Page::Scores: return set(field_, 4);
+        case Page::Trial: return keep(saved_.course(), saved_.courses_open());
+        case Page::Car: return keep(saved_.car(), saved_.cars_open());
+        case Page::Duel: return keep(saved_.duel_car(whose_ - 1), saved_.cars_open());
+        case Page::Leagues: return keep(saved_.league(), saved_.leagues_open());
+        case Page::Setups: return set(setup_, Saved::kSetups);
+        case Page::Start: return set(start_, starts());
+        case Page::Tuning: return set(tile_, kTileCount + 2);
+        default: return false;
     }
+}
+
+void Menus::point(int item) {
+    if (!shows() && !editing_) select(item);
+}
+
+Wish Menus::click(int item) {
+    const bool other = select(item);
+    if (other && shows()) return {};
+    if (other && editing_) editing_ = false;       // another part of the setup
+    return press(Key::Enter);
+}
+
+bool Menus::answered(Key key) {
+    if (key == Key::Left || key == Key::Right || key == Key::Up || key == Key::Down) move(answer_, step_of(key, Key::Left, Key::Right) + step_of(key, Key::Up, Key::Down), 2);
+    if (key != Key::Escape && key != Key::Enter) return false;
+    asking_ = false;
+    const bool yes = key == Key::Enter && answer_ == 0;
+    sound(yes ? "choose" : "back");
+    return yes;
+}
+
+Wish Menus::press_main(Key key) {
+    if (asking_) return answered(key) ? Wish{Wish::Quit, 0} : Wish{};
     switch (key) {
         case Key::Left:
         case Key::Right: move(card_, step_of(key, Key::Left, Key::Right), kModeCount); break;
@@ -314,8 +461,9 @@ Wish Menus::press_main(Key key) {
         case Key::Enter:
             sound("choose");
             if (card_ == kTimeAttack || card_ == kArcade) race_ = card_ == kArcade ? Kind::Arcade : Kind::TimeAttack, open(Page::Trial);
+            else if (card_ == kChampionship) open(Page::Leagues);
+            else if (card_ == kDuel) race_ = Kind::Duel, ask_name(1);
             else if (card_ == kSettingsCard) row_ = 0, open(Page::Settings);
-            else return {Wish::Old, 0, card_};
             break;
         default: break;
     }
@@ -337,10 +485,8 @@ void Menus::press_settings(Key key) {
         changed_ = true;
         sound("move");
     } else if (key == Key::Enter && row_ == name) {
-        letters_ = saved_.name() + std::string(3 - std::min<size_t>(saved_.name().size(), 3), 'A');
-        typed_ = cursor_ = 0;
         sound("choose");
-        open(Page::Name);
+        ask_name(0);
     } else if (key == Key::Enter && row_ == scores) {
         row_ = field_ = 0;
         sound("choose");
@@ -375,7 +521,8 @@ void Menus::press_trial(Key key) {
         choose(saved_.course(), step_of(key, Key::Left, Key::Right), saved_.courses_open());
     } else if (key == Key::Enter) {
         sound("choose");
-        open(Page::Car);
+        whose_ = 1;
+        open(race_ == Kind::Duel ? Page::Duel : Page::Car);
     } else if (key == Key::Escape) {
         sound("back");
         open(Page::Main);
@@ -391,10 +538,10 @@ Wish Menus::press_garage(Key key) {
             if (key == Key::Enter) {
                 sound("choose"), start_ = 0;
                 // Against opponents all cars are as they were built.
-                if (race_ == Kind::Arcade) return {Wish::Race, kLapCounts[saved_.setting(Saved::Laps)], 0};
+                if (race_ == Kind::Arcade) return race_wish();
                 open(setups() > 1 ? Page::Setups : Page::Start);
             }
-            if (key == Key::Escape) sound("back"), open(Page::Trial);
+            if (key == Key::Escape) sound("back"), open(race_ == Kind::League ? Page::NextRace : Page::Trial);
             break;
         case Page::Setups:
             if (key == Key::Up || key == Key::Down) move(setup_, step_of(key, Key::Up, Key::Down), Saved::kSetups);
@@ -402,17 +549,68 @@ Wish Menus::press_garage(Key key) {
             if (key == Key::Escape) sound("back"), open(Page::Car);
             break;
         default:
-            if (sideways) move(start_, sideways, setup_ ? 3 : 2);
+            if (sideways) move(start_, sideways, starts());
             if (key == Key::Escape) sound("back"), open(setups() > 1 ? Page::Setups : Page::Car);
             if (key == Key::Enter) {
                 sound("choose");
-                if (start_ < 2) return {Wish::Race, start_ == 0 ? 3 : 0, 0};
+                if (race_ == Kind::League && start_ == 0) return race_wish();
+                if (race_ == Kind::TimeAttack && start_ < 2) return {Wish::Race, start_ == 0 ? 3 : 0};
                 edited_ = own_setup(saved_.car(), setup_);
                 tile_ = 0, editing_ = false;
                 open(Page::Tuning);
             }
     }
     return {};
+}
+
+Wish Menus::press_duel(Key key) {
+    const int player = whose_ - 1;
+    if (key == Key::Left || key == Key::Right) choose(saved_.duel_car(player), step_of(key, Key::Left, Key::Right), saved_.cars_open());
+    if (key == Key::Up || key == Key::Down) choose(saved_.by_hand(player), step_of(key, Key::Up, Key::Down), 2);
+    if (key == Key::Escape) {
+        sound("back");
+        if (whose_ == 2) whose_ = 1;
+        else open(Page::Trial);
+    } else if (key == Key::Enter) {
+        sound("choose");
+        whose_ = 3 - whose_;
+        if (whose_ == 1) return race_wish();
+    }
+    return {};
+}
+
+void Menus::press_league(Key key) {
+    if (page_ == Page::Leagues) {
+        if (key == Key::Up || key == Key::Down) choose(saved_.league(), step_of(key, Key::Up, Key::Down), saved_.leagues_open());
+        if (key == Key::Escape) sound("back"), open(Page::Main);
+        if (key != Key::Enter) return;
+        sound("choose");
+        race_ = Kind::League;
+        league_.emplace(int(saved_.league()), seed_);
+        open(Page::NextRace);
+    } else if (page_ == Page::NextRace) {
+        if (asking_) {
+            if (answered(key)) league_.reset(), race_ = Kind::TimeAttack, open(Page::Leagues);
+        } else if (key == Key::Escape) {
+            asking_ = true, answer_ = 1;
+            sound("choose");
+        } else if (key == Key::Enter) {
+            sound("choose");
+            open(Page::Car);
+        }
+    } else if (key == Key::Enter || key == Key::Escape) {
+        sound("choose");
+        if (page_ == Page::Standings) return open(league_->over() ? Page::LeagueEnd : Page::NextRace);
+        league_.reset(), race_ = Kind::TimeAttack;
+        open(Page::Leagues);
+    }
+}
+
+void Menus::raced(const std::vector<int>& order) {
+    league_->enter(order);
+    if (league_->won()) saved_.win_league(league_->number());
+    changed_ = true;
+    open(Page::Standings);
 }
 
 void Menus::press_tuning(Key key) {

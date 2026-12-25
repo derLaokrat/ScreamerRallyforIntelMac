@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What courses and cars have in common: triangles, what they are made of, and
-// pictures. Everything comes from the library (Conditions/library.py).
+// pictures. Everything comes from the library (Importer/library.py).
 
 struct Vertex { float x,y,z,u,v,r,g,b,a; };
 static_assert(sizeof(Vertex)==36,"A vertex of the library has 36 bytes");

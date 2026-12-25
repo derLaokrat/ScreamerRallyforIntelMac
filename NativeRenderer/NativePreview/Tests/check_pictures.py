@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Draw every page of the menus and every kind of race with the real renderer, on an authored course.
+"""Let the app play itself on an authored course: every page of the menus and every kind of race.
 
-The strict build stops when a Metal encoder receives nil, which would crash AMD's
-driver. --app draws with a finished app instead. Needs a Mac with a Metal device,
-and a login session for the last part, a race in a window.
+Keys press themselves, the computer drives, and a picture shows where it ends. The
+strict build stops when a Metal encoder receives nil, which would crash AMD's driver.
+--app plays with a finished app instead. Needs a Mac with a Metal device, and a login
+session for the last part, a race in a window.
 """
 import argparse
 import json
@@ -20,8 +21,34 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parents[1] / 'Tools/Packaging'))
 from compile_app import NATIVE, SOURCES, compile_app
 
-RACES = {1: ('race-day', 'race-night', 'race-fog', 'mirror-day', 'cockpit-night', 'split-day', 'split-night+pause', 'mirror-day+pause', 'race-day+finish', 'race-day+result'),
-         2: ('race-day', 'cockpit-day'), 6: ('race-day',)}
+# From the main menu to the start of a race, by way of the pages in between.
+CLOCK, ARCADE = 'enter ' * 5, 'left left ' + 'enter ' * 3
+LEAGUE, TWO = 'left ' + 'enter ' * 6, 'right ' + 'enter ' * 6
+AUTO, GO = 'autopilot ', '. ' * 24
+# What is pressed, the page that has to be there at the end (or None), whether there is a race, and further options.
+CASES = {
+    'main': ('', 'main', False), 'settings': ('right right enter', 'settings', False), 'scores': ('right right enter ' + 'down ' * 9 + 'enter', 'scores', False),
+    'leave': ('escape', 'main', False), 'trial': ('enter', 'trial', False), 'trial-sweden': ('enter ' + 'right ' * 4, 'trial', False), 'car': ('enter enter right', 'garage', False),
+    'setups': ('enter enter enter down', 'garage', False), 'start': ('enter enter enter enter right', 'garage', False), 'tuning': ('enter enter enter down enter right right enter', 'tuning', False),
+    'leagues': ('left enter', 'leagues', False), 'league-race': ('left enter enter', 'league_race', False), 'league-leave': ('left enter enter escape', 'league_race', False),
+    'name-2': ('right enter enter', 'name', False), 'car-2': ('right enter enter enter enter down', 'garage', False),
+    'race': (AUTO + CLOCK + GO, None, True), 'race-large': (AUTO + CLOCK + GO, None, True, '--width', '3840', '--height', '2160'),
+    'night': (AUTO + CLOCK + GO, None, True, '--light', 'night'), 'fog': (AUTO + CLOCK + GO, None, True, '--light', 'fog'),
+    'bonnet': (AUTO + CLOCK + 'f2 ' + GO, None, True), 'cockpit-night': (AUTO + CLOCK + 'f1 ' + GO, None, True, '--light', 'night'),
+    'mirror': (AUTO + ARCADE + 'm f3 ' + GO, None, True), 'beside': (AUTO + ARCADE + 'f9 ' + GO, None, True), 'free': (AUTO + 'enter ' * 4 + 'right enter ' + GO * 2, None, True),
+    'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'stadium-night': (AUTO + 'enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True, '--light', 'night'),
+    'arcade': (AUTO + ARCADE + GO, None, True), 'pause': (AUTO + ARCADE + 'm ' + GO + 'escape', 'pause', True), 'keys': (CLOCK + '. . +up . . +left . -left . . .', None, True),
+    # A click on a card, two on a course, one on the car that is there already.
+    'mouse': (AUTO + '@.135,.55 . @.246,.844 . @.246,.844 . @.145,.844 ' + GO, None, True),
+    'finish': (AUTO + ARCADE + '?finish', 'finish', True), 'result': (AUTO + ARCADE + '?result', 'result', True), 'replay': (AUTO + ARCADE + '?result right enter ' + GO, None, True),
+    'replay-behind': (AUTO + ARCADE + '?result right enter f4 ' + GO, None, True),
+    'league': (AUTO + LEAGUE + GO, None, True), 'league-pause': (AUTO + LEAGUE + GO + 'escape', 'pause', True), 'league-result': (AUTO + LEAGUE + '?result', 'result', True),
+    'standings': (AUTO + LEAGUE + '?result enter', 'league_report', False),
+    'league-end': (AUTO + LEAGUE + ('?result enter enter ' + 'enter ' * 4) * 3 + '?result enter enter', 'league_report', False),
+    'two': (AUTO + TWO + GO, None, True), 'two-night': (AUTO + TWO + 'f1 ' + GO, None, True, '--light', 'night'), 'two-pause': (AUTO + TWO + GO + 'escape', 'pause', True),
+    'two-result': (AUTO + TWO + '?result', 'result', True),
+}
+QUICK = ('main', 'car', 'trial', 'race', 'arcade', 'pause', 'two', 'mouse')
 
 
 def build(output):
@@ -36,77 +63,54 @@ def build(output):
     return binary
 
 
-def problems(code, log, report, race):
+def problems(code, log, report):
     """What went wrong, as words."""
     if code:
         yield 'nothing drawn' if code == 2 else f'exit code {code}'
     if 'STRICT: nil' in log:
         yield 'a nil argument'
-    if 'Not understood' in log or report.get('game', {}).get('not_understood'):
-        yield 'a state that was not understood'
-    if 'Not loaded' in log or report.get('library', {}).get('problem'):
+    if report.get('library', {}).get('problem'):
         yield 'something in the library was not loaded'
     if report.get('card_ms', {}).get('errors'):
         yield 'an error of the card: ' + report['card_ms']['last_error']
-    if race and not report.get('race_pictures', {}).get('all'):
-        yield 'the race never came'
 
 
-def still(binary, library, output, track, name, size, validate, *options):
-    folder = output / f'{track}-{name}'.replace('+', '-with-')
+def play(binary, library, folder, keys, *options, player=True, validate=False, **environment):
+    """The app with keys that press themselves. Returns its complaints and its figures."""
     folder.mkdir(parents=True)
-    authored.write(folder / 'state.json', authored.moment(library, track, name))
-    picture, report = folder / 'picture.png', folder / 'report.json'
-    environment = dict(os.environ, **({'MTL_DEBUG_LAYER': '1', 'MTL_DEBUG_LAYER_WARNING_MODE': 'nslog'} if validate else {}))
-    done = subprocess.run([str(binary), '--live', str(folder / 'state.json'), '--offscreen', str(picture), '--report', str(report), '--width', str(size[0]), '--height', str(size[1]),
-                           '--frames', '3', '--language', 'de', *options], capture_output=True, text=True, timeout=180, env=environment)
+    if player:
+        shutil.copytree(library.parent / 'player', folder / 'player')
+    report = folder / 'report.json'
+    environment = dict(os.environ, SCREAMER_SUPPORT_DIRECTORY=str(folder / 'player'), **environment, **({'MTL_DEBUG_LAYER': '1', 'MTL_DEBUG_LAYER_WARNING_MODE': 'nslog'} if validate else {}))
+    done = subprocess.run([str(binary), '--play', str(library), '--keys', keys, '--report', str(report), '--language', 'de', *options], capture_output=True, text=True, timeout=600, env=environment)
     figures = json.loads(report.read_text()) if report.is_file() else {}
-    # Nothing is drawn into the window of a race here, so its own count stays empty.
-    found = list(problems(done.returncode, done.stderr, figures, False))
-    if '-' in name and figures.get('showing') != 'race':
-        found.append('no race')
+    found = list(problems(done.returncode, done.stderr, figures))
     if found:
         print(done.stderr[-4000:])
     return found, figures
 
 
-def played(binary, library, output, name, expected, keys, seconds):
-    """The game itself, with keys that press themselves: from a name to a race."""
-    folder = output / f'play-{name}'
-    folder.mkdir(parents=True)
-    picture, report = folder / 'picture.png', folder / 'report.json'
-    done = subprocess.run([str(binary), '--play', str(library), '--keys', keys, '--offscreen', str(picture), '--report', str(report), '--width', '1280', '--height', '720',
-                           '--frames', str(int(60 * seconds)), '--language', 'de'], capture_output=True, text=True, timeout=600, env=dict(os.environ, SCREAMER_SUPPORT_DIRECTORY=str(folder / 'player')))
-    figures = json.loads(report.read_text()) if report.is_file() else {}
-    found = list(problems(done.returncode, done.stderr, figures, False))
-    if figures.get('showing') != expected:
-        found.append(f'{figures.get("showing")} instead of what was asked for')
-    if found:
-        print(done.stderr[-4000:])
-    return found
+def picture(binary, library, output, name, validate):
+    keys, page, race, *options = CASES[name]
+    size = () if '--width' in options else ('--width', '1280', '--height', '720')
+    folder = output / name
+    found, figures = play(binary, library, folder, keys, '--offscreen', str(folder / 'picture.png'), *size, '--rate', '10', '--frames', '12', *options, validate=validate)
+    game = figures.get('game', {})
+    if game.get('page', '') != (page or ''):
+        found.append(f'the page {game.get("page")!r} instead of {page!r}')
+    if (figures.get('showing') == 'race') != race:
+        found.append(f'it shows {figures.get("showing")}')
+    return found, figures
 
 
 def window(binary, library, output, seconds):
-    folder = output / 'window'
-    folder.mkdir(parents=True)
-    game = subprocess.Popen([sys.executable, str(TESTS / 'authored.py'), '--library', str(library), '--track', '1', '--play', str(folder), '--seconds', str(seconds + 30)])
-    try:
-        while not (folder / 'state.json').is_file():
-            if game.poll() is not None:
-                raise SystemExit('The authored race ended early')
-        done = subprocess.run([str(binary), '--live', str(folder / 'state.json'), '--report', str(folder / 'report.json'), '--duration', str(seconds), '--language', 'de'],
-                              capture_output=True, text=True, timeout=seconds + 90, env=dict(os.environ, STRICT_SHOTS=str(folder)))
-    finally:
-        game.terminate()
-        game.wait()
-    figures = json.loads((folder / 'report.json').read_text()) if (folder / 'report.json').is_file() else {}
-    painted = json.loads((folder / 'painted.json').read_text()) if (folder / 'painted.json').is_file() else {}
-    print('painted after', painted, 'pictures', figures.get('pictures'), 'race', figures.get('race_pictures'), 'card', figures.get('card_ms'), 'course', figures.get('course'), flush=True)
-    found = list(problems(done.returncode, done.stderr, figures, True))
-    if not painted:
-        found.append('the bridge never heard that a race is on the screen')
-    if found:
-        print(done.stderr[-6000:])
+    """A race on the screen, with the clock of the display."""
+    found, figures = play(binary, library, output / 'window', AUTO + ARCADE + GO + 'f3 ' + GO, '--duration', str(seconds), STRICT_SHOTS=str(output / 'window'))
+    print('painted', figures.get('race_painted'), 'pictures', figures.get('pictures'), 'race', figures.get('race_pictures'), 'card', figures.get('card_ms'), 'course', figures.get('course'), flush=True)
+    if not figures.get('race_pictures', {}).get('all'):
+        found.append('the race never came')
+    if not figures.get('race_painted'):
+        found.append('the game never heard that its race is on the screen')
     return found
 
 
@@ -119,27 +123,21 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True)
     binary = args.app.resolve() / 'Contents/MacOS/Screamer Rally' if args.app else build(output / 'strict')
-    library = authored.library(output / 'library', RACES)
+    library = authored.library(output / 'made/library')
+    authored.saved(output / 'made/player/GameData/Game/SR/CONFIG/CHOICE.DAT')
     failures = []
-    wanted = [(1, name, (1280, 720)) for name in ('start', *authored.pages(1)) if name not in ('pause', 'finish', 'result')]
-    wanted += [(track, name, (1280, 720)) for track, names in RACES.items() for name in names] + [(1, 'race-day', (3840, 2160))]
-    if args.quick:
-        wanted = [item for item in wanted if item[1] in ('main', 'cars', 'tracks', 'race-day', 'split-day', 'mirror-day+pause')]
-    for number, (track, name, size) in enumerate(wanted):
-        found, figures = still(binary, library, output / ('large' if size[0] > 2000 else 'stills'), track, name, size, not args.app and number % 4 == 0)
+    for number, name in enumerate(QUICK if args.quick else CASES):
+        found, figures = picture(binary, library, output / 'pictures', name, not args.app and number % 4 == 0)
         course = figures.get('course') or {}
-        print(f'== {track} {name} {size[0]}: {", ".join(found) or "good"}', figures.get('showing'), 'card ms', round((figures.get('card_ms') or {}).get('mean', 0), 1),
+        print(f'== {name}: {", ".join(found) or "good"}', figures.get('showing'), 'card ms', round((figures.get('card_ms') or {}).get('mean', 0), 1),
               'load ms', round(course.get('load_ms', 0)), 'draws', (figures.get('view') or {}).get('draws'), flush=True)
         failures += [f'{name}: {problem}' for problem in found]
-    # A name, a race against the clock on the first course, and what comes in between.
-    start = 'a b c enter ' + 'enter ' * 5
-    for name, expected, keys, seconds in (('main', 'page', 'a b c enter', 4), ('garage', 'stage', 'a b c enter enter enter', 5), ('race', 'race', start + '. . +up', 14),
-                                          ('arcade', 'race', 'a b c enter left left enter enter enter f3 . . +up', 13), ('mirror', 'race', start + 'm . +up', 12), ('bonnet', 'race', start + 'f2 . +up', 13),
-                                          ('pause', 'race', start + '. . +up ' + '. ' * 30 + 'escape', 20)):
-        found = played(binary, library, output, name, expected, keys, seconds)
-        print(f'== play {name}: {", ".join(found) or "good"}', flush=True)
-        failures += [f'play {name}: {problem}' for problem in found]
-    failures += [f'window: {problem}' for problem in window(binary, library, output, 20 if args.quick else 54)]
+    # Somebody new is asked for a name first.
+    found, figures = play(binary, library, output / 'pictures/name', 'b e', '--offscreen', str(output / 'pictures/name/picture.png'), '--width', '1280', '--height', '720', '--frames', '12', player=False)
+    if figures.get('game', {}).get('page') != 'name':
+        found.append('nobody asked for a name')
+    failures += [f'name: {problem}' for problem in found]
+    failures += [f'window: {problem}' for problem in window(binary, library, output, 25 if args.quick else 50)]
     print('FAILED ' + '; '.join(failures) if failures else 'All pictures are there')
     return bool(failures)
 

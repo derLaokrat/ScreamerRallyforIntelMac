@@ -3,7 +3,7 @@
 """Try a finished disk image on this Mac, the way someone gets it.
 
 The app is copied out of the opened image. Then the copy has to prove its seal, its
-engine, its Python and every picture it draws, and it is opened like any other app:
+Python and every picture it draws, and it is opened like any other app:
 once without a game, and once with files that are not the game. It is built with the
 tools of one macOS, so this is also the way to see that it works on another.
 """
@@ -52,14 +52,14 @@ def start(app, output, picture, seconds, support=None):
 def start_with_something_else(app, output):
     """Files that are not the game: the app has to start its Python, and to hear from it what is wrong."""
     support = output / 'support'
-    for name in ('SR/STRT3FX.EXE', 'SR/GLIDE2X.OVL', 'SR/GFX/GRAF2.DAT', 'cd/srally.cue', 'cd/srally.img'):
+    for name in ('SR/DATA/GAME.DAT', 'SR/GFX/CARS102.DAT', 'cd/srally.cue', 'cd/srally.img'):
         file = support / 'Content/game' / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text('This is not the game.')
     start(app, output, 'something-else', 12, support)
-    said = [json.loads(state.read_text())['error'] for state in support.glob('Sessions/*/state.json')]
-    if said != ['Another version of the game']:
-        raise SystemExit(f'The app heard something else about these files: {said}')
+    said = json.loads((support / 'Notes/performance.json').read_text())['problem']
+    if 'could not be prepared' not in said and 'nicht vorbereiten' not in said:
+        raise SystemExit(f'The app said something else about these files: {said}')
 
 
 def main():

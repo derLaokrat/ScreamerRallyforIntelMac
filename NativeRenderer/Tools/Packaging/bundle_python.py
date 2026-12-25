@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Put a DOSBox and a Python into an app, with everything that both of them load.
+"""Put a Python into an app, with everything that it loads.
 
 Signs all of it. build_app.py signs the app itself afterwards.
 """
@@ -107,7 +107,6 @@ def python_layout(prefix):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', required=True, type=Path)
-    parser.add_argument('--engine', required=True, type=Path)
     parser.add_argument('--python-prefix', required=True, type=Path)
     args = parser.parse_args()
     if sys.platform != 'darwin':
@@ -115,15 +114,11 @@ def main():
     app = args.app.expanduser().resolve()
     if app.suffix != '.app':
         parser.error('--app must end in .app')
-    engine = args.engine.expanduser().resolve(strict=True)
     prefix, version, python_exe, python_library, stdlib = python_layout(args.python_prefix)
-    macos, resources = app / 'Contents/MacOS', app / 'Contents/Resources'
-    libdir, pyroot = macos / 'lib', resources / 'Python'
+    pyroot = app / 'Contents/Resources/Python'
+    libdir = pyroot / 'Libraries'
     if pyroot.exists():
         raise RuntimeError('Python runtime already exists; package into a freshly staged app')
-    macos.mkdir(parents=True, exist_ok=True)
-    resources.mkdir(parents=True, exist_ok=True)
-    libdir.mkdir(exist_ok=True)
     pyversion = pyroot / 'Python.framework/Versions/3.14'
     pyversion.mkdir(parents=True)
     # CPython's optional test suite ships sample private keys and certificates.
@@ -144,46 +139,25 @@ def main():
     # Homebrew keeps the license beside its framework, python.org inside it.
     license_file = prefix / 'LICENSE' if (prefix / 'LICENSE').is_file() else stdlib / 'LICENSE.txt'
     shutil.copyfile(license_file, pyroot / 'LICENSE')
-    engine_target = macos / 'dosbox'
     python_target = pyroot / 'bin/python3.14'
     library_target = pyversion / 'Python'
-    mapping = {engine: engine_target, python_exe: python_target, python_library: library_target}
-    contexts = {engine: engine, python_exe: python_exe, python_library: python_exe}
+    mapping = {python_exe: python_target, python_library: library_target}
     for source, destination in list(mapping.items()):
         copy_fresh(source, destination)
-    # Its debug records name folders of the Mac that built it.
-    command('xcrun', 'strip', '-S', engine_target)
     for target in (pyversion / 'lib/python3.14').rglob('*'):
         if target.is_file() and not target.is_symlink() and macho(target):
             source = (stdlib / target.relative_to(pyversion / 'lib/python3.14')).resolve()
             mapping[source] = target
-            contexts[source] = python_exe
     pending = collections.deque(mapping)
     edges = {}
-    dynamic_dependencies = []
     while pending:
         source = pending.popleft()
         identity = install_id(source)
         edges[source] = []
-        # SDL2-compat dlopens SDL3 by name; it is intentionally absent from
-        # LC_LOAD_DYLIB and therefore cannot be found by an otool-only closure.
-        if source.name.startswith('libSDL2-') and b'@loader_path/libSDL3.dylib' in source.read_bytes():
-            # Already portable engines have no LC_RPATH entries: SDL2's
-            # explicit dlopen path resolves beside its loader in that case.
-            adjacent = source.parent / 'libSDL3.dylib'
-            sdl3 = adjacent.resolve() if adjacent.is_file() else resolve_dependency(
-                '@rpath/libSDL3.dylib', source, contexts[source])
-            if sdl3 not in mapping:
-                mapping[sdl3] = libdir / 'libSDL3.dylib'
-                contexts[sdl3] = contexts[source]
-                copy_fresh(sdl3, mapping[sdl3])
-                pending.append(sdl3)
-            dynamic_dependencies.append({'loader': str(mapping[source].relative_to(app)),
-                                         'library': str(mapping[sdl3].relative_to(app))})
         for dependency in dependencies(source):
             if dependency == identity:
                 continue
-            resolved = resolve_dependency(dependency, source, contexts[source])
+            resolved = resolve_dependency(dependency, source, python_exe)
             if resolved is None:
                 continue
             if resolved not in mapping:
@@ -191,7 +165,6 @@ def main():
                 if any(p.name == name and s != resolved for s, p in mapping.items()):
                     name = resolved.stem + '-' + hashlib.sha256(str(resolved).encode()).hexdigest()[:8] + resolved.suffix
                 mapping[resolved] = libdir / name
-                contexts[resolved] = contexts[source]
                 copy_fresh(resolved, mapping[resolved])
                 pending.append(resolved)
             edges[source].append((dependency, resolved))
@@ -226,8 +199,7 @@ def main():
                 raise RuntimeError(f'Missing bundled dependency in {destination}: {dependency}')
     command(*signing, framework)
     command('codesign', '--verify', '--deep', '--strict', framework)
-    print(json.dumps({'engine': engine_target.name, 'python': python_target.name, 'files': len(mapping),
-                      'loaded by name': dynamic_dependencies}))
+    print(json.dumps({'python': python_target.name, 'files': len(mapping)}))
 
 
 if __name__ == '__main__':

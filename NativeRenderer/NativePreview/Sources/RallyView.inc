@@ -201,11 +201,11 @@ struct Actor {
     std::array<float4x4,13> parts;                      // of a car, by their slots
     std::array<bool,13> wheels={};
     float2 scroll={0,0};uint32_t phase=0;int32_t animation=-1;
-    bool billboard=false;float3 angles={0,0,0};
+    bool billboard=false;
 
     const float4x4 &of(const Batch &b)const {return car<0?place:parts[(size_t)b.part];}
 };
-// between: 0 at the first of the two steps, 1 at the second, and a little beyond.
+// between: 0 at the first of the two steps, 1 at the second.
 static bool resolve(Actor &actor,const Pose *a,const Pose *b,float between) {
     // A cloud of dust can live for a single step. It stays until the game takes it away.
     if(between<1 && !b)b=a;
@@ -215,11 +215,10 @@ static bool resolve(Actor &actor,const Pose *a,const Pose *b,float between) {
     const Pose &now=t<1?*a:*b;
     actor.place=poseMatrix(*a,*b,t);
     actor.scroll=reflectionScroll(*a,*b,t);actor.phase=now.reflectionPhase;actor.animation=now.animation;
-    actor.billboard=now.billboard;actor.angles=now.angles;
-    const float travel=forwardTravel(*a,*b);
+    actor.billboard=now.billboard;
     for(size_t n=0;n<a->parts.size();n++){
         const auto slot=(size_t)a->parts[n].slot;
-        actor.parts[slot]=actor.place*partMatrix(a->parts[n],b->parts[n],t,travel);actor.wheels[slot]=a->parts[n].wheel;
+        actor.parts[slot]=actor.place*partMatrix(a->parts[n],b->parts[n],t);actor.wheels[slot]=a->parts[n].wheel;
     }
     return true;
 }
@@ -351,7 +350,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     enum class Layer {Usual,Again,Gear,Sunk,OverReflection};
     auto placeOf=[&](const Actor &actor,const Batch &b){
         if(!actor.billboard)return actor.of(b);
-        float4x4 m=actor.place;const auto facing=billboardRotation(actor.angles,eye.turn);
+        float4x4 m=actor.place;const auto facing=billboardRotation(eye.turn);
         for(int n=0;n<3;n++)m.columns[n]=(float4){facing.columns[n].x,facing.columns[n].y,facing.columns[n].z,0};
         return m;
     };

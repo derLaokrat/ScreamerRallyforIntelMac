@@ -38,6 +38,14 @@ struct Setup {
     int tyres = -1;   // 0 ... 2, or -1 for those that suit the course
 };
 
+/// Who drives what.
+struct Driver {
+    int model = 0;             // of the garage
+    std::string name;
+    bool automatic = true;
+    Setup setup;
+};
+
 /// How hard the game is. The numbers are those of its own lists.
 enum class Level { Pro, Normal, Rookie, Count };
 

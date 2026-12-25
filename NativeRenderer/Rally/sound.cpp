@@ -128,8 +128,7 @@ float Mixer::chance() {
 }
 
 void Mixer::enter(const std::vector<std::string>& engines) {
-    boost_ = last_throttle_ = 0, lifted_ = 1, silent_ = 0;
-    distance_.fill(-1);
+    for (Ear& ear : ears_) ear = {}, ear.distance.fill(-1);
     std::array<Motor, kMostCars> motors{};
     for (size_t n = 0; n < std::min(engines.size(), kMostCars); ++n) motors[n].fit(sounds_.engine(engines[n]));
     const std::lock_guard held(lock_);
@@ -190,67 +189,87 @@ Heard listen(const CameraPose& ear, Vec3 place, float& before) {
 }
 }  // namespace
 
-/// The opponents: loud beside the player, and a mere hum a hundred meters away.
+/// The opponents: loud beside a player, and a mere hum a hundred meters away.
 void Mixer::hear_others(const Race& race, Scene& scene) {
-    CameraPose ear = race.camera().pose();
-    if (race.camera().view() != View::Beside) ear.place = race.car().now.place;
     const auto& racers = race.racers();
-    for (size_t n = 1; n < std::min(racers.size(), kMostCars); ++n) {
+    const size_t players = race.players().size();
+    for (size_t n = players; n < std::min(racers.size(), kMostCars); ++n) {
         const Car& car = racers[n].car;
-        const Heard h = listen(ear, car.now.place, distance_[n]);
-        const float level = 0.95f / (1 + h.away / 7) * std::clamp(1.4f - h.away / 130, 0.0f, 1.0f);
-        scene.engines[n] = {std::clamp(car.rpm / float(car.data->max_rpm), 0.0f, 1.0f), std::clamp(car.throttle, 0.0f, 1.0f), level, h.pan, h.doppler,
-                            std::clamp(h.away / 90, 0.0f, 0.8f)};
+        for (size_t p = 0; p < players; ++p) {
+            CameraPose ear = race.camera(p).pose();
+            if (race.camera(p).view() != View::Beside) ear.place = race.car(p).now.place;
+            const Heard h = listen(ear, car.now.place, ears_[p].distance[n]);
+            const float level = 0.95f / (1 + h.away / 7) * std::clamp(1.4f - h.away / 130, 0.0f, 1.0f);
+            if (p > 0 && level <= scene.engines[n].level) continue;      // the other one is closer
+            scene.engines[n] = {std::clamp(car.rpm / float(car.data->max_rpm), 0.0f, 1.0f), std::clamp(car.throttle, 0.0f, 1.0f), level, h.pan, h.doppler,
+                                std::clamp(h.away / 90, 0.0f, 0.8f)};
+        }
     }
 }
 
 void Mixer::hear(const Race& race) {
-    const Car& car = race.car();
-    const Motion& m = car.now;
-    const Happened& now = race.happened();
     Scene scene;
     {
         const std::lock_guard held(lock_);
         scene.volume = wish_.volume, scene.paused = wish_.paused;
     }
+    for (size_t n = 0; n < race.players().size(); ++n) hear_player(race, n, scene);
+    hear_others(race, scene);
+    if (const Happened& now = race.happened(); now.countdown) play(now.started ? "go" : "count");
+
+    const std::lock_guard held(lock_);
+    wish_ = scene;
+}
+
+void Mixer::hear_player(const Race& race, size_t number, Scene& scene) {
+    const Car& car = race.car(number);
+    const Motion& m = car.now;
+    const Happened& now = race.happened(number);
+    const Camera& camera = race.camera(number);
+    Ear& ear = ears_[number];
 
     // Beside the course the car comes and goes. Everywhere else the ear travels with it.
-    if (cuts_ != race.camera().cuts()) distance_.fill(-1), cuts_ = race.camera().cuts();      // a new camera is no movement
-    const bool beside = race.camera().view() == View::Beside;
-    const Heard own = beside ? listen(race.camera().pose(), m.place, distance_[0]) : Heard{};
-    const float gain = beside ? 1.25f / (1 + own.away / 14) : 1;
-    scene.pan = own.pan, scene.doppler = own.doppler;
-    hear_others(race, scene);
-    scene.room = race.in_tunnel() ? 1.0f : 0.0f;
+    if (ear.cuts != camera.cuts()) ear.distance.fill(-1), ear.cuts = camera.cuts();      // a new camera is no movement
+    const bool beside = camera.view() == View::Beside;
+    const Heard own = beside ? listen(camera.pose(), m.place, ear.distance[number]) : Heard{};
+    // Of two players the first one sits on the right, where the arrow keys are.
+    const bool alone = race.players().size() == 1;
+    const float pan = std::clamp(own.pan + (alone ? 0 : number ? -0.4f : 0.4f), -1.0f, 1.0f);
+    const float gain = (beside ? 1.25f / (1 + own.away / 14) : 1) * (alone ? 1 : 0.7f);
+    if (number == 0) scene.doppler = own.doppler;
+    if (race.own(number).in_tunnel) scene.room += alone ? 1 : 0.5f;
 
     const float throttle = std::clamp(car.throttle, 0.0f, 1.0f);
     const float rpm = std::clamp(car.rpm / float(car.data->max_rpm), 0.0f, 1.0f);
     const float speed = std::clamp(m.speed / float(car.data->top_speed), 0.0f, 1.3f);
-    scene.engines[0] = {rpm, throttle, gain, 0, own.doppler, 0};
+    scene.engines[number] = {rpm, throttle, gain, pan, own.doppler, 0};
 
     // The turbo needs a moment, and lets go with a sigh. What is left burns in the exhaust.
     const auto one_of = [&](const char* name, int count) { return name + std::to_string(1 + int(chance() * (float(count) - 0.01f))); };
-    boost_ += (throttle * smooth(rpm * 1.6f - 0.35f) - boost_) * (throttle > 0.1f ? 0.05f : 0.2f);
-    if (throttle < 0.2f && last_throttle_ >= 0.2f) {
-        if (boost_ > 0.5f) play(one_of("sigh-", 4), 0.3f * boost_ * gain, 0.92f + 0.16f * chance());
-        lifted_ = 0;
+    ear.boost += (throttle * smooth(rpm * 1.6f - 0.35f) - ear.boost) * (throttle > 0.1f ? 0.05f : 0.2f);
+    if (throttle < 0.2f && ear.throttle >= 0.2f) {
+        if (ear.boost > 0.5f) play(one_of("sigh-", 4), 0.3f * ear.boost * gain, 0.92f + 0.16f * chance(), pan);
+        ear.lifted = 0;
     }
-    last_throttle_ = throttle;
-    lifted_ += float(kTick);
-    if (throttle < 0.2f && lifted_ > 0.1f && lifted_ < 1.1f && rpm > 0.5f && chance() < 0.14f)
-        play(one_of("bang-", chance() < 0.8f ? 4 : 7), (0.3f + 0.45f * chance()) * gain, 0.85f + 0.3f * chance());
+    ear.throttle = throttle;
+    ear.lifted += float(kTick);
+    if (throttle < 0.2f && ear.lifted > 0.1f && ear.lifted < 1.1f && rpm > 0.5f && chance() < 0.14f)
+        play(one_of("bang-", chance() < 0.8f ? 4 : 7), (0.3f + 0.45f * chance()) * gain, 0.85f + 0.3f * chance(), pan);
     if (now.gear != 0) {
-        play("gear", 0.25f * gain, 0.95f + 0.1f * chance());
-        if (now.gear > 0 && chance() < 0.6f) play(one_of("bang-", 4), 0.45f * gain, 0.9f + 0.2f * chance());
+        play("gear", 0.25f * gain, 0.95f + 0.1f * chance(), pan);
+        if (now.gear > 0 && chance() < 0.6f) play(one_of("bang-", 4), 0.45f * gain, 0.9f + 0.2f * chance(), pan);
     }
 
     const auto add = [&](Loop loop, float left, float right, float pitch) {
+        // Two cars on the same ground share its sound. The louder one leads.
         Level& level = scene.loops[loop];
-        level.left += left * gain, level.right += right * gain;
-        level.pitch = pitch;
+        const float before = level.left + level.right, more = (left + right) * gain;
+        if (more <= 0) return;
+        level.left += left * gain * std::min(1.0f, 1 - pan), level.right += right * gain * std::min(1.0f, 1 + pan);
+        level.pitch = (level.pitch * before + pitch * more) / (before + more);
     };
     // Each wheel rolls and slides on what is below it.
-    const float rolling = smooth(speed * 1.8f), slide = float(race.skid()) / 100;
+    const float rolling = smooth(speed * 1.8f), slide = float(race.own(number).skid) / 100;
     for (int i = 0; i < kCorners; ++i) {
         const Wheel& wheel = m.wheel[i];
         if (m.grounded <= 0 || !wheel.over_ground) continue;
@@ -300,26 +319,22 @@ void Mixer::hear(const Race& race) {
     add(kWind, 0.8f * speed * speed, 0.8f * speed * speed, 0.7f + 0.5f * speed);
 
     // Blows, landings, stones against the floor.
-    silent_ -= kTick;
-    if (const float blow = std::max(now.hit, now.bump); blow > 500 && silent_ <= 0) {
+    ear.silent -= kTick;
+    if (const float blow = std::max(now.hit, now.bump); blow > 500 && ear.silent <= 0) {
         const float force = smooth((blow - 300) / 11000);
         const int which = force < 0.12f ? 1 + int(chance() * 1.99f) : force < 0.5f ? 3 + int(chance() * 1.99f) : 5 + int(chance() * 2.99f);
-        play("hit-" + std::to_string(which), (0.25f + 0.9f * force) * gain, 0.92f + 0.16f * chance());
-        silent_ = 0.18;
+        play("hit-" + std::to_string(which), (0.25f + 0.9f * force) * gain, 0.92f + 0.16f * chance(), pan);
+        ear.silent = 0.18;
     }
     if (now.landed > 0) {
         const float force = smooth(now.landed / 3000);
-        play(chance() < 0.5f ? "land-1" : "land-2", (0.3f + 0.7f * force) * gain, 0.85f + 0.2f * chance());
+        play(chance() < 0.5f ? "land-1" : "land-2", (0.3f + 0.7f * force) * gain, 0.85f + 0.2f * chance(), pan);
         const int below = race.course().kind(m.wheel[0].road).rolling_sound;
-        if (below != 0 && below != 2) play(chance() < 0.5f ? "dirt-1" : "dirt-2", (0.15f + 0.45f * force) * gain);
+        if (below != 0 && below != 2) play(chance() < 0.5f ? "dirt-1" : "dirt-2", (0.15f + 0.45f * force) * gain, 1, pan);
     }
-    // The watch.
-    if (now.countdown) play(now.started ? "go" : "count");
-    if (now.record_lap || now.record_total) play("best");
-    else if (now.lap && !now.finished) play("lap");
-
-    const std::lock_guard held(lock_);
-    wish_ = scene;
+    // The watch. Only who drives alone, or in a race with a list, can beat a record.
+    if (alone && (now.record_lap || now.record_total)) play("best");
+    else if (now.lap && !now.finished) play("lap", 1, 1, pan);
 }
 
 /// Takes the new wishes, if the game is not just writing them.
@@ -447,8 +462,7 @@ void Mixer::render(float* left, float* right, int frames) {
         const int count = std::min(kBlock, frames - begin);
         const float level = goal_.paused ? 0 : goal_.volume, volume_step = (level - now_.volume) * lazy / kBlock;
         const auto step_to = [&](float from, float to) { return (to - from) * lazy / kBlock; };
-        const float room_step = step_to(now_.room, goal_.room), pan_step = step_to(now_.pan, goal_.pan),
-                    doppler_step = step_to(now_.doppler, goal_.doppler);
+        const float room_step = step_to(now_.room, goal_.room), doppler_step = step_to(now_.doppler, goal_.doppler);
         for (size_t n = 0; n < kMostCars; ++n) motors_[n].lead(goal_.engines[n], lazy / kBlock);
         std::array<Level, kLoops> step;
         for (size_t i = 0; i < kLoops; ++i)
@@ -456,7 +470,7 @@ void Mixer::render(float* left, float* right, int frames) {
                        step_to(loops_[i].pitch, goal_.loops[i].pitch)};
 
         for (int i = begin; i < begin + count; ++i) {
-            now_.room += room_step, now_.pan += pan_step, now_.doppler += doppler_step, now_.volume += volume_step;
+            now_.room += room_step, now_.doppler += doppler_step, now_.volume += volume_step;
             float l = 0, r = 0;
             const auto shots = [&](bool page) {
                 for (Shot& shot : shots_) {
@@ -482,8 +496,8 @@ void Mixer::render(float* left, float* right, int frames) {
                 const size_t late = size_t(ms * rate_ / 1000);
                 return near_[(near_at_ + near_.size() - late) % near_.size()];
             };
-            l += engine + 0.22f * back(11.3) + 0.14f * back(27.1);
-            r += engine + 0.22f * back(15.7) + 0.14f * back(34.9);
+            l += (engine + 0.22f * back(11.3) + 0.14f * back(27.1)) * std::min(1.0f, 1 - motors_[0].pan());
+            r += (engine + 0.22f * back(15.7) + 0.14f * back(34.9)) * std::min(1.0f, 1 + motors_[0].pan());
             near_at_ = near_at_ + 1 < near_.size() ? near_at_ + 1 : 0;
 
             for (size_t n = 0; n < kLoops; ++n) {
@@ -497,7 +511,6 @@ void Mixer::render(float* left, float* right, int frames) {
                 while (v.at >= size) v.at -= size;
             }
             shots(false);
-            l *= std::min(1.0f, 1 - now_.pan), r *= std::min(1.0f, 1 + now_.pan);
             for (size_t n = 1; n < kMostCars; ++n) {
                 if (motors_[n].silent()) continue;
                 const float other = motors_[n].run(rate_), side = motors_[n].pan();

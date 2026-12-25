@@ -9,31 +9,17 @@ struct State {
     Shelf shelf;Turntable table;
     RaceInstruments race;MenuPages pages;
     // ---- the game
-    std::unique_ptr<rally::Game> game;uint64_t gameFrames=0;        // none for the pictures of a test
+    std::unique_ptr<rally::Game> game;uint64_t gameMoments=0;
     GameSound *sound=nil;NSString *library=nil;
-    // ---- the original, for the modes that the game does not have yet
-    bool original=false,leaving=false,entered=false;int wanted=-1;double pressedAt=0;       // the mode that its menu has to be led to
-    NSString *livePath=nil,*inputPath=nil,*session=nil;             // state and input as files, and whose keys are down
-    NSTask *sessionTask=nil;NSFileHandle *sessionLog=nil;NSString *startupError=nil;
-    dispatch_source_t livePoller=nil,inputHeartbeat=nil;
-    LiveChannel *channel=nil;                                       // to the bridge; the files are the second choice
-    NSData *lastLiveData=nil;                                       // owned by the serial poller
-    dispatch_queue_t files=nil;                                     // writes them, so that nobody has to wait for a disk
-    std::mutex liveLock;                                            // for all until the next line
-    std::deque<LiveFrame> liveFrames;
-    Playback::Line timeLine;Playback::Clock playback;
-    double placedAt=0,place=0,clockOffset=0;bool clockKnown=false;
-    uint64_t liveStates=0,parseErrors=0,raceSteps=0,lateSteps=0;double steppedAt=0,longestStep=0;std::string parseProblem;
-    // ---- keys
-    NSMutableSet<NSString *> *pressedKeys=[NSMutableSet set];
-    NSMutableDictionary<NSNumber *,NSString *> *pressedCodes=[NSMutableDictionary dictionary];
-    NSMutableDictionary<NSString *,NSNumber *> *pressCounts=[NSMutableDictionary dictionary];
-    uint64_t inputSeq=0;double inputFiled=0;
-    bool sessionStopping=false,inputFocused=false;
+    NSString *problem=nil;                                          // what keeps it from running at all
+    std::deque<Moment> moments;                                     // the last few, to draw what lies between them
+    NSMutableDictionary<NSNumber *,NSString *> *heldKeys=[NSMutableDictionary dictionary];     // by their codes
+    std::vector<MenuHud::Target> reachable;int pointed=-1;            // what the mouse can reach on the page, and the item below it
+    dispatch_queue_t files=nil;                                     // writes the report, so that nobody has to wait for a disk
     // ---- what is on the screen
     enum class Showing { Nothing,Page,Stage,Flight,Race } showing=Showing::Nothing;
-    std::string shownRace,paintedRace;int paintedPictures=0;        // the bridge lets a race begin once it is painted
-    int shownCamera=-1,shownCuts=0;double presentAt=0,flight=0,flightAt=0;int flightTrack=-1;
+    int shownRace=0,paintedRace=0,paintedPictures=0;                // the game lets a race begin once it is painted
+    int shownCamera=-1;std::array<int,2> shownCuts={};double presentAt=0,flight=0,flightAt=0;int flightTrack=-1;
     int stageCar=-1;double stageSince=0;
     std::array<LookResult,2> looks;                                 // the main one, and the mirror or player two
     bool mirrorShown=false,splitShown=false;double shownScale=1;
@@ -45,12 +31,13 @@ struct State {
     std::mutex metricsLock;
     FrameMetrics::Samples gpuMs,encodeMs,drawableWaitMs,intervals;
     FrameMetrics::Clock callbacks,targets;FrameMetrics::Presentations presented;FrameMetrics::Hitches hitches;
-    uint64_t frames=0,racePictures=0,waitingPictures=0,gpuErrors=0,gpuErrorsInARow=0,staleDrawables=0;double callbackGap=0,lastPresent=0,lastReport=0;
+    uint64_t frames=0,racePictures=0,gpuErrors=0,gpuErrorsInARow=0,staleDrawables=0;double callbackGap=0,lastPresent=0,lastReport=0;
     NSString *lastGpuError=nil,*reportPath=nil,*displayScheduler=@"MTKView-60";int frameLatency=0;
     bool racing=false;std::atomic<bool> foreground{false};std::atomic<uint64_t> foregroundGeneration{0};uint64_t presentGeneration=UINT64_MAX;
     dispatch_semaphore_t inFlight=dispatch_semaphore_create(3);
 
-    // Whether the last picture had everything that its state asked for.
+    bool scripted()const {return !script.empty() || !scriptKey.empty();}
+    // Whether the last picture had everything that its moment asked for.
     bool complete=false;
     bool settled()const {return complete && showing!=Showing::Nothing;}
 };
@@ -114,18 +101,15 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     @public std::unique_ptr<State> state;
 }
 - (instancetype)initWithShader:(NSString *)shader report:(NSString *)report;
-- (void)startLive:(NSString *)path input:(NSString *)input channel:(LiveChannel *)channel;
-- (void)endLive;
-- (void)takeState:(NSDictionary *)j;
-- (void)keep:(LiveFrame)frame;
+- (void)keep:(Moment)moment;
 - (void)askGame:(double)shown;
-- (void)leadOriginal:(LiveFrame &)frame;
-@property(nonatomic,copy)void (^asked)(rally::Game::Request);       // what the game cannot do itself
-- (void)publishInput;
+- (void)pressNext;
+@property(nonatomic,copy)void (^farewell)(void);            // somebody has had enough
 - (void)letGo;
-- (void)releaseInput;
+- (void)pointAt:(NSPoint)place;
+- (void)clickAt:(NSPoint)place;
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down;
-- (void)stopSession;
+- (void)endGame;
 - (void)setForeground:(BOOL)active;
 - (id<MTLCommandBuffer>)encodeTo:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable;
 - (void)renderDrawable:(id<CAMetalDrawable>)drawable inView:(MTKView *)view callbackAt:(double)begin drawableWait:(double)wait;
@@ -154,191 +138,90 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     return self;
 }
 
-// ---- messages --------------------------------------------------------------
-static dispatch_queue_t messageQueue() {
-    return dispatch_queue_create("local.screamer.messages",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
-}
-- (void)startLive:(NSString *)path input:(NSString *)input channel:(LiveChannel *)channel {
-    State &s=*state;s.livePath=path;s.inputPath=input;s.channel=channel;s.lastLiveData=nil;s.sessionStopping=false;
-    __weak PreviewRenderer *weakSelf=self;
-    dispatch_queue_t queue=channel?channel.queue:messageQueue();
-    s.livePoller=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
-    dispatch_source_set_timer(s.livePoller,DISPATCH_TIME_NOW,10*NSEC_PER_MSEC,2*NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(s.livePoller,^{@autoreleasepool{[weakSelf pollLive];}});
-    dispatch_resume(s.livePoller);
-    channel.received=^(NSData *message){
-        id j=[NSJSONSerialization JSONObjectWithData:message options:0 error:nil];
-        if([j isKindOfClass:NSDictionary.class])[weakSelf takeState:j];
-    };
-    s.inputHeartbeat=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
-    dispatch_source_set_timer(s.inputHeartbeat,DISPATCH_TIME_NOW,100*NSEC_PER_MSEC,10*NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(s.inputHeartbeat,^{[weakSelf publishInput];});
-    dispatch_resume(s.inputHeartbeat);
-}
-- (void)pollLive {
-    // Everything comes through the socket once the bridge has found it.
-    State &s=*state;if(s.channel.connected)return;
-    NSData *data=[NSData dataWithContentsOfFile:s.livePath options:0 error:nil];
-    if(!data.length || data.length>16*1024*1024 || [data isEqualToData:s.lastLiveData])return;
-    s.lastLiveData=data;
-    id j=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if([j isKindOfClass:NSDictionary.class])[self takeState:j];
-}
-- (void)takeState:(NSDictionary *)j {
-    State &s=*state;
-    try{
-        LiveFrame frame=liveFrameFromJSON(j);
-        std::lock_guard<std::mutex> guard(s.liveLock);
-        auto &all=s.liveFrames;
-        if(!all.empty() && all.back().epoch==frame.epoch && all.back().seq>=frame.seq)return;
-        if(all.empty() || all.back().epoch!=frame.epoch){all.clear();s.clockKnown=false;}
-        if(!s.clockKnown){const double difference=nowSeconds()-frame.publishedAt;s.clockOffset=fabs(difference)<5?0:difference;s.clockKnown=true;}
-        // The same step can come several times, with something else that is new.
-        if(frame.sampleAt!=s.placedAt){
-            const double arrived=nowSeconds(),since=arrived-s.steppedAt;
-            s.place=s.timeLine.place(frame.race.empty()?-1:frame.pose.gameClock,frame.sampleAt);
-            s.playback.step(s.place,arrived);
-            s.placedAt=frame.sampleAt;s.steppedAt=arrived;
-            if(!frame.race.empty() && frame.pose.gameClock>0 && !frame.menu && since<.5){
-                s.raceSteps++;s.lateSteps+=since>.045;s.longestStep=std::max(s.longestStep,since);
-            }
-        }
-        frame.pose.t=s.place;
-        [self keep:std::move(frame)];
-        s.liveStates++;
-    }catch(const std::exception &error){
-        std::lock_guard<std::mutex> guard(s.liveLock);
-        if(s.parseProblem!=error.what())fprintf(stderr,"Not understood: %s\n",error.what());
-        s.parseErrors++;s.parseProblem=error.what();
-    }
-}
-
-// With the lock held. The last few moments stay, to draw what lies between them.
-- (void)keep:(LiveFrame)frame {
-    auto &all=state->liveFrames;
+// ---- the game --------------------------------------------------------------
+// The last few moments stay, to draw what lies between them.
+- (void)keep:(Moment)moment {
+    auto &all=state->moments;
     if(!all.empty()){
         // Never blend one camera into another, or a race into the next.
         const auto &last=all.back();
-        if(frame.epoch!=last.epoch || frame.race!=last.race || frame.hidden!=last.hidden || frame.rearHidden!=last.rearHidden || frame.cuts!=last.cuts ||
-           frame.cameraMode!=last.cameraMode || frame.rearMode!=last.rearMode || frame.split!=last.split)all.clear();
-        else if(frame.pose.t<=last.pose.t){frame.pose.t=last.pose.t;all.pop_back();}      // the same step, with something else that is new
-        else learnWheelRates(last.pose,frame.pose);
+        if(moment.race!=last.race || moment.hidden!=last.hidden || moment.rearHidden!=last.rearHidden || moment.cuts!=last.cuts ||
+           moment.cameraMode!=last.cameraMode || moment.rearMode!=last.rearMode || moment.split!=last.split)all.clear();
+        else if(moment.pose.t<=last.pose.t){moment.pose.t=last.pose.t;all.pop_back();}      // the same step, with something else that is new
     }
-    all.push_back(std::move(frame));
+    all.push_back(std::move(moment));
     while(all.size()>8)all.pop_front();
 }
 // The game goes on until the moment at which this picture will be seen. It is
 // there on time, whatever the display does, and one step always lies ahead.
 - (void)askGame:(double)shown {
     State &s=*state;
-    if(!s.game || s.original)return;
-    if(!s.script.empty() && shown-s.scriptAt>.2){
-        s.scriptAt=shown;
-        if(!s.scriptKey.empty()){s.game->key(s.scriptKey,false);s.scriptKey.clear();}
-        else {
-            // One key after another. Those with a plus stay down, and a dot waits.
-            std::string key=s.script.front();s.script.pop_front();
-            const bool stays=key.size()>1 && key[0]=='+';if(stays)key.erase(0,1);
-            if(key!="."){s.game->key(key,true);if(!stays)s.scriptKey=key;}
-        }
-    }
-    if(const int race=raceNumber(s.paintedRace))s.game->on_screen(race);
+    if(!s.game)return;
+    if(s.scripted() && shown-s.scriptAt>.2){s.scriptAt=shown;[self pressNext];}
+    s.game->on_screen(s.paintedRace);
     s.game->advance(shown);
-    for(const auto &picture:s.game->take_pictures()){
-        LiveFrame frame=frameOf(picture,s.library,++s.gameFrames);
-        std::lock_guard<std::mutex> guard(s.liveLock);
-        [self keep:std::move(frame)];
-    }
+    for(const auto &picture:s.game->take_pictures()){s.gameMoments++;[self keep:momentOf(picture)];}
     [s.sound play:s.game->music()];
-    const auto request=s.game->take_request();
-    if(request.what!=rally::Game::Request::None && self.asked)self.asked(request);
+    if(s.game->take_farewell() && self.farewell)self.farewell();
 }
-// The original has a main menu of its own. On the way in it is led through it to
-// the mode that was chosen here, and as soon as it is back there, it is over.
-- (void)leadOriginal:(LiveFrame &)frame {
-    State &s=*state;const double now=nowSeconds();
-    const std::string screen=frame.menu?frame.menu->screen:"";
-    if(s.wanted<0){if(screen=="main")[self leaveOriginal];return;}
-    if(!screen.empty() && screen!="main" && screen!="loading"){s.wanted=-1;return;}
-    // It takes its time to open a page. A second enter would already choose something there.
-    if(screen=="main" && !s.leaving && now-s.pressedAt>(s.entered?3:.35)){
-        const int off=s.wanted-frame.menu->selected;
-        s.pressedAt=now;s.entered=!off;
-        NSString *key=off>0?@"right":off<0?@"left":@"enter";
-        [self press:key code:0xffff down:YES];
-        __weak PreviewRenderer *weakSelf=self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[weakSelf press:key code:0xffff down:NO];});
-    }
-    static const char *names[]={"Arcade","Championship","Time attack","Two players"};
-    MenuHud::Values page;page.screen="loading";page.title=rally::say(names[std::clamp(s.wanted,0,3)]);page.over=rally::say("Loading");
-    if(frame.menu)page.track=frame.menu->track;
-    page.night=true;frame.menu=page;
-}
-- (void)leaveOriginal {
+// The keys of a test, one after another. Those with a plus stay down, a dot waits a moment
+// and "?result" until that page is there. "@.5,.4" clicks at this place, and
+// "autopilot" lets the computer drive.
+- (void)pressNext {
     State &s=*state;
-    if(!s.leaving){s.leaving=true;[s.sessionTask terminate];}
+    if(!s.scriptKey.empty()){s.game->key(s.scriptKey,false);s.scriptKey.clear();return;}
+    std::string key=s.script.front();
+    if(key[0]=='?' && (s.moments.empty() || !s.moments.back().menu || s.moments.back().menu->screen!=key.substr(1)))return;
+    s.script.pop_front();
+    if(key=="." || key[0]=='?')return;
+    if(key=="autopilot"){s.game->autopilot(true);return;}
+    if(key[0]=='@'){double x=0,y=0;if(sscanf(key.c_str(),"@%lf,%lf",&x,&y)==2)[self clickAt:NSMakePoint(x,y)];return;}
+    const bool stays=key.size()>1 && key[0]=='+';if(stays)key.erase(0,1);
+    s.game->key(key,true);if(!stays)s.scriptKey=key;
 }
-
-// ---- keys, and what the bridge has to know -----------------------------------
-- (void)publishInput {
-    State &s=*state;if(!s.inputPath || !s.session.length)return;
-    NSDictionary *j=@{@"schema":@"screamer-rally-input/1",@"epoch":s.session,@"seq":@(++s.inputSeq),
-        @"published_monotonic_ns":@((uint64_t)(nowSeconds()*1e9)),@"focused":@(s.inputFocused),
-        @"painted":@(s.paintedRace.c_str()),@"language":RaceHud::german?@"de":@"en",
-        @"pressed_keys":s.inputFocused?[s.pressedKeys.allObjects sortedArrayUsingSelector:@selector(compare:)]:@[],@"press_counts":[s.pressCounts copy]};
-    NSData *data=[NSJSONSerialization dataWithJSONObject:j options:0 error:nil];
-    if(!data)return;
-    // A disk can take its time. Neither a key nor a picture waits for it.
-    const bool sent=s.channel.connected;const double now=nowSeconds();
-    if(sent)[s.channel send:data];
-    if(sent && now-s.inputFiled<1 && !s.sessionStopping)return;
-    s.inputFiled=now;
-    NSString *path=s.inputPath;
-    dispatch_async(s.files,^{[data writeToFile:path options:NSDataWritingAtomic error:nil];});
-}
-// Nothing is held any more.
-- (void)letGo {
-    State &s=*state;[s.pressedKeys removeAllObjects];[s.pressedCodes removeAllObjects];
-    if(s.game && !s.original)s.game->let_go();else [self publishInput];
-}
-// The window has lost the keyboard.
-- (void)releaseInput {state->inputFocused=false;[self letGo];}
+// The window has lost the keyboard: nothing is held any more.
+- (void)letGo {[state->heldKeys removeAllObjects];if(state->game)state->game->let_go();}
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down {
-    // On the way to a page of the original nobody else presses its keys. Escape leads back.
-    if(down && state->original && state->wanted>=0){if([key isEqual:@"escape"])[self leaveOriginal];}
-    else [self press:key code:code down:down];
-}
-- (void)press:(NSString *)key code:(unsigned short)code down:(BOOL)down {
-    State &s=*state;if(!key.length)return;
-    NSNumber *number=@(code);
+    State &s=*state;NSNumber *number=@(code);
     if(down){
-        if(s.pressedCodes[number])return;
-        s.pressedCodes[number]=key;[s.pressedKeys addObject:key];s.pressCounts[key]=@([s.pressCounts[key] unsignedLongLongValue]+1);
+        if(!key.length || s.heldKeys[number])return;
+        s.heldKeys[number]=key;
     }else{
-        NSString *known=s.pressedCodes[number];if(!known)return;
-        [s.pressedCodes removeObjectForKey:number];
-        if(![s.pressedCodes.allValues containsObject:known])[s.pressedKeys removeObject:known];
-        key=known;
+        key=s.heldKeys[number];if(!key)return;
+        [s.heldKeys removeObjectForKey:number];
+        // The other shift key is still down.
+        if([s.heldKeys.allValues containsObject:key])return;
     }
-    if(s.game && !s.original)s.game->key(key.UTF8String,down);else [self publishInput];
+    if(s.game)s.game->key(key.UTF8String,down);
 }
-- (void)stopSession {
-    State &s=*state;s.sessionStopping=true;[self releaseInput];
-    [s.sound run:NO];
-    [self endLive];
+// ---- the mouse. Places go from 0 to 1 over the picture, from the left and from the top.
+- (std::optional<MenuHud::Target>)targetAt:(NSPoint)place {
+    State &s=*state;
+    const double x=place.x*(double)s.width,y=place.y*(double)s.height;
+    for(const auto &t:s.reachable)if(x>=t.x && x<t.x+t.width && y>=t.y && y<t.y+t.height)return t;
+    return std::nullopt;
+}
+- (void)pointAt:(NSPoint)place {
+    State &s=*state;
+    const auto target=[self targetAt:place];
+    [target?NSCursor.pointingHandCursor:NSCursor.arrowCursor set];
+    const int item=target?target->item:-1;
+    if(item==s.pointed)return;
+    s.pointed=item;
+    if(item>=0 && s.game)s.game->point(item);
+}
+- (void)clickAt:(NSPoint)place {
+    State &s=*state;s.pointed=-1;
+    const auto target=[self targetAt:place];
+    if(!target || !s.game)return;
+    if(target->item>=0)s.game->click(target->item);
+    else {s.game->key(target->key,true);s.game->key(target->key,false);}
+}
+- (void)endGame {
+    State &s=*state;[self letGo];
     if(s.files)dispatch_sync(s.files,^{});
     // A drive that is not over counts as far as it has come.
     [s.sound close];s.sound=nil;s.game=nullptr;
-}
-// No more messages from the bridge.
-- (void)endLive {
-    State &s=*state;
-    if(s.inputHeartbeat){dispatch_source_cancel(s.inputHeartbeat);s.inputHeartbeat=nil;}
-    if(s.livePoller){dispatch_source_cancel(s.livePoller);s.livePoller=nil;}
-    [s.channel close];s.channel=nil;
-    if(s.sessionTask.running)[s.sessionTask terminate];
-    if(s.sessionLog){[s.sessionLog closeFile];s.sessionLog=nil;}
-    s.sessionTask=nil;s.inputPath=s.livePath=nil;s.paintedRace.clear();
 }
 - (void)setForeground:(BOOL)active {
     if(state->foreground.exchange(active)!=bool(active))state->foregroundGeneration.fetch_add(1);
@@ -382,42 +265,27 @@ static dispatch_queue_t messageQueue() {
     [self prepareTextures:target];
     const float width=target.width,height=target.height;
 
-    // ---- the newest state of the game, and the last few steps of its race
+    // ---- the newest moment of the game, and the last few steps of its race
     const double shown=s.steadyTime>=0?s.steadyTime:std::max(s.presentAt,began);
     [self askGame:shown];
-    const bool here=s.game && !s.original;
-    LiveFrame frame;std::vector<CameraSample> samples;double playAt=0,age=0;bool waiting=false;
-    {
-        std::lock_guard<std::mutex> guard(s.liveLock);
-        if(!s.liveFrames.empty()){
-            frame=s.liveFrames.back();
-            if(here)playAt=shown;
-            else{
-                age=std::max(0.,nowSeconds()-s.clockOffset-frame.publishedAt);
-                playAt=s.playback.show(began,shown);
-                waiting=s.playback.waits();
-            }
-            if(!frame.race.empty())for(const auto &f:s.liveFrames)samples.push_back(f.pose);
-        }
-    }
-    if(s.original)[self leadOriginal:frame];
-    NSString *session=@(frame.epoch.c_str());
-    if(session.length && ![session isEqual:s.session]){[self letGo];s.session=session;[s.pressCounts removeAllObjects];[self publishInput];}
-    if(age>.75 && s.pressedKeys.count)[self letGo];
+    Moment moment;std::vector<CameraSample> samples;
+    if(!s.moments.empty())moment=s.moments.back();
+    if(moment.race)for(const auto &m:s.moments)samples.push_back(m.pose);
 
     // ---- what is there to draw it with
-    const bool racing=!frame.race.empty();
+    const bool racing=moment.race>0;
     using Conditions::Light;
-    Light light=racing?s.light.value_or(frame.light):frame.night?Light::Night:Light::Day;
-    if(light==Light::Night && frame.track==6)light=Light::Day;       // the hall has its lamps on
+    Light light=racing?s.light.value_or(moment.light):moment.night?Light::Night:Light::Day;
+    if(light==Light::Night && moment.track==6)light=Light::Day;       // the hall has its lamps on
     const bool night=light==Light::Night;
-    s.shelf.root=frame.library;s.shelf.want(frame.track,night);
-    const auto course=frame.track<0?nullptr:s.shelf.course(frame.track);
+    if(s.library)s.shelf.root=s.library.fileSystemRepresentation;
+    s.shelf.want(moment.track,night);
+    const auto course=moment.track<0?nullptr:s.shelf.course(moment.track);
     bool complete=racing && course;
     if(complete)for(const auto &[id,pose]:samples.back().things)complete=complete && (pose.car<0 || s.shelf.car(pose.car,night));
     using Showing=State::Showing;
     MenuHud::Values page;bool hasPage=false;
-    if(frame.menu){page=*frame.menu;hasPage=true;}
+    if(moment.menu){page=*moment.menu;hasPage=true;}
     Showing showing=Showing::Page;
     if(complete){
         showing=Showing::Race;
@@ -426,22 +294,22 @@ static dispatch_queue_t messageQueue() {
     }else{
         if(!hasPage){
             page=MenuHud::Values();page.screen="start";page.title="Screamer Rally";page.over=say(@"One moment …",@"Einen Moment …").UTF8String;
-            page.track=frame.track<0?2:frame.track;page.night=frame.track<0 || frame.night;hasPage=true;
+            page.track=moment.track<0?2:moment.track;page.night=moment.track<0 || moment.night;hasPage=true;
         }
         if(page.stage>=0 && s.shelf.car(page.stage,false))showing=Showing::Stage;
         else if(page.course && course && course->line.size()>2)showing=Showing::Flight;
     }
     s.showing=showing;
-    s.complete=!frame.epoch.empty() && (racing?showing==Showing::Race:page.stage>=0?showing==Showing::Stage && course:page.course?showing==Showing::Flight:true) &&
+    s.complete=s.gameMoments && (racing?showing==Showing::Race:page.stage>=0?showing==Showing::Stage && course:page.course?showing==Showing::Flight:true) &&
                (showing==Showing::Race || s.pages.now.art);
     if(hasPage){
         s.pages.canvas.prepare(s.device,MenuHud::fonts(),RaceHud::unitsFor(width,height,false));
         if(showing!=Showing::Race)[self requestPainting:page.track night:page.night];
     }
-    if(racing)s.race.prepare(s.device,width,height,frame.split);
-    if(showing==Showing::Race && (frame.race!=s.shownRace || frame.cameraMode!=s.shownCamera || frame.cuts!=s.shownCuts)){
+    if(racing)s.race.prepare(s.device,width,height,moment.split);
+    if(showing==Showing::Race && (moment.race!=s.shownRace || moment.cameraMode!=s.shownCamera || moment.cuts!=s.shownCuts)){
         std::lock_guard<std::mutex> guard(s.metricsLock);
-        s.sceneScale.cut();s.shownRace=frame.race;s.shownCamera=frame.cameraMode;s.shownCuts=frame.cuts;
+        s.sceneScale.cut();s.shownRace=moment.race;s.shownCamera=moment.cameraMode;s.shownCuts=moment.cuts;
     }
 
     id<MTLCommandBuffer> command=[s.queue commandBuffer];command.label=@"Rally";
@@ -457,7 +325,7 @@ static dispatch_queue_t messageQueue() {
     size_t first=0,second=0;float share=1;
     std::vector<Actor> actors;
     if(showing==Showing::Race){
-        const double span=sampleInterval(samples,playAt,first,second,share,here?1:1+(float)Playback::Clock::reach);
+        const double span=sampleInterval(samples,shown,first,second,share);
         const auto &a=samples[first],&b=samples[second];
         if(span>.1 || simd_distance(a.main.eye,b.main.eye)>3000.f)share=1;
         const CameraSample &now=share<1?a:b;
@@ -488,29 +356,29 @@ static dispatch_queue_t messageQueue() {
             l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
             return drawLook(l,s.pipes,command,s.view,s.depth,s.white);
         };
-        const ViewCamera main=between(a.main,b.main,frame.pose.main),rear=between(a.rear,b.rear,frame.pose.rear);
-        if(frame.split){
+        const ViewCamera main=between(a.main,b.main,moment.pose.main),rear=between(a.rear,b.rear,moment.pose.rear);
+        if(moment.split){
             divider=floor(height/2);
             const double half=round(divider*viewHeight/height);
-            s.looks[0]=look(main,{0,0,viewWidth,half,0,1},frame.cameraMode,frame.hidden,false);
-            s.looks[1]=look(rear,{0,half,viewWidth,viewHeight-half,0,1},frame.rearMode,frame.rearHidden,false);
+            s.looks[0]=look(main,{0,0,viewWidth,half,0,1},moment.cameraMode,moment.hidden,false);
+            s.looks[1]=look(rear,{0,half,viewWidth,viewHeight-half,0,1},moment.rearMode,moment.rearHidden,false);
             s.splitShown=true;
         }else{
-            s.looks[0]=look(main,{0,0,viewWidth,viewHeight,0,1},frame.cameraMode,frame.hidden,false);
-            if(frame.mirror){
+            s.looks[0]=look(main,{0,0,viewWidth,viewHeight,0,1},moment.cameraMode,moment.hidden,false);
+            if(moment.mirror){
                 // Where it was in the original, whose picture had 480 rows.
                 const double unit=viewHeight/480,left=viewWidth/2-159*unit;
-                s.looks[1]=look(rear,{round(left),round(34*unit),round(320*unit),round(84*unit),0,1},frame.rearMode,frame.rearHidden,true);
+                s.looks[1]=look(rear,{round(left),round(34*unit),round(320*unit),round(84*unit),0,1},moment.rearMode,moment.rearHidden,true);
                 s.mirrorShown=true;
             }
         }
         // The label of the first car, or of the other player's, stands on its roof.
-        for(size_t n=0;n<(frame.split?2u:1u);n++){
+        for(size_t n=0;n<(moment.split?2u:1u);n++){
             auto &label=s.race.views[n];label.leaderSeen=false;
-            if(frame.leaders[n].empty())continue;
-            const double top=n?divider:0,tall=frame.split?(n?height-divider:divider):height;
+            if(moment.labels[n].empty())continue;
+            const double top=n?divider:0,tall=moment.split?(n?height-divider:divider):height;
             const Eye eye=eyeOf(n?rear:main,(float)(width/tall),farthest);
-            for(const Actor &actor:actors)if(actor.car>=0 && *actor.name==frame.leaders[n]){
+            for(const Actor &actor:actors)if(actor.car>=0 && *actor.name==moment.labels[n]){
                 const float3 at=actor.place.columns[3].xyz+(float3){0,300,0}-eye.place;
                 const float4 clip=eye.projection*viewRotation(eye)*(float4){at.x,at.y,at.z,1};
                 if(clip.w<=128)continue;
@@ -543,17 +411,18 @@ static dispatch_queue_t messageQueue() {
     if(hasPage){
         if(showing==Showing::Flight){
             const double now=s.fixedTime>=0?s.fixedTime:nowSeconds(),step=std::max(simd_distance(course->line[0],course->line[1]),1.f);
-            if(s.flightTrack!=frame.track){s.flightTrack=frame.track;s.flight=0;}
+            if(s.flightTrack!=moment.track){s.flightTrack=moment.track;s.flight=0;}
             else s.flight=std::fmod(s.flight+std::clamp(now-s.flightAt,0.,.1)*38*256/step,(double)course->line.size());
             s.flightAt=now;page.map=mapOf(*course);page.along=s.flight/(double)course->line.size();
         }
         painted=s.pages.paint(page,width,height);
     }
+    s.reachable=std::move(painted.targets);
     const auto &window=painted.window;
     if(showing==Showing::Flight && window.shown){
         Look l;
         l.eye=eyeOf(flightCamera(*course,s.flight),window.width/window.height,course->reach*12);l.viewport={0,0,window.width,window.height,0,1};
-        l.course=course;l.night=page.night && frame.track!=6;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
+        l.course=course;l.night=page.night && moment.track!=6;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
         l.conditions=Conditions::makeUniforms(l.night?Light::Night:Light::Day);
         s.looks[0]=drawLook(l,s.pipes,command,s.view,s.depth,s.white);
     }
@@ -593,15 +462,15 @@ static dispatch_queue_t messageQueue() {
         }
     }
     s.race.parts=0;
-    if(showing==Showing::Race && !frame.huds.empty() && s.race.canvas.glyphs && (frame.huds.size()==2)==frame.split){
-        auto values=frame.huds;
+    if(showing==Showing::Race && !moment.huds.empty() && s.race.canvas.glyphs && (moment.huds.size()==2)==moment.split){
+        auto values=moment.huds;
         if(s.mirrorShown)values[0].mirror=true;
         // The keys of a page stand where the name of the second player would be.
         if(hasPage)for(auto &v:values)v.name.clear();
         // The clocks run with the picture, not in steps of the game.
         const double from=samples[first].gameClock,to=samples[second].gameClock;
-        if(from>=0 && to>=0 && frame.pose.gameClock>=0){
-            const double off=std::clamp(from+(to-from)*share-frame.pose.gameClock,-.12,.06);
+        if(from>=0 && to>=0 && moment.pose.gameClock>=0){
+            const double off=std::clamp(from+(to-from)*share-moment.pose.gameClock,-.12,.06);
             for(auto &v:values)if(!v.finished)for(double *time:{&v.lapTime,&v.totalTime})if(*time>0)*time=std::max(*time+off,0.);
         }
         s.race.draw(e,s.device,s.pipes.letters,std::move(values),width,height);
@@ -619,17 +488,16 @@ static dispatch_queue_t messageQueue() {
         quad((float4){0,0,std::min(1.f,aspect/screen),std::min(1.f,screen/aspect)},all);
         [e endEncoding];
     }
-    [self finish:command drawable:drawable race:showing==Showing::Race?@(frame.race.c_str()):nil counted:showing==Showing::Race && !hasPage && frame.pose.gameClock>0
-            waiting:waiting began:began zoom:zoom];
+    [self finish:command drawable:drawable race:showing==Showing::Race?moment.race:0 counted:showing==Showing::Race && !hasPage && moment.pose.gameClock>0 began:began zoom:zoom];
     return command;
 }
 // Everything that happens once the card is done, or the picture is on the screen.
-- (void)finish:(id<MTLCommandBuffer>)command drawable:(id<CAMetalDrawable>)drawable race:(NSString *)race counted:(bool)counted waiting:(bool)waiting began:(double)began zoom:(double)zoom {
+- (void)finish:(id<MTLCommandBuffer>)command drawable:(id<CAMetalDrawable>)drawable race:(int)race counted:(bool)counted began:(double)began zoom:(double)zoom {
     State &s=*state;
     __weak PreviewRenderer *weakSelf=self;
     // One picture after another of the same race counts.
     const bool raced=counted && s.racing;s.racing=counted;
-    if(race){s.racePictures++;if(waiting && counted)s.waitingPictures++;}
+    if(race)s.racePictures++;
     auto figures=std::make_shared<FrameMetrics::Hitches::Figures>();figures->gap=s.callbackGap;
     if(drawable){
         const uint64_t generation=s.foregroundGeneration.load();const bool wasForeground=s.foreground.load();
@@ -666,7 +534,7 @@ static dispatch_queue_t messageQueue() {
                 // After repeated faults macOS ignores everything this process asks of the card.
                 if(++t.gpuErrorsInARow==60){leaveDriverNote();dispatch_async(dispatch_get_main_queue(),^{
                     PreviewRenderer *again=weakSelf;
-                    if(again && !again->state->startupError)again->state->startupError=say(@"The graphics card stopped working. Please close this window and start the game again.",
+                    if(again && !again->state->problem)again->state->problem=say(@"The graphics card stopped working. Please close this window and start the game again.",
                         @"Die Grafikkarte antwortet nicht mehr. Bitte dieses Fenster schließen und das Spiel neu starten.");
                 });}
             }
@@ -674,10 +542,10 @@ static dispatch_queue_t messageQueue() {
         // The game holds its breath until its race is on the screen and runs smoothly.
         if(good && race)dispatch_async(dispatch_get_main_queue(),^{
             PreviewRenderer *again=weakSelf;if(!again)return;
-            State &u=*again->state;const std::string id=race.UTF8String;
-            if(u.paintedRace==id)return;
-            if(u.shownRace!=id){u.paintedPictures=0;return;}
-            if(++u.paintedPictures>=3){u.paintedPictures=0;u.paintedRace=id;[again publishInput];}
+            State &u=*again->state;
+            if(u.paintedRace==race)return;
+            if(u.shownRace!=race){u.paintedPictures=0;return;}
+            if(++u.paintedPictures>=3){u.paintedPictures=0;u.paintedRace=race;}
         });
         dispatch_semaphore_signal(t.inFlight);
     }];
@@ -718,8 +586,8 @@ static dispatch_queue_t messageQueue() {
         s.width=target.width;s.height=target.height;
         [self encodeTo:target drawable:d];
         NSTextField *label=(NSTextField *)[view viewWithTag:701];
-        if(label.isHidden!=!s.startupError.length)label.hidden=!s.startupError.length;
-        if(s.startupError.length && ![label.stringValue isEqual:s.startupError])label.stringValue=s.startupError;
+        if(label.isHidden!=!s.problem.length)label.hidden=!s.problem.length;
+        if(s.problem.length && ![label.stringValue isEqual:s.problem])label.stringValue=s.problem;
         // A disk can take its time. The next picture does not wait for it.
         if(s.files && s.reportPath && nowSeconds()-s.lastReport>1){
             s.lastReport=nowSeconds();NSDictionary *m=[self metrics];
@@ -736,25 +604,28 @@ static dispatch_queue_t messageQueue() {
     {
         std::lock_guard<std::mutex> guard(s.metricsLock);
         m[@"device"]=s.device.name;m[@"spare_graphics"]=@(spareGraphicsInUse.load());m[@"width"]=@(s.width);m[@"height"]=@(s.height);m[@"fullscreen"]=@(s.fullScreen);
-        m[@"showing"]=showing[(NSUInteger)s.showing];m[@"race_painted"]=@(!s.paintedRace.empty() && s.paintedRace==s.shownRace);
+        m[@"showing"]=showing[(NSUInteger)s.showing];m[@"race_painted"]=@(s.paintedRace && s.paintedRace==s.shownRace);
         m[@"pictures"]=@{@"drawn":@(s.frames),@"presented":@(s.presented.session.count),@"recent_fps":@(s.presented.recentHz()),
             @"mean_fps":@(s.intervals.sum>0?1000/s.intervals.mean():0),@"interval_p95_ms":@(percentile(s.intervals.values(),.95)),@"wrong_size":@(s.staleDrawables)};
         m[@"race_pictures"]=@{@"all":@(s.racePictures),@"count":@(s.hitches.pictures),@"late":@(s.hitches.late()),@"longest_ms":@(s.hitches.longest),
-            @"late_system":@(s.hitches.called),@"late_app":@(s.hitches.described),@"late_card":@(s.hitches.drawn),@"late_other":@(s.hitches.other),@"waiting":@(s.waitingPictures)};
+            @"late_system":@(s.hitches.called),@"late_app":@(s.hitches.described),@"late_card":@(s.hitches.drawn),@"late_other":@(s.hitches.other)};
         m[@"card_ms"]=@{@"mean":@(s.gpuMs.mean()),@"p95":@(percentile(s.gpuMs.values(),.95)),@"errors":@(s.gpuErrors),@"last_error":s.lastGpuError?:@""};
         m[@"app_ms"]=@{@"p95":@(percentile(s.encodeMs.values(),.95)),@"drawable_wait_p95":@(percentile(s.drawableWaitMs.values(),.95))};
         m[@"scene_scale"]=@{@"now":@(s.shownScale),@"lowest":@(s.sceneScale.lowest()),@"changes":@(s.sceneScale.changes())};
         m[@"display"]=@{@"scheduler":s.displayScheduler,@"target_hz":@(s.targets.hz()),@"callback_hz":@(s.callbacks.hz()),@"latency":@(s.frameLatency)};
     }
-    const auto course=s.flightTrack<0 && s.shownRace.empty()?nullptr:s.shelf.last();
+    const auto course=s.flightTrack<0 && !s.shownRace?nullptr:s.shelf.last();
     if(course)m[@"course"]=@{@"track":@(course->track),@"load_ms":@(course->took),@"triangles":@(course->triangles),@"surfaces":@(course->batches.size()),
         @"pictures":@(course->pictures.size()),@"enlarged":@(course->enlarged),@"grains":@(course->grains.size())};
+    m[@"problem"]=s.problem?:@"";
     m[@"library"]=@{@"cars_by_day":@(s.shelf.cars(false)),@"cars_by_night":@(s.shelf.cars(true)),@"enlarged_car_pictures":@(s.shelf.enlargedCars()),@"problem":@(s.shelf.problem().c_str())};
     m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"tires_on_the_ground":@(s.looks[0].wheels),
         @"reflections":@(s.looks[0].reflected),@"mirror":@(s.mirrorShown),@"split":@(s.splitShown),@"instrument_parts":@(s.race.parts),@"page_parts":@(s.pages.parts)};
-    std::lock_guard<std::mutex> guard(s.liveLock);
-    m[@"game"]=@{@"states":@(s.liveStates),@"not_understood":@(s.parseErrors),@"problem":@(s.parseProblem.c_str()),@"socket":@(s.channel.connected),
-        @"steps":@(s.raceSteps),@"late_steps":@(s.lateSteps),@"longest_step_ms":@(s.longestStep*1000),@"behind_ms":@(s.playback.behind()*1000)};
+    if(!s.moments.empty()){
+        const Moment &last=s.moments.back();
+        m[@"game"]=@{@"moments":@(s.gameMoments),@"race":@(last.race),@"clock":@(last.pose.gameClock),@"page":@(last.menu?last.menu->screen.c_str():""),
+            @"title":@(last.menu?last.menu->title.c_str():""),@"camera":@(last.cameraMode),@"cars":@(last.huds.empty()?0:last.huds[0].cars)};
+    }
     return m;
 }
 - (void)writeMetrics:(NSDictionary *)m {

@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The game itself (NativeRenderer/Rally) in this app: its pictures become frames
-// of the renderer, its sounds and the music of the CD go to the loudspeakers.
+// The game itself (NativeRenderer/Rally) in this app: its pictures become moments
+// for the renderer, its sounds and the music of the CD go to the loudspeakers.
+
+// One moment of the game: a page, a race or both.
+struct Moment {
+    int track=-1;bool night=false;                  // where we are, or will be next
+    std::optional<MenuHud::Values> menu;
+    // ---- as long as there is a race
+    int race=0;                                     // which drive. Starting again makes another one
+    CameraSample pose;
+    // Two views where two share the screen, each with the car it looks out for.
+    std::vector<RaceHud::Values> huds;std::array<std::string,2> labels;
+    Conditions::Light light=Conditions::Light::Day;
+    std::set<std::string> hidden,rearHidden;
+    int cameraMode=-1,rearMode=-1;
+    bool split=false,mirror=false;                  // the second camera belongs to player two, or to the mirror
+    std::array<int,2> cuts={};                      // of both cameras. Nothing is blended across one
+};
 
 // ---- pictures --------------------------------------------------------------
 static float3 vectorOf(rally::Vec3 v) {return {v.x,v.y,v.z};}
@@ -17,35 +33,49 @@ static Pose poseOf(const rally::Thing &thing) {
     pose.position=vectorOf(thing.place);pose.rotation=orientationOf(thing.turn);
     pose.reflectionScroll={thing.scroll_x,thing.scroll_z};pose.reflectionPhase=thing.in_tunnel?0x8000:0;
     pose.animation=thing.animation;pose.billboard=thing.billboard;
-    for(const auto &part:thing.parts)pose.parts.push_back({part.slot,vectorOf(part.place),orientationOf(part.turn),part.wheel,0,part.wheel?part.spin:NAN});
+    for(const auto &part:thing.parts)pose.parts.push_back({part.slot,vectorOf(part.place),orientationOf(part.turn),part.wheel,part.spin});
     return pose;
 }
 static ViewCamera cameraOf(const rally::Eye &eye,const Projection &lens={}) {
     return {true,vectorOf(eye.place),simd_transpose(matrixOf(eye.turn)),lens};
 }
-static const std::string raceName="game ";
-static int raceNumber(const std::string &name) {return name.rfind(raceName,0)?0:atoi(name.c_str()+raceName.size());}
-static LiveFrame frameOf(const rally::Picture &picture,NSString *library,uint64_t number) {
-    LiveFrame frame;
-    frame.epoch="game";frame.seq=number;frame.sampleAt=frame.publishedAt=picture.at;
-    frame.library=library.fileSystemRepresentation;
-    frame.track=picture.track;frame.night=picture.night;frame.menu=picture.page;
-    frame.pose.t=picture.at;
-    if(!picture.race)return frame;
-    frame.race=raceName+std::to_string(picture.race);frame.cuts=picture.cuts;
-    frame.pose.main=cameraOf(picture.scene.eye);
-    frame.cameraMode=(int)picture.view;
-    // From the inside nobody sees the own car, and in the mirror neither.
-    const std::set<std::string> own={rally::kOwnCar,rally::kOwnShadow};
-    if(picture.scene.inside)frame.hidden=own;
-    if(picture.scene.mirror){
-        frame.pose.rear=cameraOf(*picture.scene.mirror,{640,70,256,128,319,45,128});
-        frame.rearHidden=own;frame.rearMode=(int)rally::View::Mirror;frame.mirror=true;
+static Conditions::Light lightOf(rally::Light light) {
+    switch(light){
+        case rally::Light::Night:return Conditions::Light::Night;
+        case rally::Light::Fog:return Conditions::Light::Fog;
+        case rally::Light::Day:break;
     }
-    for(const auto &thing:picture.scene.things)frame.pose.things.add(thing.id,poseOf(thing));
-    frame.pose.gameClock=picture.clock;frame.pose.animationClock=picture.moving;
-    if(picture.hud){frame.huds.push_back(*picture.hud);frame.leaders[0]=picture.leader;}
-    return frame;
+    return Conditions::Light::Day;
+}
+static Moment momentOf(const rally::Picture &picture) {
+    Moment moment;
+    moment.track=picture.track;moment.night=picture.night;moment.menu=picture.page;
+    moment.pose.t=picture.at;moment.race=picture.race;
+    if(!picture.race)return moment;
+    // From the inside nobody sees the own car, and in the mirror neither.
+    const auto &sights=picture.scene.sights;
+    auto hidden=[](const rally::Sight &sight,bool inside)->std::set<std::string>{return inside?std::set<std::string>{sight.car,sight.shadow}:std::set<std::string>{};};
+    const auto &own=sights.at(0);
+    const bool split=sights.size()>1;
+    const Projection half={640,240,256,307.2f,319,153.6f,128};
+    moment.pose.main=cameraOf(own.eye,split?half:Projection{});
+    moment.cameraMode=(int)own.view;moment.cuts[0]=own.cuts;
+    moment.hidden=hidden(own,own.view==rally::View::Inside);
+    if(split){
+        const auto &other=sights[1];
+        moment.split=true;moment.pose.rear=cameraOf(other.eye,half);
+        moment.rearMode=(int)other.view;moment.rearHidden=hidden(other,other.view==rally::View::Inside);
+        moment.cuts[1]=other.cuts;
+    }else if(picture.scene.mirror){
+        moment.mirror=true;moment.pose.rear=cameraOf(*picture.scene.mirror,{640,70,256,128,319,45,128});
+        moment.rearMode=(int)rally::View::Mirror;moment.rearHidden=hidden(own,true);
+    }
+    moment.light=lightOf(picture.light);
+    for(const auto &thing:picture.scene.things)moment.pose.things.add(thing.id,poseOf(thing));
+    moment.pose.gameClock=picture.clock;moment.pose.animationClock=picture.moving;
+    moment.huds=picture.huds;
+    if(!moment.huds.empty())for(size_t n=0;n<std::min(picture.labels.size(),moment.labels.size());n++)moment.labels[n]=picture.labels[n];
+    return moment;
 }
 
 // ---- courses and cars ------------------------------------------------------
@@ -64,7 +94,7 @@ static NSString *findLibrary(const Places &places) {
 }
 // Makes one from the player's own copy. It takes a minute or two, once.
 static NSTask *libraryTask(const Places &places) {
-    return pythonTask(places,@[[places.resources stringByAppendingPathComponent:@"Live/Conditions/library.py"],
+    return pythonTask(places,@[[places.resources stringByAppendingPathComponent:@"Importer/library.py"],
         @"--game-root",[places.content stringByAppendingPathComponent:@"game/SR"],@"--output",ownLibrary(places)]);
 }
 

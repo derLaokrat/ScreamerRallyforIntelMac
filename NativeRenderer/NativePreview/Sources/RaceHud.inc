@@ -1,52 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The system's side of the race instruments: values from the bridge, letters
-// from CoreText, and both in Metal. RaceHud.hpp decides what goes where.
+// The system's side of the race instruments: letters from CoreText, and
+// everything in Metal. RaceHud.hpp decides what goes where.
 #import <CoreText/CoreText.h>
 
-// Bridge values are finite numbers or null. Anything else means that the app
-// and the bridge do not belong together.
-static std::optional<RaceHud::Values> raceHudFromJSON(id value,std::string &leader) {
-    if(![value isKindOfClass:NSDictionary.class])return {};
-    NSDictionary *j=value;
-    auto number=[](NSDictionary *from,NSString *key,double low,double high,double none)->double{
-        id v=from[key];
-        if(!v || v==NSNull.null)return none;
-        if(![v isKindOfClass:NSNumber.class] || !std::isfinite([v doubleValue]) || [v doubleValue]<low || [v doubleValue]>high)
-            throw std::runtime_error("Invalid race instrument value");
-        return [v doubleValue];
-    };
-    RaceHud::Values v;
-    v.lap=(int)number(j,@"lap",1,99,1);v.laps=(int)number(j,@"laps",1,99,1);
-    v.cars=(int)number(j,@"cars",1,8,1);v.place=(int)number(j,@"place",1,8,0);
-    v.gear=(int)number(j,@"gear",-1,9,0);
-    v.lapTime=number(j,@"lap_time",0,1e6,0);v.totalTime=number(j,@"total_time",0,1e6,0);
-    v.bestLap=number(j,@"best_lap",0,1e6,0);v.bestTotal=number(j,@"best_total",0,1e6,0);
-    v.speed=number(j,@"speed_kmh",0,1e5,0);v.engine=number(j,@"engine",0,1,0);
-    auto list=[&](NSString *key)->NSArray *{
-        id items=j[key];
-        if(!items || items==NSNull.null)return @[];
-        if(![items isKindOfClass:NSArray.class] || [items count]>8)throw std::runtime_error("Invalid race instrument list");
-        for(id item in items)if(![item isKindOfClass:NSDictionary.class])throw std::runtime_error("Invalid race instrument list");
-        return items;
-    };
-    for(NSDictionary *car in list(@"course"))v.course.push_back({number(car,@"share",0,1,0),(bool)[car[@"own"] boolValue],(int)number(car,@"player",0,2,0)});
-    for(NSDictionary *part in list(@"sectors"))v.sectors.push_back({number(part,@"time",0,1e6,0),number(part,@"best",0,1e6,0)});
-    if([j[@"leader"] isKindOfClass:NSString.class] && [j[@"leader"] length]<=128)leader=[j[@"leader"] UTF8String];
-    if([j[@"camera"] isKindOfClass:NSString.class] && [j[@"camera"] length]<=16)v.camera=[j[@"camera"] UTF8String];
-    v.instruments=![j[@"instruments"] isEqual:@NO];
-    v.player=(int)number(j,@"player",1,2,0);v.finished=(int)number(j,@"finished",1,8,0);
-    if([j[@"name"] isKindOfClass:NSString.class] && [j[@"name"] length]<=16)v.name=[j[@"name"] UTF8String];
-    NSDictionary *messages=j[@"messages"];
-    if([messages isKindOfClass:NSDictionary.class]){
-        v.countdown=(int)number(messages,@"countdown",0,3,-1);
-        v.turn=(int)number(messages,@"turn",0,4,RaceHud::NoTurn);
-        v.gapShown=[messages[@"gap"] isKindOfClass:NSNumber.class];
-        v.gap=number(messages,@"gap",-1e6,1e6,0);
-        v.newBestLap=[messages[@"new_best_lap"] isEqual:@YES];
-        v.wrongWay=[messages[@"wrong_way"] isEqual:@YES];
-    }
-    return v;
-}
 
 // Manrope comes with the app.
 static id raceHudFont() {

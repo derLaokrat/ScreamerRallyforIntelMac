@@ -21,7 +21,8 @@ def game(root, sr='SR'):
         path = root / name.replace('SR/', sr + '/')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(name.encode() * 50)
-    for name in ('DATA/TRACK.DAT', 'TABS/SIN.TAB', 'CONFIG/SETUP.CFG'):
+    # What the app has no use for.
+    for name in ('GAME.EXE', 'DATA/SOUND.DAT', 'CONFIG/SETUP.CFG'):
         path = root / sr / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'x')
@@ -56,26 +57,26 @@ class ImportTests(unittest.TestCase):
         source = game(self.root / 'Game')
         before = {path: path.read_bytes() for path in source.rglob('*') if path.is_file()}
         self.assertTrue(self.take(source)['ok'])
-        self.assertEqual(self.names(), {'game/' + str(path.relative_to(source)) for path in before})
+        self.assertEqual(self.names(), {f'game/{name}' for name in (*import_game.KNOWN, import_game.CUE)})
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         game(self.root / 'Old.app/Contents/Resources/game')
         self.assertTrue(self.take(self.root / 'Old.app')['ok'])
 
     def test_names_get_the_letters_that_the_app_expects(self):
         source = game(self.root / 'Game', 'sr')
-        (source / 'sr/STRT3FX.EXE').rename(source / 'sr/strt3fx.exe')
+        (source / 'sr/DATA/GAME.DAT').rename(source / 'sr/DATA/game.dat')
         (source / 'cd/srally.cue').write_text('\ufeffFILE "SRALLY.IMG" BINARY\r\n', encoding='utf-8')
         self.assertTrue(self.take(source)['ok'])
-        self.assertIn('game/SR/STRT3FX.EXE', self.names())
-        self.assertIn('game/SR/DATA/TRACK.DAT', self.names())
+        self.assertIn('game/SR/DATA/GAME.DAT', self.names())
+        self.assertIn('game/SR/GFX/MAP12.DAT', self.names())
         self.assertEqual((self.target / 'game/cd/srally.cue').read_text(encoding='utf-8').split(), ['FILE', '"srally.img"', 'BINARY'])
 
     def test_what_is_refused_and_why(self):
         for change, english, german in (
-                (lambda root: (root / 'SR/GLIDE2X.OVL').write_bytes(b'another'), 'another version', 'andere Version'),
+                (lambda root: (root / 'SR/GFX/MAP12.DAT').write_bytes(b'another'), 'another version', 'andere Version'),
                 (lambda root: (root / 'cd/srally.img').unlink(), 'missing', 'fehlt'),
-                (lambda root: (root / 'SR/STRT3FX.EXE').unlink(), 'No Screamer Rally', 'kein Screamer Rally'),
-                (lambda root: (root / 'SR/DATA/LINK').symlink_to('/etc/hosts'), 'link', 'Verknüpfung'),
+                (lambda root: (root / 'SR/DATA/GAME.DAT').unlink(), 'No Screamer Rally', 'kein Screamer Rally'),
+                (lambda root: ((root / 'SR/DATA/MAP1.DAT').unlink(), (root / 'SR/DATA/MAP1.DAT').symlink_to('/etc/hosts')), 'link', 'Verknüpfung'),
                 (lambda root: (root / 'cd/srally.cue').write_text('FILE "../srally.img" BINARY'), '.cue file', '.cue-Datei')):
             with tempfile.TemporaryDirectory() as folder:
                 source = game(Path(folder) / 'Game')
@@ -91,7 +92,7 @@ class ImportTests(unittest.TestCase):
         self.take(game(self.root / 'Game'))
         before = self.names()
         broken = game(self.root / 'Broken')
-        (broken / 'SR/GFX/GRAF2.DAT').write_bytes(b'')
+        (broken / 'SR/GFX/CARS102.DAT').write_bytes(b'')
         self.assertFalse(self.take(broken)['ok'])
         self.assertEqual(self.names(), before)
 

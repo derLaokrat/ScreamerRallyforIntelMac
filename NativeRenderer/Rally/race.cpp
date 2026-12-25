@@ -14,38 +14,46 @@ constexpr int kTunnelRoad = 11;
 constexpr double kShortest = 0.005;      // seconds of a step that are still worth driving
 }  // namespace
 
-Race::Race(const Course& course, const Garage& garage, int model, const Options& options, const Records& records,
-           const Ghost* ghost)
+Race::Race(const Course& course, const Garage& garage, const Options& options, const Records& records, const Ghost* ghost)
     : course_(course),
       garage_(garage),
       options_(options),
-      camera_(options.view),
+      players_(options.players.size()),
       records_(records),
       ghost_(ghost && !ghost->poses.empty() ? ghost : nullptr) {
-    racers_.reserve(options.opponents.size() + 1);      // nobody moves any more: the cars know where their data are
-    enter(model, options.name, options.setup, false);
-    for (const int other : options.opponents) enter(other, "CP" + std::to_string(racers_.size()), {}, true);
+    // Afterwards nobody moves any more: the cars know where their data are.
+    racers_.reserve(options.players.size() + options.opponents.size());
+    for (const Driver& driver : options.players) enter(driver, false);
+    for (const int model : options.opponents) enter({model, "CP" + std::to_string(racers_.size() + 1 - players_.size()), true, {}}, true);
     const Step step(course_, kMovement, kTick);
     for (size_t n = 0; n < racers_.size(); ++n) {
         Racer& racer = racers_[n];
         racer.car.data = &racer.data;
         cars_.push_back(&racer.car);
-        // The player starts last. Alone, a race against the clock starts on the right: the ghost has the left side.
+        // The players start last. Alone, a race against the clock starts on the right: the ghost has the left side.
         const int row = int(racers_.size() - 1 - n);
         place_on_grid(racer.car, step, racers_.size() > 1 ? row : options.laps > 0 ? 1 : 0, row);
         racer.distance = racer.car.progress.distance;
         show(racer, step);
     }
     take_places(cars_);
-    camera_.follow(*cars_.front(), step);
+    for (size_t n = 0; n < players_.size(); ++n) {
+        players_[n].camera.look(options.view);
+        players_[n].camera.follow(racers_[n].car, step);
+    }
 }
 
-void Race::enter(int model, const std::string& name, const Setup& setup, bool computer) {
+void Race::enter(const Driver& driver, bool computer) {
     Racer& racer = racers_.emplace_back();
-    racer.model = model;
-    racer.name = name;
-    racer.data = prepare(garage_.models[size_t(model)], setup, garage_.rules, course_, computer, options_.automatic || computer);
+    racer.model = driver.model;
+    racer.name = driver.name;
+    racer.data = prepare(garage_.models[size_t(driver.model)], driver.setup, garage_.rules, course_, computer, driver.automatic);
     racer.car.computer = computer;
+}
+
+Player* Race::player_of(const Racer& racer) {
+    const size_t number = size_t(&racer - racers_.data());
+    return number < players_.size() ? &players_[number] : nullptr;
 }
 
 int Race::random() {
@@ -54,13 +62,13 @@ int Race::random() {
 }
 
 void Race::look(View view) {
-    if (finished()) return;    // the cameras beside the course have taken over
     options_.view = view;
-    camera_.look(view);
+    for (size_t n = 0; n < players_.size(); ++n)
+        if (!finished(n)) players_[n].camera.look(view);     // then the cameras beside the course take over
 }
 
-int Race::lap() const {
-    const int now = std::max(car().progress.laps, 0) + 1;
+int Race::lap(size_t player) const {
+    const int now = std::max(car(player).progress.laps, 0) + 1;
     return options_.laps > 0 ? std::min(now, options_.laps) : now;
 }
 
@@ -70,21 +78,38 @@ const Pose* Race::ghost() const {
     return now > 0 && now <= ghost_->poses.size() ? &ghost_->poses[now - 1] : nullptr;
 }
 
+std::optional<double> Race::lead() const {
+    if (players_.size() < 2 || !started_) return std::nullopt;
+    const bool first = racers_[0].car.progress.distance >= racers_[1].car.progress.distance;
+    const std::vector<double>& way = players_[first ? 0 : 1].way;
+    const double there = racers_[first ? 1 : 0].car.progress.distance;
+    const auto after = std::upper_bound(way.begin(), way.end(), there);
+    if (after == way.begin() || after == way.end()) return std::nullopt;      // side by side, or before the line
+    const double before = *(after - 1), share = (there - before) / (*after - before);
+    return (double(way.end() - after) - share) * kTick;
+}
+
 Ghost Race::take_drive() {
     drive_.model = own().model;
     drive_.total = own().times.total;
     return std::move(drive_);
 }
 
-void Race::step(const Controls& controls) {
-    happened_ = {};
-    controls_ = controls;
-    const int second = int(clock_);
+void Race::step(const Controls& first, const Controls& second) {
+    for (Player& player : players_) {
+        player.happened = {};
+        player.controls = &player == players_.data() ? first : second;
+    }
+    const int before = int(clock_);
     clock_ += kTick;
     take_places(cars_);
     hold_back(cars_, garage_.rules.pace[size_t(options_.level)], clock_);
-    if (!started_ && clock_ > kCountdown) started_ = happened_.started = true;
-    happened_.countdown = clock_ < kCountdown + 1 && int(clock_) != second;
+    const bool start = !started_ && clock_ > kCountdown;
+    if (start) started_ = true;
+    for (Player& player : players_) {
+        player.happened.started = start;
+        player.happened.countdown = clock_ < kCountdown + 1 && int(clock_) != before;
+    }
 
     Step step(course_, kMovement, kTick);
     step.started = started_;
@@ -95,9 +120,14 @@ void Race::step(const Controls& controls) {
     if (racers_.size() > 1) meet(step);
     for (Racer& racer : racers_) measure(racer, step);
     for (Racer& racer : racers_) show(racer, step);
-    listen();
     fly(step);
-    camera_.follow(*cars_.front(), step);
+    for (size_t n = 0; n < players_.size(); ++n) {
+        Player& player = players_[n];
+        listen(n);
+        player.camera.follow(racers_[n].car, step);
+        const double way = racers_[n].car.progress.distance;
+        if (players_.size() > 1) player.way.push_back(player.way.empty() ? way : std::max(player.way.back(), way));
+    }
     if (!finished()) drive_.poses.push_back(pose());
 }
 
@@ -110,16 +140,18 @@ void Race::move(Racer& racer, const Step& step) {
     stand_on_ground(car, step);
     settle_body(car, step, events);
     if (events.hit > 0) throw_sparks(events.hit, events.hit_place, events.hit_speed);
-    if (!is_own(racer)) return;
-    if (events.landed > 0) happened_.landed = std::max(-falling, 0.0f);
-    if (events.hit > 0) happened_.hit = events.hit;
+    Player* player = player_of(racer);
+    if (!player) return;
+    if (events.landed > 0) player->happened.landed = std::max(-falling, 0.0f);
+    if (events.hit > 0) player->happened.hit = events.hit;
 }
 
 /// Two cars that hit each other go back to that moment, and drive the rest of the step from there.
 void Race::meet(const Step& step) {
     if (const auto blow = collide(cars_, step)) {
         throw_sparks(blow->force, blow->place, blow->speed);
-        if (blow->one == 0 || blow->other == 0) happened_.bump = blow->force;
+        for (size_t n = 0; n < players_.size(); ++n)
+            if (size_t(blow->one) == n || size_t(blow->other) == n) players_[n].happened.bump = blow->force;
         const double left = (1 - blow->when) * step.time;
         if (left > kShortest) {
             Step rest(course_, left, step.clock);
@@ -142,10 +174,11 @@ void Race::measure(Racer& racer, const Step& step) {
         racer.times.lap += step.clock;
     }
     car.shaken = std::max(float(car.shaken - step.clock), 0.0f);
-    const Controls controls = car.computer ? Controls{} : controls_;
+    Player* player = player_of(racer);
+    const Controls controls = player ? player->controls : Controls{};
     const int gear = car.gear;
     run_engine(car, step, p.done ? 0 : controls.shift);
-    if (is_own(racer) && car.gear != gear && gear > 0) happened_.gear = car.gear > gear ? 1 : -1;
+    if (player && car.gear != gear && gear > 0) player->happened.gear = car.gear > gear ? 1 : -1;
     use_pedals(car, controls);
 
     const int rounds = measure_progress(car, step);
@@ -186,40 +219,44 @@ void Race::take_wheel(Racer& racer, const Step& step) {
     } else if (car.computer || options_.demo) {
         drive_by_computer(car, number, cars_, step, clock_, false);
     } else {
-        turn_wheel(car, controls_);
+        turn_wheel(car, player_of(racer)->controls);
     }
     steer(car, step);
 }
 
 /// The co-driver looks at the next bend that he knows of.
-void Race::listen() {
+void Race::listen(size_t n) {
+    Player& player = players_[n];
     const auto& notes = course_.notes();
-    const Note& next = notes[note_];
-    if (std::hypot(car().now.place.x - next.x, car().now.place.z - next.z) < 8000) {
-        happened_.note = next.turn;
-        note_ = (note_ + 1) % notes.size();
+    const Note& next = notes[player.note];
+    const Vec3 at = car(n).now.place;
+    if (std::hypot(at.x - next.x, at.z - next.z) < 8000) {
+        player.happened.note = next.turn;
+        player.note = (player.note + 1) % notes.size();
     }
 }
 
 void Race::new_sector(Racer& racer, int before) {
     Times& times = racer.times;
+    Player* player = player_of(racer);
     const size_t done = size_t((before % kSectors + kSectors) % kSectors);
     times.sectors[done] = times.lap;
     const size_t sector = size_t(racer.car.progress.sectors);
     if (racer.car.progress.place == 1) {
         if (first_.size() <= sector) first_.resize(sector + 1);
         first_[sector] = times.total;
-    } else if (is_own(racer) && racers_.size() > 1 && sector < first_.size()) {
-        happened_.gap = times.total - first_[sector];
+    } else if (player && racers_.size() > 1 && sector < first_.size()) {
+        player->happened.gap = times.total - first_[sector];
     }
-    if (!is_own(racer)) return;
-    happened_.sector = int(done);
+    if (!player) return;
+    player->happened.sector = int(done);
+    if (players_.size() > 1) return;             // the rest is for one alone
     const size_t all = drive_.sectors.size();
     drive_.sectors.push_back(times.total);
     if (options_.laps == 0) {
-        if (records_.sectors[done] < kNoTime) happened_.gap = times.lap - records_.sectors[done];
+        if (records_.sectors[done] < kNoTime) player->happened.gap = times.lap - records_.sectors[done];
     } else if (ghost_ && all < ghost_->sectors.size()) {
-        happened_.gap = times.total - ghost_->sectors[all];
+        player->happened.gap = times.total - ghost_->sectors[all];
     }
 }
 
@@ -227,16 +264,16 @@ void Race::new_sector(Racer& racer, int before) {
 void Race::new_lap(Racer& racer, double late) {
     Times& times = racer.times;
     Progress& p = racer.car.progress;
-    const bool own = is_own(racer);
-    if (own) happened_.lap = true;
+    Player* player = player_of(racer);
+    if (player) player->happened.lap = true;
     times.laps.push_back(times.lap);
     if (times.lap < times.best_lap) {
         times.best_lap = times.lap;
-        if (own) happened_.best_lap = true;
-        if (own && times.lap < records_.lap) {
+        if (player) player->happened.best_lap = true;
+        if (player && times.lap < records_.lap) {
             records_.lap = times.lap;
             records_.sectors = times.sectors;
-            happened_.record_lap = true;
+            player->happened.record_lap = true;
         }
     }
     if (options_.laps == 0 || p.laps < options_.laps) {
@@ -248,14 +285,14 @@ void Race::new_lap(Racer& racer, double late) {
     times.total -= late;
     // The first ones roll out a little further than those behind them.
     racer.coast = racers_.size() > 1 ? 0.2 * double(int(racers_.size()) - p.place) : ghost_ && times.total < ghost_->total ? 0.2 : 0;
-    if (!own) return;
-    happened_.finished = true;
-    finished_at_ = clock_;
+    if (!player) return;
+    player->happened.finished = true;
+    player->finished_at = clock_;
     if (times.total < records_.total) {
         records_.total = times.total;
-        happened_.record_total = true;
+        player->happened.record_total = true;
     }
-    camera_.look(View::Beside);
+    player->camera.look(View::Beside);
 }
 
 /// What can be seen of the car.
@@ -293,9 +330,11 @@ void Race::show(Racer& racer, const Step& step) {
 
     pose.way = float(car.progress.distance / course_.line().length());
 
-    // The paint reflects the world going by, as the camera sees it.
+    // The paint reflects the world going by, as the camera of its driver sees it.
+    const Player* player = player_of(racer);
+    const CameraPose& camera = (player ? *player : players_.front()).camera.pose();
     const Vec3 way = m.place - car.before.place;
-    const Turned eye = turned(camera_.pose().pitch, camera_.pose().heading, camera_.pose().roll);
+    const Turned eye = turned(camera.pitch, camera.heading, camera.roll);
     const double much = (racer.in_tunnel ? 0.03 : 0.002) / 256;
     const auto scroll = [&](float& at, size_t axis) {
         at += float((way.x * eye[axis] + way.y * eye[3 + axis] + way.z * eye[6 + axis]) * much);
@@ -343,7 +382,7 @@ void Race::raise_dust(Racer& racer, const Step& step) {
         Puff puff;
         puff.number = ++made_;
         puff.kind = kind;
-        puff.with_car = is_own(racer) && camera_.view() == View::Behind;
+        puff.with_car = players_.size() == 1 && player_of(racer) && players_[0].camera.view() == View::Behind;
         const Vec3 wheel = puff.with_car ? garage_.models[size_t(racer.model)].hub[rear] : m.corner[size_t(rear)];
         puff.place = {wheel.x + x, puff.with_car ? 0 : m.wheel[size_t(rear)].height, wheel.z + z};
         puffs.push_back(puff);

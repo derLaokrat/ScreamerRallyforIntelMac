@@ -64,24 +64,40 @@ static NSString *gameKey(NSEvent *event) {
 - (void)viewDidMoveToWindow {[super viewDidMoveToWindow];synchronizeGameDrawable(self);}
 - (void)layout {[super layout];synchronizeGameDrawable(self);}
 - (void)viewDidChangeBackingProperties {[super viewDidChangeBackingProperties];synchronizeGameDrawable(self);}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for(NSTrackingArea *area in [self.trackingAreas copy])[self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+// Over the picture, whose shape the screen may not have.
+- (NSPoint)placeOf:(NSEvent *)event {
+    const State &s=*((PreviewRenderer *)self.delegate)->state;
+    const NSPoint at=[self convertPoint:event.locationInWindow fromView:nil];const NSSize size=self.bounds.size;
+    if(!s.width || !s.height || size.width<=0 || size.height<=0)return NSMakePoint(-1,-1);
+    const double aspect=(double)s.width/(double)s.height,screen=size.width/size.height;
+    return NSMakePoint((at.x/size.width-.5)/std::min(1.,aspect/screen)+.5,(.5-at.y/size.height)/std::min(1.,screen/aspect)+.5);
+}
+- (void)mouseMoved:(NSEvent *)event {[(PreviewRenderer *)self.delegate pointAt:[self placeOf:event]];}
+- (void)mouseDragged:(NSEvent *)event {[self mouseMoved:event];}
+- (void)mouseDown:(NSEvent *)event {[(PreviewRenderer *)self.delegate clickAt:[self placeOf:event]];}
 - (void)keyDown:(NSEvent *)event {
     PreviewRenderer *r=(PreviewRenderer *)self.delegate;
     if(event.modifierFlags&NSEventModifierFlagCommand){[super keyDown:event];return;}
-    r->state->inputFocused=true;
+    [NSCursor setHiddenUntilMouseMoves:YES];
     if(!event.isARepeat)[r setGameKey:gameKey(event) code:event.keyCode down:YES];
 }
 - (void)keyUp:(NSEvent *)event {
     PreviewRenderer *r=(PreviewRenderer *)self.delegate;
-    [r setGameKey:r->state->pressedCodes[@(event.keyCode)]?:gameKey(event) code:event.keyCode down:NO];
+    [r setGameKey:gameKey(event) code:event.keyCode down:NO];
 }
 - (void)flagsChanged:(NSEvent *)event {
     PreviewRenderer *r=(PreviewRenderer *)self.delegate;NSString *key=gameKey(event);
-    if(key)[r setGameKey:key code:event.keyCode down:r->state->pressedCodes[@(event.keyCode)]==nil];
+    if(key)[r setGameKey:key code:event.keyCode down:r->state->heldKeys[@(event.keyCode)]==nil];
 }
 @end
 
 @interface PreviewApp:NSObject<NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation> {
-    @public Places places;NSString *shader,*live,*input,*report,*import,*play;double duration;std::function<void(PreviewRenderer *)> prepare;
+    @public Places places;NSString *shader,*report,*import,*play;double duration;std::function<void(PreviewRenderer *)> prepare;
 }
 @property(nonatomic,strong)NSWindow *window;
 @property(nonatomic,strong)PreviewRenderer *renderer;       // nil until there is a game to show
@@ -96,7 +112,7 @@ static NSString *gameKey(NSEvent *event) {
 }
 - (void)changeLanguage:(NSMenuItem *)item {
     RaceHud::german=item.tag==1;keepLanguage(places,RaceHud::german);
-    [self installMenus];[self.renderer publishInput];
+    [self installMenus];
     if(self.renderer && self.renderer->state->game)self.renderer->state->game->refresh();
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -156,7 +172,7 @@ static NSString *gameKey(NSEvent *event) {
     [self.window center];[self.window makeKeyAndOrderFront:nil];
     if(@available(macOS 14.0,*))[NSApp activate];else [NSApp activateIgnoringOtherApps:YES];
     if(duration>0)[NSTimer scheduledTimerWithTimeInterval:duration repeats:NO block:^(NSTimer *timer){(void)timer;[NSApp terminate:nil];}];
-    if(live || play || places.content){
+    if(play || places.content){
         // The window is up before the graphics card has read its programs.
         dispatch_async(dispatch_get_main_queue(),^{[self beginGame];});
         return;
@@ -172,19 +188,16 @@ static NSString *gameKey(NSEvent *event) {
 }
 - (void)beginGame {
     try{
-        if(!live){
-            NSString *folder=notesFolder(places);
-            [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
-            driverNoteFile=[places.support stringByAppendingPathComponent:@"graphics-driver.txt"];
-            if(!report)report=[folder stringByAppendingPathComponent:@"performance.json"];
-            // Exact timers while the game runs, instead of saving energy.
-            static id playing=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"A race"];
-            (void)playing;
-        }
+        NSString *notes=[places.support stringByAppendingPathComponent:@"Notes"];
+        [NSFileManager.defaultManager createDirectoryAtPath:notes withIntermediateDirectories:YES attributes:nil error:nil];
+        driverNoteFile=[places.support stringByAppendingPathComponent:@"graphics-driver.txt"];
+        if(!report)report=[notes stringByAppendingPathComponent:@"performance.json"];
+        // Exact timers while the game runs, instead of saving energy.
+        static id playing=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"A race"];
+        (void)playing;
         self.renderer=[[PreviewRenderer alloc] initWithShader:shader report:report];
         prepare(self.renderer);
         [self showView];
-        if(live){[self.renderer startLive:live input:input channel:nil];return;}
         if(NSString *library=play?:findLibrary(places)){[self playFrom:library];return;}
         // The first page stays until the courses and cars are ready.
         NSTask *task=libraryTask(places);
@@ -193,11 +206,11 @@ static NSString *gameKey(NSEvent *event) {
             PreviewApp *app=weakSelf;if(!app)return;
             NSString *library=findLibrary(app->places);
             if(library)[app playFrom:library];
-            else app.renderer->state->startupError=say(@"The courses and cars could not be prepared. Please check that there is enough room on the disk, and start the game again.",
+            else app.renderer->state->problem=say(@"The courses and cars could not be prepared. Please check that there is enough room on the disk, and start the game again.",
                 @"Die Strecken und Autos ließen sich nicht vorbereiten. Bitte prüfen, ob auf der Festplatte genug Platz ist, und das Spiel noch einmal starten.");
         });};
         NSError *error=nil;
-        if(![task launchAndReturnError:&error])self.renderer->state->startupError=error.localizedDescription;
+        if(![task launchAndReturnError:&error])self.renderer->state->problem=error.localizedDescription;
         self.preparing=task;
     }catch(const std::exception &error){
         fprintf(stderr,"Screamer Rally: %s\n",error.what());
@@ -209,50 +222,9 @@ static NSString *gameKey(NSEvent *event) {
     State &s=*self.renderer->state;
     s.library=library;s.game=makeGame(places,library);
     s.sound=[[GameSound alloc] initWithMixer:&s.game->mixer() disc:[places.content stringByAppendingPathComponent:@"game/cd/srally.cue"]];
-    __weak PreviewApp *weakSelf=self;
-    self.renderer.asked=^(rally::Game::Request request){
-        // Not while a picture is being made.
-        dispatch_async(dispatch_get_main_queue(),^{
-            if(request.what==rally::Game::Request::Quit)[NSApp terminate:nil];
-            else [weakSelf beginOriginal:request.mode];
-        });
-    };
+    // Not while a picture is being made.
+    self.renderer.farewell=^{dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});};
     if(self.window.keyWindow)[s.sound run:YES];
-}
-// ---- a mode that only the original has
-- (void)beginOriginal:(int)mode {
-    State &s=*self.renderer->state;
-    if(s.original)return;
-    Session session=makeSession(places);
-    LiveChannel *channel=nil;
-    if(session.task){
-        channel=[[LiveChannel alloc] initOnQueue:messageQueue() received:nil];
-        if(channel.path)session.task.arguments=[session.task.arguments arrayByAddingObjectsFromArray:@[@"--channel",channel.path]];
-        __weak PreviewApp *weakSelf=self;
-        session.task.terminationHandler=^(NSTask *task){dispatch_async(dispatch_get_main_queue(),^{[weakSelf originalEnded:task];});};
-        NSError *error=nil;
-        if(![session.task launchAndReturnError:&error])session.problem=error.localizedDescription;
-    }
-    if(session.problem){[self say:session.problem];return;}
-    [s.sound run:NO];[self.renderer letGo];
-    s.original=true;s.leaving=s.entered=false;s.wanted=mode;s.pressedAt=0;
-    {std::lock_guard<std::mutex> guard(s.liveLock);s.liveFrames.clear();}
-    s.sessionTask=session.task;s.sessionLog=session.log;
-    [self.renderer startLive:[session.folder stringByAppendingPathComponent:@"state.json"] input:[session.folder stringByAppendingPathComponent:@"input.json"] channel:channel];
-}
-- (void)originalEnded:(NSTask *)task {
-    if(!self.renderer)return;
-    State &s=*self.renderer->state;
-    if(!s.original || s.sessionTask!=task || s.sessionStopping)return;
-    const bool good=s.leaving || (task.terminationReason==NSTaskTerminationReasonExit && task.terminationStatus==0);
-    [self.renderer letGo];[self.renderer endLive];
-    s.original=s.leaving=false;s.wanted=-1;s.game->come_back();
-    if(self.window.keyWindow)[s.sound run:YES];
-    if(!good)[self say:say(@"The race stopped unexpectedly. Please try again.",@"Das Rennen wurde unerwartet beendet. Bitte noch einmal versuchen.")];
-}
-- (void)say:(NSString *)text {
-    NSAlert *alert=[NSAlert new];alert.messageText=applicationTitle();alert.informativeText=text;
-    [alert beginSheetModalForWindow:self.window completionHandler:nil];
 }
 - (void)showView {
     State &s=*self.renderer->state;
@@ -274,7 +246,7 @@ static NSString *gameKey(NSEvent *event) {
     synchronizeGameDrawable(view);
     if(@available(macOS 14.0,*))self.displayDriver=[[MetalDisplayDriver alloc] initWithView:view renderer:self.renderer];
     if(!self.displayDriver)view.paused=NO;
-    if(self.window.keyWindow){[self.renderer setForeground:YES];s.inputFocused=true;}
+    if(self.window.keyWindow)[self.renderer setForeground:YES];
 }
 - (void)synchronizeWindow {
     if([self.window.contentView isKindOfClass:MTKView.class])synchronizeGameDrawable((MTKView *)self.window.contentView);
@@ -286,22 +258,21 @@ static NSString *gameKey(NSEvent *event) {
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {(void)app;return YES;}
 - (void)windowDidBecomeKey:(NSNotification *)note {
     (void)note;if(!self.renderer)return;
-    [self.renderer setForeground:YES];self.renderer->state->inputFocused=true;[self.renderer publishInput];
-    if(!self.renderer->state->original)[self.renderer->state->sound run:YES];
+    [self.renderer setForeground:YES];[self.renderer->state->sound run:YES];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
     (void)note;if(!self.renderer)return;
-    [self.renderer setForeground:NO];[self.renderer releaseInput];[self.renderer->state->sound run:NO];
+    [self.renderer setForeground:NO];[self.renderer letGo];[self.renderer->state->sound run:NO];
 }
-- (void)windowWillClose:(NSNotification *)note {(void)note;[self.renderer setForeground:NO];[self.renderer releaseInput];}
+- (void)windowWillClose:(NSNotification *)note {(void)note;[self.renderer setForeground:NO];[self.renderer letGo];}
 - (void)applicationDidBecomeActive:(NSNotification *)note {(void)note;if(self.window.keyWindow)[self.renderer setForeground:YES];}
-- (void)applicationDidResignActive:(NSNotification *)note {(void)note;[self.renderer setForeground:NO];[self.renderer releaseInput];}
+- (void)applicationDidResignActive:(NSNotification *)note {(void)note;[self.renderer setForeground:NO];[self.renderer letGo];}
 - (void)applicationWillTerminate:(NSNotification *)note {
     (void)note;
     if([self.window.contentView isKindOfClass:ImportView.class])[(ImportView *)self.window.contentView cancel];
     if(self.preparing.running)[self.preparing terminate];
     if(!self.renderer)return;
     if(@available(macOS 14.0,*))[(MetalDisplayDriver *)self.displayDriver stop];
-    [self.renderer setForeground:NO];[self.renderer stopSession];[self.renderer writeMetrics:[self.renderer metrics]];
+    [self.renderer setForeground:NO];[self.renderer endGame];[self.renderer writeMetrics:[self.renderer metrics]];
 }
 @end

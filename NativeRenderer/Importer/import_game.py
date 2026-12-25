@@ -3,8 +3,9 @@
 """Copy the player's own Screamer Rally to where the app can use it.
 
 It takes the folder with the image of the CD (.cue and .img), or a game that is
-installed or unpacked, also inside another app. Nothing of it is run, and the
-player's files stay as they are. A copy appears only when it is complete.
+installed or unpacked, also inside another app. The app needs the courses, the
+cars and the music, and none of the programs. The player's files stay as they are.
+A copy appears only when it is complete.
 """
 import argparse
 import fcntl
@@ -20,18 +21,43 @@ import tempfile
 sys.dont_write_bytecode = True
 import disc
 
-# The one version that is known, and what of it nobody can do without.
+# The one version that is known, and everything that the app needs of it.
 KNOWN = {
-    'SR/START65H.EXE': '0785e38567c475f25663e4022ec125e447a799004e34efa59758b50cfd84901d',
-    'SR/STRT3FX.EXE': '9eac6e12ab309389bdda019cfa695bfbbc791fbda1a4634464a444fce35165d1',
-    'SR/DOS4GW.EXE': 'b8265123ac8a189637448618409ef3ecd2e9f3e1a47062c685a02240f688dec1',
-    'SR/GLIDE2X.OVL': '6981a7bd77445be7b360ca367af1e527927db396546db15b69803b16a67676a9',
-    'SR/GFX/GRAF2.DAT': '170a0f1b96c144c016b239966bf13a7dead197730e89a67d22b91ce5acad79cd',
+    'SR/DATA/GAME.DAT': '750fce438ceae61210f4963eebe0b822f0e195bed056a98eef929be98e33f750',
+    'SR/DATA/MAP1.DAT': 'f903a5bbc49e98c584328975f23cb169dba832099d44786eadaa18bc58461fa7',
+    'SR/DATA/MAP2.DAT': 'b6a9f9456acbcdbad926c18f07bdf6d0b6e452365bb7a14a7df04d526e113c20',
+    'SR/DATA/MAP3.DAT': '104f2d136693404f1249f37a982e83758f8985762f319067355ad8feed69870d',
+    'SR/DATA/MAP4.DAT': '8198a964f6b3bf597e13d896e798914cf3cd6ae461e4ed093e1eefb2828db52c',
+    'SR/DATA/MAP5.DAT': 'f8e1b5625c8770052b8b410967aa32d40c0d7d922fdf69451a0e9116137023fb',
+    'SR/DATA/MAP6.DAT': '5d3a80a22e1ad6d43ff38767a1d57fbc36b837d01d68da5bbe5ebe5bc2fd9295',
+    'SR/DATA/MAP7.DAT': '1b4969189bd47e9bc2a95f06c3b8a25abcbde86462b91765696a538caf41fed4',
+    'SR/GFX/CARS102.DAT': '4b9a8f94be230176b1a8ff783be62eca47d68ca1ae0fd7d17fe58075d82f0b3f',
+    'SR/GFX/CARS112.DAT': 'd99d15977d02878eb487f38514de2dc9eae90e9548e10b117bf434eadababf0b',
+    'SR/GFX/MAP12.DAT': 'a3aca5dfb7f7722bb9e04b734731fdb1c61968cc866a008bfb5fc7a0c86367e8',
+    'SR/GFX/MAP22.DAT': 'b0edcd601cb5ceff124f2ca3c274fdd6c193dca91f56f01ee87b2fda39a5deea',
+    'SR/GFX/MAP32.DAT': 'e26fbf0ddfa59e965e6113b90afa471b96229670dd0fd487cd7a17042a6d68e2',
+    'SR/GFX/MAP42.DAT': '4acb6c952e81abb69d8795228f9da2e798f738a96954e9421c021dc5e311ad49',
+    'SR/GFX/MAP52.DAT': '6d8ecf2d0e7828ae3c2a8279a06854caace338b2f453287478e23bd49c9cb64d',
+    'SR/GFX/MAP62.DAT': 'ee4b9897928e403be3e3bcb38e98ccf55ea66d3dba8f4555bfeb733d00888a29',
+    'SR/GFX/MAP72.DAT': 'dbd3db656b437a379b1c5529a91c6f2840d88594bd5ef5514e51bbc9b688ae08',
+    'SR/GFX/ENVP102.DAT': '572c2305ab89007f7bc83f7434fad02efd76ad85abed7a55c838ef169d971806',
+    'SR/GFX/ENVP112.DAT': '45731fcf8e73db44d29593efee5850016b9c64429e98f44b1c5f14c1f75190a8',
+    'SR/GFX/ENVP202.DAT': 'a04b1f4ad2f7c3ecb8993f09e2b04702fe277f8a1d260426de17c0461167bc38',
+    'SR/GFX/ENVP212.DAT': 'cf97aae0b8ba1db2bdc5cf914baa272dcc8cb126a3e7f9ef56d265cfc7ccf8b1',
+    'SR/GFX/ENVP302.DAT': '52a2d97e90550da5dbce42b023fa95461620eff1e1f1e747b0289cd2393e1df9',
+    'SR/GFX/ENVP312.DAT': '072757858fc8c36cf86a5cbdf5cd313238be4ac2909718b49743e1f2639e348c',
+    'SR/GFX/ENVP402.DAT': 'daddac5541858ad8048dca56162cc580e57ddaba12e12ca804f472fe84f25dd9',
+    'SR/GFX/ENVP412.DAT': '32f7c07bb3190d96e35821dde967573db141535178f987b5ea5bc0fda541561e',
+    'SR/GFX/ENVP502.DAT': '52a2d97e90550da5dbce42b023fa95461620eff1e1f1e747b0289cd2393e1df9',
+    'SR/GFX/ENVP512.DAT': '45731fcf8e73db44d29593efee5850016b9c64429e98f44b1c5f14c1f75190a8',
+    'SR/GFX/ENVP602.DAT': 'ac756da6ee209ea7ddad200e314d1c9b069378836e01442bafc72712e7d9ae5f',
+    'SR/GFX/ENVP612.DAT': '3930356602b909c9bdb8132fd869cfd578bd11f390a92aaa6cd3f4e89fa2b064',
+    'SR/GFX/ENVP702.DAT': 'b21ea517ce9c09eee59703f0753c334a2ac9467eddc1c868769cc8035c44dcbf',
+    'SR/GFX/ENVP712.DAT': 'b21ea517ce9c09eee59703f0753c334a2ac9467eddc1c868769cc8035c44dcbf',
     'cd/srally.img': 'd27bc54aee4627087fb06b631a80f96460b0f42ea04e1831423a3b9b340488d1',
 }
-CUE, IMAGE, PROGRAM = 'cd/srally.cue', 'cd/srally.img', 'SR/STRT3FX.EXE'
-FOLDERS = ('SR/GFX', 'SR/DATA', 'SR/TABS', 'SR/CONFIG')
-MOST_FILES, MOST_BYTES, MOST_FOLDERS = 5000, 4 * 1024**3, 1200
+CUE, IMAGE, SIGN = 'cd/srally.cue', 'cd/srally.img', 'SR/DATA/GAME.DAT'
+MOST_FOLDERS = 1200
 
 GERMAN = {
     'There is nothing at this place.': 'Dort liegt nichts.',
@@ -79,7 +105,7 @@ def inside(root, name):
 
 def has_game(folder):
     try:
-        return inside(folder, PROGRAM).is_file()
+        return inside(folder, SIGN).is_file()
     except (OSError, Refused):
         return False
 
@@ -115,43 +141,24 @@ def installed(source):
     raise Refused('No Screamer Rally was found there. Choose the folder with the image of the CD, or the game itself.')
 
 
-def files_of(root):
-    files, total = [], 0
-    for path in sorted(entry for folder in ('SR', 'cd') for entry in inside(root, folder).rglob('*')):
-        if path.is_symlink() or not (path.is_file() or path.is_dir()):
-            raise Refused('A link instead of a file: ', path.name)
-        if path.is_file():
-            files.append(path)
-            total += path.stat().st_size
-        if len(files) > MOST_FILES or total > MOST_BYTES:
-            raise Refused('The folder is too large. Choose the game itself.')
-    return files
+def copy(root, game):
+    """Under the names that the app uses, whatever the case of the letters was before."""
+    if image_of(inside(root, CUE)) != inside(root, IMAGE):
+        raise Refused('The .cue file does not belong to an image beside it.')
+    for name in (*KNOWN, CUE):
+        target = game / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(inside(root, name), target)
+    # The sheet has to name the image as it is called now.
+    sheet = (game / CUE).read_text(encoding='utf-8-sig', errors='replace')
+    (game / CUE).write_text(re.sub(r'(?im)^(\s*FILE\s+)"[^"]+"', lambda found: f'{found[1]}"{Path(IMAGE).name}"', sheet), encoding='utf-8')
 
 
 def check(root):
     """The version that is known, and all of it."""
     for name, expected in KNOWN.items():
-        if digest(inside(root, name)) != expected:
+        if digest(root / name) != expected:
             raise Refused('This is another version of the game, or it is damaged: ', name)
-    for name in FOLDERS:
-        if not any(inside(root, name).iterdir()):
-            raise Refused('Something is missing: ', name)
-
-
-def copy(root, game):
-    """Under the names that the app uses, whatever the case of the letters was before."""
-    if image_of(inside(root, CUE)) != inside(root, IMAGE):
-        raise Refused('The .cue file does not belong to an image beside it.')
-    names = {inside(root, name): name for name in (*KNOWN, CUE)}
-    for path in files_of(root):
-        # The two folders first, in the way the app spells them.
-        parts = path.relative_to(root).parts
-        target = game / names.get(path, '/'.join(('SR' if parts[0].casefold() == 'sr' else 'cd', *parts[1:])))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, target)
-    # The sheet has to name the image as it is called now.
-    sheet = (game / CUE).read_text(encoding='utf-8-sig', errors='replace')
-    (game / CUE).write_text(re.sub(r'(?im)^(\s*FILE\s+)"[^"]+"', lambda found: f'{found[1]}"{Path(IMAGE).name}"', sheet), encoding='utf-8')
 
 
 def take_over(source, destination):
@@ -170,7 +177,7 @@ def take_over(source, destination):
             found = cd_image(source)
             if found:
                 root = work / 'installed'
-                disc.install(*found, root)
+                disc.unpack(*found, root, KNOWN)
             elif source.is_dir():
                 root = installed(source)
             else:

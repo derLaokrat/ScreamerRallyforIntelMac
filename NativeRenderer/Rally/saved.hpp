@@ -11,7 +11,7 @@
 
 namespace rally {
 
-enum class Kind { League = 0, Arcade = 1, TimeAttack = 2 };     // as the tables count them
+enum class Kind { League = 0, Arcade = 1, TimeAttack = 2, Duel = 3 };     // as the tables count them. A duel has none
 
 /// One line of a table of best times.
 struct BestTime {
@@ -32,10 +32,20 @@ class Saved {
     /// All or nothing: a power cut must not leave half of it.
     bool save(const std::string& path) const;
 
-    std::string name() const { return text(kName); }
-    void name(const std::string& letters);
+    /// `player`: 0 is the usual one, 1 the other one in a duel.
+    std::string name(int player = 0) const { return text(kName + 4 * player); }
+    void name(const std::string& letters, int player = 0);
+    /// Only for duels: the cars, and whether somebody changes gears by hand.
+    int32_t& duel_car(int player) { return number(0x13B050 + 4 * player); }
+    int32_t duel_car(int player) const { return number(0x13B050 + 4 * player); }
+    int32_t& by_hand(int player) { return number(0x13B048 + 4 * player); }
+    int32_t by_hand(int player) const { return number(0x13B048 + 4 * player); }
     /// The chosen course, as a place in the menu.
     int32_t& course() { return number(0x13B058); }
+    int32_t& league() { return number(0x13B05C); }
+    int leagues_open() const { return std::clamp(int(number(0x13B064)), 0, 3) + 1; }
+    /// Who wins a league gets the next one and another course, and for the last one the fifth car.
+    void win_league(int league);
     int courses_open() const { return std::clamp(int(number(0x13B060)), 0, kTracks - 3) + 3; }
     int32_t& setting(int which) { return number(0x13B074 + 4 * which); }
     int32_t setting(int which) const { return number(0x13B074 + 4 * which); }

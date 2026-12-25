@@ -60,17 +60,21 @@ Eye eye_of(const CameraPose& camera) {
     return eye;
 }
 
+std::string car_name(size_t number) { return number ? "car " + std::to_string(number) : "car"; }
+std::string shadow_name(size_t number) { return number ? "shadow " + std::to_string(number) : "shadow"; }
+
 Scene scene_of(const Race& race, bool mirror) {
     Scene scene;
+    for (size_t n = 0; n < race.players().size(); ++n) {
+        const Camera& camera = race.camera(n);
+        scene.sights.push_back({eye_of(camera.pose()), camera.view(), camera.cuts(), car_name(n), shadow_name(n)});
+    }
     const CameraPose& camera = race.camera().pose();
-    scene.eye = eye_of(camera);
-    scene.inside = race.camera().view() == View::Inside;
-    if (mirror && race.camera().view() != View::Beside) scene.mirror = eye_of(mirror_pose(race.car()));
-    for (const Racer& racer : race.racers()) {
-        const size_t number = size_t(&racer - race.racers().data());
-        const std::string which = std::to_string(number);
-        scene.things.push_back(car_thing(number ? "car " + which : kOwnCar, racer.model, race.garage().models[size_t(racer.model)], racer.pose));
-        scene.things.push_back(shadow_thing(number ? "shadow " + which : kOwnShadow, racer.pose, camera.place));
+    if (mirror && race.players().size() == 1 && race.camera().view() != View::Beside) scene.mirror = eye_of(mirror_pose(race.car()));
+    for (size_t n = 0; n < race.racers().size(); ++n) {
+        const Racer& racer = race.racers()[n];
+        scene.things.push_back(car_thing(car_name(n), racer.model, race.garage().models[size_t(racer.model)], racer.pose));
+        scene.things.push_back(shadow_thing(shadow_name(n), racer.pose, camera.place));
     }
     if (const Pose* ghost = race.ghost()) {
         const int number = race.ghost_model();

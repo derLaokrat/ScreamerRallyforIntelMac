@@ -15,8 +15,6 @@ NativeRenderer/Assets/Extracted/
 NativeRenderer/build/
 
 # Renderer capture/replay payloads belong under ignored Captures, not source.
-NativeRenderer/bridge/replay*.json
-!NativeRenderer/bridge/*-verification.json
 NativeRenderer/**/*.trace/
 NativeRenderer/Validation/*.png
 

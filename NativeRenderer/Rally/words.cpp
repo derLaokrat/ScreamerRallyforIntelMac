@@ -13,10 +13,10 @@ namespace {
 const std::map<std::string, std::string>& words() {
     static const std::map<std::string, std::string> all = {
         {"Alone against the clock", "Allein gegen die Uhr"}, {"Arcade opponents", "Konkurrenz in Arcade"},
-        {"Automatic", "Automatik"}, {"Back", "Zurück"}, {"Best lap", "Beste Runde"}, {"Best time", "Bestzeit"},
+        {"Automatic", "Automatik"}, {"Back", "Zurück"}, {"Better luck next time", "Nächstes Mal mehr Glück"}, {"Best lap", "Beste Runde"}, {"Best time", "Bestzeit"},
         {"Brakes", "Bremsen"}, {"Canada", "Kanada"}, {"Car", "Auto"}, {"Championship", "Meisterschaft"},
         {"Change", "Ändern"}, {"Change setup", "Abstimmung ändern"}, {"Choose", "Wählen"},
-        {"Congratulations!", "Glückwunsch!"}, {"Continue", "Weiter"}, {"Damage", "Schäden"},
+        {"Congratulations", "Glückwunsch"}, {"Congratulations!", "Glückwunsch!"}, {"Continue", "Weiter"}, {"Damage", "Schäden"},
         {"Difficulty", "Schwierigkeit"}, {"Dirt", "Erde"}, {"Done", "Fertig"}, {"Drive", "Antrieb"},
         {"Every distance", "Alle Distanzen"}, {"Exit", "Beenden"}, {"Exit Screamer Rally?", "Screamer Rally beenden?"},
         {"Finish", "Im Ziel"}, {"Four leagues, race after race", "Vier Ligen, Rennen für Rennen"},
@@ -24,15 +24,17 @@ const std::map<std::string, std::string>& words() {
         {"Front-wheel drive", "Frontantrieb"},
         {"Gearbox, laps, opponents, sound and high scores", "Getriebe, Runden, Konkurrenz, Musik und Bestzeiten"},
         {"Ghost car in time attack", "Geisterauto im Zeitfahren"}, {"Handling", "Fahrverhalten"},
-        {"High scores", "Bestzeiten"}, {"Italy", "Italien"}, {"Lap time", "Rundenzeit"}, {"Laps", "Runden"},
+        {"High scores", "Bestzeiten"}, {"Italy", "Italien"}, {"Lap time", "Rundenzeit"}, {"Laps", "Runden"}, {"League", "Liga"},
+        {"Leave", "Verlassen"}, {"Leave the league?", "Liga verlassen?"},
         {"Loading", "Lädt"}, {"Main menu", "Hauptmenü"}, {"Manual", "Manuell"},
         {"Multiplayer opponents", "Konkurrenz zu zweit"}, {"Music", "Musik"}, {"Name", "Name"},
-        {"New record", "Neuer Rekord"}, {"No", "Nein"}, {"Off", "Aus"}, {"On", "An"},
+        {"New record", "Neuer Rekord"}, {"Next race", "Nächstes Rennen"}, {"No", "Nein"}, {"Off", "Aus"}, {"On", "An"},
         {"One race against five opponents", "Ein Rennen gegen fünf andere Autos"}, {"Place", "Platz"}, {"Pro", "Schwer"},
-        {"Quit", "Beenden"}, {"Race again", "Noch einmal"}, {"Rear suspension", "Federung hinten"},
+        {"Quit", "Beenden"}, {"Race", "Rennen"}, {"Race again", "Noch einmal"}, {"Replay", "Wiederholung"}, {"Rear suspension", "Federung hinten"},
         {"Restart", "Neu starten"}, {"Result", "Ergebnis"}, {"Resume", "Weiter"}, {"Rookie", "Leicht"},
         {"Save", "Speichern"}, {"Scroll", "Blättern"}, {"Select", "Bestätigen"}, {"Settings", "Einstellungen"},
         {"Setup", "Abstimmung"}, {"Show", "Anzeigen"}, {"Snow", "Schnee"}, {"Stadium", "Stadion"},
+        {"Standings", "Zwischenstand"},
         {"Starting", "Startet"}, {"Surface", "Untergrund"}, {"Sweden", "Schweden"}, {"Take over", "Übernehmen"},
         {"Time attack", "Zeitfahren"}, {"Tire pressure", "Reifendruck"}, {"Tire type", "Reifenart"},
         {"Top speed", "Spitze"}, {"Total time", "Gesamtzeit"}, {"Track", "Strecke"}, {"Transmission", "Getriebe"},
@@ -58,6 +60,17 @@ std::string counted(const std::string& text) {
     };
     if (number(first) && (rest == "lap" || rest == "laps")) return first + (rest == "lap" ? " Runde" : " Runden");
     if (first == "Custom" && number(rest)) return "Eigene " + rest;
+    if (first == "League" && number(rest)) return "Liga " + rest;
+    if (first == "Race" && number(rest)) return "Rennen " + rest;
+    if (number(first) && (rest == "pt" || rest == "pts")) return first + " Pkt.";
+    if (text.ends_with(" wins")) return text.substr(0, text.size() - 5) + " gewinnt";
+    if (const size_t ahead = text.find(" ahead of "); ahead != std::string::npos) return text.substr(0, ahead) + " vor " + text.substr(ahead + 10);
+    if (text.starts_with("Best lap ")) return "Beste Runde " + text.substr(9);
+    // "race 1 of 4", "1 of 4 races"
+    if (const size_t of = text.find(" of "); of != std::string::npos) {
+        if (first == "race") return "Rennen " + text.substr(5, of - 5) + " von " + text.substr(of + 4);
+        if (text.ends_with(" races")) return text.substr(0, of) + " von " + text.substr(of + 4, text.size() - of - 10) + " Rennen";
+    }
     // "2nd of 6"
     if (std::isdigit(static_cast<unsigned char>(first[0])) && rest.starts_with("of ")) return first.substr(0, 1) + ". von " + rest.substr(3);
     return text;

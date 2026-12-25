@@ -4,16 +4,16 @@
 namespace rally {
 
 void take_places(std::span<Car* const> cars) {
-    for (Car* car : cars) {
-        if (car->progress.done) continue;
-        car->progress.place = int(std::count_if(cars.begin(), cars.end(), [&](const Car* other) {
-            return other->progress.done || car->progress.distance <= other->progress.distance;
-        }));
+    for (size_t n = 0; n < cars.size(); ++n) {
+        Progress& own = cars[n]->progress;
+        if (own.done) continue;
+        own.place = 1;
+        for (size_t k = 0; k < cars.size(); ++k) {
+            const Progress& other = cars[k]->progress;
+            // Side by side the first of the list is ahead.
+            if (k != n && (other.done || other.distance > own.distance || (other.distance == own.distance && k < n))) ++own.place;
+        }
     }
-    // Side by side the first of the grid is behind.
-    for (size_t n = 0; n < cars.size(); ++n)
-        for (size_t before = 0; before < n; ++before)
-            if (cars[n]->progress.place == cars[before]->progress.place) ++cars[n]->progress.place;
 }
 
 void hold_back(std::span<Car* const> cars, const Pace& pace, double race_clock) {
