@@ -65,6 +65,22 @@ def build(output):
     return binary
 
 
+def pack(binary, library):
+    """What a private pack can bring, beside the strict renderer: other letters, and pictures painted anew for one course alone."""
+    letters, pictures = binary.parent / 'RallyLetters', binary.parent / 'RallyWorldHD'
+    letters.mkdir()
+    pictures.mkdir()
+    for weight, name in ((600, 'STIXGeneral'), (700, 'STIXGeneralBol')):
+        shutil.copyfile(f'/System/Library/Fonts/Supplemental/{name}.otf', letters / f'{weight}.otf')
+    wanted = [t for t in json.loads((library / 'course-0/scene.json').read_text())['textures'] if min(t['width'], t['height']) >= 16]
+    for texture in wanted:
+        size, name = (8 * texture['width'], 8 * texture['height']), f'0-{texture["picture_sha256"]}'
+        authored.png(pictures / 'colors.png', *size, lambda x, y: (*((250, 240, 90) if (x // 24 + y // 24) % 2 else (40, 60, 190)), 255))
+        authored.png(pictures / f'{name}.mask.png', *size, lambda x, y: (*[255 * (max(abs(2 * x / size[0] - 1), abs(2 * y / size[1] - 1)) > .2)] * 3, 255))
+        subprocess.run(['sips', '-s', 'format', 'jpeg', str(pictures / 'colors.png'), '--out', str(pictures / f'{name}.jpg')], check=True, capture_output=True)
+    (pictures / 'colors.png').unlink()
+
+
 def problems(code, log, report):
     """What went wrong, as words."""
     if code:
@@ -140,6 +156,14 @@ def main():
         found.append('nobody asked for a name')
     failures += [f'name: {problem}' for problem in found]
     failures += [f'window: {problem}' for problem in window(binary, library, output, 25 if args.quick else 50)]
+    if not args.app:
+        pack(binary, library)
+        for name in ('main', 'wales'):
+            found, figures = picture(binary, library, output / 'packed', name, True)
+            if figures.get('letters') != 700 or name == 'wales' and not figures.get('course', {}).get('enlarged'):
+                found.append('the pack was not used')
+            print(f'== {name} with a pack: {", ".join(found) or "good"}', figures.get('letters'), (figures.get('course') or {}).get('enlarged'), flush=True)
+            failures += [f'{name} with a pack: {problem}' for problem in found]
     print('FAILED ' + '; '.join(failures) if failures else 'All pictures are there')
     return bool(failures)
 

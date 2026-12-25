@@ -653,6 +653,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     const auto course=s.flightTrack<0 && !s.shownRace?nullptr:s.shelf.last();
     if(course)m[@"course"]=@{@"track":@(course->track),@"load_ms":@(course->took),@"triangles":@(course->triangles),@"surfaces":@(course->batches.size()),
         @"pictures":@(course->pictures.size()),@"enlarged":@(course->enlarged),@"grains":@(course->grains.size())};
+    if(const RaceHudLetters *letters=raceHudLetters(700))m[@"letters"]=@(letters->weight);     // 0: those of the app
     m[@"problem"]=s.problem?:@"";
     m[@"library"]=@{@"cars_by_day":@(s.shelf.cars(false)),@"cars_by_night":@(s.shelf.cars(true)),@"enlarged_car_pictures":@(s.shelf.enlargedCars()),@"problem":@(s.shelf.problem().c_str())};
     m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"grains":@(s.looks[0].grains),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"tires_on_the_ground":@(s.looks[0].wheels),
