@@ -36,7 +36,7 @@ CASES = {
     'night': (AUTO + CLOCK + GO, None, True, '--light', 'night'), 'fog': (AUTO + CLOCK + GO, None, True, '--light', 'fog'),
     'bonnet': (AUTO + CLOCK + 'f2 ' + GO, None, True), 'cockpit-night': (AUTO + CLOCK + 'f1 ' + GO, None, True, '--light', 'night'),
     'mirror': (AUTO + ARCADE + 'm f3 ' + GO, None, True), 'beside': (AUTO + ARCADE + 'f9 ' + GO, None, True), 'free': (AUTO + 'enter ' * 4 + 'right enter ' + GO * 2, None, True),
-    'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'stadium-night': (AUTO + 'enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True, '--light', 'night'),
+    'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'wales': (AUTO + 'enter ' + 'right ' * 5 + 'enter ' * 4 + GO, None, True), 'stadium-night': (AUTO + 'enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True, '--light', 'night'),
     'arcade': (AUTO + ARCADE + GO, None, True), 'pause': (AUTO + ARCADE + 'm ' + GO + 'escape', 'pause', True), 'keys': (CLOCK + '. . +up . . +left . -left . . .', None, True),
     # A click on a card, two on a course, one on the car that is there already.
     'mouse': (AUTO + '@.135,.55 . @.246,.844 . @.246,.844 . @.145,.844 ' + GO, None, True),

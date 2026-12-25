@@ -48,6 +48,8 @@ static NSString *gameKey(NSEvent *event) {
         case 126:return @"up";case 125:return @"down";case 123:return @"left";case 124:return @"right";
         case 36:case 76:return @"enter";case 53:return @"escape";case 49:return @"space";case 48:return @"tab";case 51:return @"backspace";
         case 56:return @"lshift";case 60:return @"rshift";case 59:case 62:return @"ctrl";case 58:case 61:return @"alt";
+        // The gears of the second player, whatever the shift key of the first one makes of them.
+        case 18:return @"1";case 19:return @"2";
         case 122:return @"f1";case 120:return @"f2";case 99:return @"f3";case 118:return @"f4";case 96:return @"f5";case 97:return @"f6";
         case 98:return @"f7";case 100:return @"f8";case 101:return @"f9";case 109:return @"f10";case 103:return @"f11";case 111:return @"f12";
     }
@@ -57,7 +59,7 @@ static NSString *gameKey(NSEvent *event) {
 }
 @interface PreviewView:MTKView
 @end
-@implementation PreviewView
+@implementation PreviewView {double _rolled;}
 - (BOOL)acceptsFirstResponder {return YES;}
 - (void)setFrameSize:(NSSize)size {[super setFrameSize:size];synchronizeGameDrawable(self);}
 - (void)setBoundsSize:(NSSize)size {[super setBoundsSize:size];synchronizeGameDrawable(self);}
@@ -79,6 +81,11 @@ static NSString *gameKey(NSEvent *event) {
 }
 - (void)mouseMoved:(NSEvent *)event {[(PreviewRenderer *)self.delegate pointAt:[self placeOf:event]];}
 - (void)mouseDragged:(NSEvent *)event {[self mouseMoved:event];}
+- (void)scrollWheel:(NSEvent *)event {
+    _rolled+=event.scrollingDeltaY/(event.hasPreciseScrollingDeltas?40:1);
+    const int rows=(int)_rolled;_rolled-=rows;
+    if(rows)[(PreviewRenderer *)self.delegate roll:rows];
+}
 - (void)mouseDown:(NSEvent *)event {[(PreviewRenderer *)self.delegate clickAt:[self placeOf:event]];}
 - (void)keyDown:(NSEvent *)event {
     PreviewRenderer *r=(PreviewRenderer *)self.delegate;

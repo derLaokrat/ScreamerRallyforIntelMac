@@ -284,9 +284,12 @@ Values Menus::leagues_page() const {
 
 Values Menus::next_race_page() const {
     const TrackInfo& course = kTrackList[size_t(league_->race())];
-    Values v = titled(course.name, say(league_name() + ", race " + std::to_string(league_->race() + 1) + " of " + std::to_string(league_->rules().races)), course.number, false);
+    static constexpr const char* kLights[] = {"Day", "Night", "Fog"};
+    const Light light = league_->light();
+    Values v = titled(course.name, say(league_name() + ", race " + std::to_string(league_->race() + 1) + " of " + std::to_string(league_->rules().races)), course.number,
+                      light == Light::Night);
     v.screen = "league_race", v.course = true;
-    v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1}};
+    v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1}, {say("Conditions"), say(kLights[size_t(light)]), "", 0, -1}};
     if (asking_) v.dialog = MenuHud::Dialog{say("Leave the league?"), {say("Yes"), say("No")}, answer_};
     v.hints = {hint(kEnter, "Continue"), hint(kEscape, "Leave")};
     return v;

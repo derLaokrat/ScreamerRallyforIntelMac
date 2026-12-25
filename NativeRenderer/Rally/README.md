@@ -1,14 +1,15 @@
 # The game core
 
-Screamer Rally as a program of today: plain C++20 without a line for the Mac, without threads of its own, and without anything that emulates the computer of 1997. So far it knows all pages of the menus, arcade races against five opponents, the race against the clock and the free run.
+Screamer Rally as a program of today: plain C++20 without a line for the Mac, without threads of its own, and without anything that emulates the computer of 1997. It is the whole game: all pages, the championship, arcade races, the race against the clock, the free run, two players, and replays.
 
-Whoever uses it (`game.hpp`) hands in keys by their names and the time of the next picture. Back come the steps of the race until then, each a complete description of what there is to see, and the sound.
+Whoever uses it (`game.hpp`) hands in keys by their names, clicks by the number of the item on a page, and the time of the next picture. Back come the steps of the race until then, each a complete description of what there is to see, and the sound.
 
 | Files | What they hold |
 | --- | --- |
 | `game` | the pages, the races and the times from the first page to the end |
 | `menus`, `words` | what the pages say and where they lead, in English and German |
-| `race` | a race from the countdown to the finish, for one car or six: clocks, laps, sectors, records, the ghost |
+| `league` | the championship: its races, points and standings, and who drives at night or in fog |
+| `race` | a race from the countdown to the finish, for one car or six and for one player or two: clocks, laps, sectors, records, the ghost |
 | `car` | a car: its figures, its state, one step of its time |
 | `engine`, `tyres`, `body`, `walls` | what moves a car: drive and gears; grip and drift; springs, jumps and rolling over; walls and damage |
 | `contact` | cars that hit each other, somewhere in the middle of a step, and cars that stand in one another |
@@ -26,6 +27,8 @@ The formulas are those of 1997, function by function. The code is new: names ins
 
 Some oddities are part of how the game feels, so they are kept on purpose: springs that are pressed too far read into the next line of their table, and the dirt in the stadium has a roughness that no other ground has.
 
+The same keys always make the same race. A replay is therefore no recording of places: the race is driven once more, from the keys of every step.
+
 The game runs in the steps of the original, 30 ms of its clock each. One step is always known in advance, and the pictures in between are blended, never guessed.
 
 ## Measures
@@ -34,7 +37,7 @@ Lengths are counted in steps of 2.5 mm, 400 to the meter. Seen along -z, x point
 
 ## Data
 
-Nothing of the game is in here. Courses, cars and the three levels of difficulty come from the player's own copy, by way of the library (`Conditions/drive_files.py`), and the music from the player's CD. [The sounds](Sounds/CREDITS.md) are free recordings.
+Nothing of the game is in here. Courses, cars and the three levels of difficulty come from the player's own copy, by way of the library (`Importer/drive_files.py`), and the music from the player's CD. [The sounds](Sounds/CREDITS.md) are free recordings.
 
 `Sounds/make_sounds.py` and `Sounds/cut_engines.py` make the sounds from their sources. After a change, `shasum -a 256 *.wav > SHA256SUMS.txt` in that folder renews the list that the app and the audit go by.
 

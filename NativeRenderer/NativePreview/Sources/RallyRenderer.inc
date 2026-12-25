@@ -108,6 +108,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
 - (void)letGo;
 - (void)pointAt:(NSPoint)place;
 - (void)clickAt:(NSPoint)place;
+- (void)roll:(int)rows;
 - (void)setGameKey:(NSString *)key code:(unsigned short)code down:(BOOL)down;
 - (void)endGame;
 - (void)setForeground:(BOOL)active;
@@ -216,6 +217,13 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     if(!target || !s.game)return;
     if(target->item>=0)s.game->click(target->item);
     else {s.game->key(target->key,true);s.game->key(target->key,false);}
+}
+// The wheel: only for the one list that is longer than the screen.
+- (void)roll:(int)rows {
+    State &s=*state;
+    if(!s.game || s.moments.empty() || !s.moments.back().menu || s.moments.back().menu->screen!="scores")return;
+    const char *key=rows>0?"up":"down";
+    for(int n=std::min(abs(rows),5);n>0;n--){s.game->key(key,true);s.game->key(key,false);}
 }
 - (void)endGame {
     State &s=*state;[self letGo];

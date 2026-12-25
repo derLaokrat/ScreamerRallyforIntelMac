@@ -18,6 +18,7 @@ PUBLIC_ART = {
     'hinterland.png': '2d5e24d4e26425cbbc008f7812e2196e038308d0a279f14cd68c0673116a6661',
     'outdoors.png': 'f3ea93458ace6b600f167db7f23e00f9982e4303001156b2919bf75cffa8ab7b',
     'sky-arizona-day.jpg': '4c95a4116ada852b7125b7073f9a4753a9d494e5f7d1c9bfdff65ad01e6f9205',
+    'sky-arizona-night.jpg': 'f8226836e09dec5e03a7164c718358741f6f301da10523e8de59b1ba912ebbd1',
     'sky-canada-day.jpg': 'e152d2962b1e12973fe18912df75c75b63a6bfdf0acdc68aa9daf7cec1279945',
     'sky-canada-night.jpg': 'b2c28db01182b6ec28a774523290a0d7ea06487519d2bdbbcbb89ecbaf1bea0d',
     'sky-china-day.jpg': '7177e14d4e460367015277eb6e58807a9fadb2e8dad4cdd8c896528381319873',
