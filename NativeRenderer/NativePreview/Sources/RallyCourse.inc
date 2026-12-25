@@ -75,6 +75,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
         b.placements=placementFrames(j[@"transform_frames"]);
         const auto [level,total]=levelShare(b,mesh);
         b.ground=b.placements.empty() && level>.5*total;
+        b.open=!b.ground && !b.land && !b.doubleSided && !b.blend && b.alphaTest==0 && b.placements.empty();
         b.groundDetail=b.ground && !b.land && !b.alphaTest && b.texture>=0 && b.count>=24 && level>=8e6;
         course->triangles+=b.count/3;
         course->batches.push_back(std::move(b));

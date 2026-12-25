@@ -29,12 +29,12 @@ enum : uint32_t {
 static uint32_t carSurface(const Batch &b,int car) {return (b.reflects || b.overReflection?ReflectiveSurface:0u)|uint32_t(car+1);}
 
 struct Pipelines {
-    id<MTLRenderPipelineState> depthOnly,scenery,surface,land,tree;             // of a course
+    id<MTLRenderPipelineState> depthOnly,scenery,surface,land,tree,back;        // of a course
     id<MTLRenderPipelineState> car,mark,glass,clearDepth,sky,backdrop;          // on it and behind it
     std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
     id<MTLRenderPipelineState> resolve,page,window,letters,present;             // over the finished view
     id<MTLComputePipelineState> capture;
-    id<MTLDepthStencilState> solid,mixedDepth,behind,flat;
+    id<MTLDepthStencilState> solid,nearer,mixedDepth,behind,flat;
     id<MTLDepthStencilState> gear,sunk,clearSunk,decal,overReflection,besideReflection;
     id<MTLSamplerState> clamped,smooth,tiles,wrapped;
 };
@@ -83,7 +83,7 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
         return v;
     };
     // ---- a course
-    for(auto [state,name]:{std::pair(&p.scenery,@"pictureFragment"),std::pair(&p.surface,@"rallySurfaceFragment"),std::pair(&p.land,@"rallyLandFragment"),std::pair(&p.tree,@"rallyTreeFragment")}){
+    for(auto [state,name]:{std::pair(&p.scenery,@"pictureFragment"),std::pair(&p.surface,@"rallySurfaceFragment"),std::pair(&p.land,@"rallyLandFragment"),std::pair(&p.tree,@"rallyTreeFragment"),std::pair(&p.back,@"rallyBackFragment")}){
         auto d=start(@"courseVertex",name,true);d.vertexDescriptor=corners(false);*state=finish(d);
     }
     {auto d=start(@"courseVertex",nil,true);d.vertexDescriptor=corners(false);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.depthOnly=finish(d);}
@@ -126,7 +126,7 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
         return [device newDepthStencilStateWithDescriptor:d];
     };
     const auto near=MTLCompareFunctionLessEqual,any=MTLCompareFunctionAlways;
-    p.solid=depth(near,true,any,0xff,0xff);
+    p.solid=depth(near,true,any,0xff,0xff);p.nearer=depth(MTLCompareFunctionLess,true,any,0xff,0xff);
     p.mixedDepth=depth(near,false);p.behind=depth(near,false);p.flat=depth(any,false);
     // Anywhere but on the body of the same car. The name of a body in the lower
     // bits stays, since a test and the value it writes are one number.
@@ -252,7 +252,8 @@ struct Brush {
         if(d!=depth){[e setDepthStencilState:d];depth=d;}
         if(value!=reference){[e setStencilReferenceValue:value];reference=value;}
     }
-    void sides(bool both){if(both!=(cull==0)|| cull<0){cull=both?0:1;[e setCullMode:both?MTLCullModeNone:MTLCullModeBack];}}
+    void cullMode(MTLCullMode mode){if((int)mode!=cull){cull=(int)mode;[e setCullMode:mode];}}
+    void sides(bool both){cullMode(both?MTLCullModeNone:MTLCullModeBack);}
     void nearest(bool flat){if((int)flat!=clamp){clamp=flat;[e setDepthClipMode:flat?MTLDepthClipModeClamp:MTLDepthClipModeClip];}}
     void sample(id<MTLSamplerState> s){if(s!=sampler){[e setFragmentSamplerState:s atIndex:0];sampler=s;}}
     void mesh(id<MTLBuffer> v,id<MTLBuffer> normals){
@@ -337,6 +338,14 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         brush.sample(b.alphaTest?pipes.clamped:pipes.smooth);
         place(thing);triangles(b,course->indices);
     };
+    // From forty meters on, the inside of what stands there closes its open back.
+    auto drawBack=[&](const Batch &b){
+        const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,b.animation,look.clock);
+        brush.mesh(course->vertices,nil);brush.cullMode(MTLCullModeFront);brush.nearest(false);
+        brush.use(pipes.back);brush.test(pipes.nearer,SceneSurface);brush.sample(pipes.smooth);
+        [brush.e setFragmentTexture:number<0?white:course->pictures[(size_t)number] atIndex:0];
+        place({matrix_identity_float4x4,(float4){number>=0?1.f:0.f,0,0,0},(float4){40*256,0,0,0}});triangles(b,course->indices);
+    };
 
     // ---- cars and effects
     enum class Layer {Usual,Again,Gear,Sunk,OverReflection};
@@ -412,6 +421,10 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         // The depth of everything solid first. Then each pixel gets its grain once.
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,true);
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,false);
+        // A little behind the wall that may stand in the same place, with its own picture.
+        [brush.e setDepthBias:8 slopeScale:2 clamp:0];
+        for(const auto &b:course->batches)if(b.open)drawBack(b);
+        [brush.e setDepthBias:0 slopeScale:0 clamp:0];
         for(const auto &b:course->batches)if(b.alphaTest)drawCourse(b,false);
         // What is left is the sky.
         brush.use(pipes.sky);brush.test(pipes.behind,0);brush.sides(true);brush.nearest(false);

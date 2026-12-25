@@ -137,6 +137,17 @@ fragment float4 rallyTreeFragment(VertexOut v [[stage_in]],constant View &view [
     if(color.a*smoothstep(.20f,.52f,facing)<thing.look.y)discard_fragment();
     return float4(conditionsWorldRGB(color.rgb,v.viewDepth,view.conditions),1.f);
 }
+// A course is a stage: its houses and rocks have no back where nobody was ever to
+// look. The original showed only what is near. Now everything is there, and from
+// afar the inside of the front closes such a thing. Close by nothing changes, or a
+// wall behind the camera would hide the road.
+fragment float4 rallyBackFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]],
+                                  texture2d<float> picture [[texture(0)]],sampler sampling [[sampler(0)]]) {
+    if(v.viewDepth<thing.extra.x)discard_fragment();
+    float3 rgb=.82f*v.color.rgb;
+    if(thing.look.x>.5f)rgb*=picture.sample(sampling,v.uv).rgb;
+    return float4(conditionsWorldRGB(rgb,v.viewDepth,view.conditions),1.f);
+}
 // Covers the view at the greatest depth, for the stencil to cut out of.
 vertex float4 farthestVertex(uint id [[vertex_id]]) {return float4(id==1?3.f:-1.f,id==2?3.f:-1.f,1.f,1.f);}
 fragment float4 farthestFragment() {return float4(0.f);}

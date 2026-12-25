@@ -20,6 +20,7 @@ struct Batch {
     // ---- of a course
     bool land=false;                            // beyond the verges
     bool across=false;                          // a cut-out with another one across it, like the two pictures of a tree
+    bool open=false;                            // walls, roofs and rocks, which have no back
     bool ground=false;                          // faces up, so that a car can stand in it
     bool groundDetail=false;                    // a road or a meadow
     int grain=-1;                               // RallySurfaces.inc
