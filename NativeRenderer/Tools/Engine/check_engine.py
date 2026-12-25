@@ -98,6 +98,17 @@ def read_pair(api, when, known=None):
     return value, value ^ complement == 0xffffffff and (when != 'step' or info['stack'] == WAIT_STACK)
 
 
+def read_step(api, known=None):
+    """The next step, also of a Mac that is busy with something else for a moment."""
+    until = time.monotonic() + 2
+    while True:
+        try:
+            return read_pair(api, 'step', known)
+        except NotReady:
+            if time.monotonic() > until:
+                raise
+
+
 @contextmanager
 def running_engine(engine, extra_environment=()):
     """The connection to an engine that runs the authored program in place of the game."""
@@ -155,10 +166,10 @@ def stand_still(api):
             time.sleep(.01)
         api.hold(0)
         # No time is made up for: the next second has as many steps as any other.
-        read_pair(api, 'step', first)
-        began, value = time.monotonic(), read_pair(api, 'step')[0]
+        read_step(api, first)
+        began, value = time.monotonic(), read_step(api)[0]
         while time.monotonic() - began < 1:
-            last = read_pair(api, 'step')[0]
+            last = read_step(api)[0]
         paces.append((last - value) / (time.monotonic() - began))
     return wrong, paces
 
@@ -178,7 +189,7 @@ def knows_its_keys(api):
 def check(engine, reads, extra_environment=()):
     result = {'consistent': 0, 'torn': 0, 'not_ready': 0, 'next': 0, 'again': 0}
     with running_engine(engine, extra_environment) as api:
-        began, first = time.monotonic(), read_pair(api, 'step')[0]
+        began, first = time.monotonic(), read_step(api)[0]
         for _ in range(reads):
             try:
                 result['consistent' if read_pair(api, 'step')[1] else 'torn'] += 1
