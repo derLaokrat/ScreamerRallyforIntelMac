@@ -202,33 +202,54 @@ def effects(folder):
         mesh.model()
 
 
-def drive(folder, track):
-    """The same road for the wheels: straight on, with a wall on both sides."""
+def drive(folder, track, middle=None, line=None, half=3000):
+    """A road for the wheels along these points (x, z, heading), with a wall on both sides. Without points
+    it is the one that the pictures show: straight on, and for the computer out and back again."""
+    middle = middle or [(0, -1000 * row, 0.) for row in range(-8, 61)]
+    line = line or [(300, -1000 - 1800 * n, 0.) for n in range(31)] + [(-300, -55000 + 1800 * n, math.pi) for n in range(31)]
     road = drive_files.Road.__new__(drive_files.Road)
     road.triangles, road.bounds, road.pieces, road.borders, road.ways = [], [], {}, {}, {}
     cell = lambda x, z: (math.floor((x + drive_files.MIDDLE) / drive_files.CELL), math.floor((z + drive_files.MIDDLE) / drive_files.CELL))
-    for row in range(-8, 60):
-        z, begin = -row * 1000, len(road.triangles)
-        for corners in (((-3000, 0, z), (3000, 0, z), (3000, 0, z - 1000)), ((-3000, 0, z), (3000, 0, z - 1000), (-3000, 0, z - 1000))):
-            road.triangles.append((corners, row % 16 // 8, row + 8))
-            road.bounds.append((-3000, 3000, z - 1000, z))
-        for x in (-1, 0):
-            road.pieces.setdefault(cell(x, z - 500), []).append(range(begin, begin + 2))
-            road.ways.setdefault(cell(x, z - 500), []).append((0., 0, z - 500))
-            road.borders.setdefault(cell(x, z - 500), []).append((0., 2700 if x else -2700, z - 500))
-    # Out and back again on the same road.
-    places = [(300, -1000 - 1800 * n) for n in range(31)] + [(-300, -55000 + 1800 * n) for n in range(31)]
-    line = [(1, x, z, 0, (n + 1) % len(places), x, z, 0, x, z - (900 if n < 31 else -900), 0, 0, 0, 0) for n, (x, z) in enumerate(places)]
-    bends = [value for node, far in zip(line, drive_files.distances(line)) for value in (*node[5:7], *node[8:10], node[3], far)]
-    order, borders, ways, cells, grid = road.grid()
+    beside = lambda point, far: (round(point[0] + far * math.cos(point[2])), 0, round(point[1] + far * math.sin(point[2])))
+    for number, (a, b) in enumerate(zip(middle, middle[1:])):
+        begin = len(road.triangles)
+        right, left, right_too, left_too = beside(a, -half), beside(a, half), beside(b, -half), beside(b, half)
+        for corners in ((right, left, left_too), (right, left_too, right_too)):
+            road.triangles.append((corners, (number + 8) % 16 // 8, number))
+            across, along = [p[0] for p in corners], [p[2] for p in corners]
+            road.bounds.append((min(across), max(across), min(along), max(along)))
+        between = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, a[2] + math.remainder(b[2] - a[2], 2 * math.pi) / 2
+        road.pieces.setdefault(cell(*between[:2]), []).append(range(begin, begin + 2))
+        road.ways.setdefault(cell(*between[:2]), []).append((between[2], round(between[0]), round(between[1])))
+        for far in (-.9 * half, .9 * half):
+            x, _, z = beside(between, far)
+            road.borders.setdefault(cell(x, z), []).append((between[2], x, z))
+    ways = []
+    for number, (x, z, heading) in enumerate(line):
+        further = (number + 1) % len(line)
+        onward = math.dist((x, z), line[further][:2]) / 2
+        ways.append((1, x, z, 0, further, x, z, 0, round(x + onward * math.sin(heading)), round(z - onward * math.cos(heading)), 0, 0, 0, 0))
+    bends = [value for node, far in zip(ways, drive_files.distances(ways)) for value in (*node[5:7], *node[8:10], node[3], far)]
+    order, borders, directions, cells, grid = road.grid()
     faces = b''.join(struct.pack('<9f2i', *(p[axis] for axis in range(3) for p in corners), kind, piece) for corners, kind, piece in road.triangles)
     # Asphalt, and dirt that raises dust: grip on three kinds of tyres, roughness, dust, its spread, two sounds.
     kinds = struct.pack('<3f6i', 1.4, 1.3, 1.2, 0, 1, 63, 0, 1, 0) + struct.pack('<3f6i', 1.2, 1.6, 1.5, 2, 5, 63, 0, 3, 0)
     stands = b''.join(struct.pack('<6fif', x, 900, -4000 - 6000 * n, 0, 0, 0, 0, 0) for n, x in enumerate((1800, -1800) * 4))
     drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), (len(road.triangles), faces),
-                      (len(order), order.tobytes()), (len(borders) // 3, borders.tobytes()), (len(ways) // 3, ways.tobytes()), (len(cells) // 6, cells.tobytes()),
+                      (len(order), order.tobytes()), (len(borders) // 3, borders.tobytes()), (len(directions) // 3, directions.tobytes()), (len(cells) // 6, cells.tobytes()),
                       (len(grid), grid.tobytes()), (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),
                       (2, struct.pack('<2fi2fi', 0, -20000, 0, 0, -40000, 3)), (8, stands))
+
+
+def oval(points, straight=40000, radius=12000):
+    """Once around to the left, back to the first point: two straights and two half circles."""
+    around = 2 * straight + 2 * math.pi * radius
+    for n in range(points + 1):
+        way = n / points * around
+        half, way = divmod(way, around / 2) if n < points else (0, 0)
+        turn = max(way - straight, 0) / radius
+        x, z = radius - radius * math.cos(turn), -min(way, straight) - radius * math.sin(turn)
+        yield (x, z, turn) if half == 0 else (2 * radius - x, -straight - z, turn - math.pi)
 
 
 def garage(folder):

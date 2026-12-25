@@ -41,6 +41,7 @@ jobs:
           failed=()
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
           try check_units.py
+          try check_game.py
           try check_channel.py
           try check_spare_graphics.py
           try check_pictures.py --output "$RUNNER_TEMP/renderer/pictures"
@@ -88,6 +89,7 @@ jobs:
           failed=()
           try() { echo "::group::$1"; python3 "$@" || failed+=("$1"); echo "::endgroup::"; }
           try check_units.py
+          try check_game.py
           try check_channel.py
           try check_pictures.py --output "$RUNNER_TEMP/strict" --quick
           try check_pictures.py --output "$RUNNER_TEMP/finished" --app "$RUNNER_TEMP/intel-rally/Screamer Rally.app"

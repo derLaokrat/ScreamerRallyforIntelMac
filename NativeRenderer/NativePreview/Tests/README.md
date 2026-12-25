@@ -5,9 +5,10 @@ None of these checks needs a file of the game. `authored.py` makes a course, fiv
 | Check | Needs | What it does |
 | --- | --- | --- |
 | `check_units.py` | a C++ compiler | shapes of the cars, shade on the ground, playback between two steps, size of the view, measuring of pictures |
+| `check_game.py` | a C++ compiler | plays the [game core](../../Rally/README.md) on a made-up oval, with the computer's driver at the keys: a name, a race, a pause, a record, the ghost, the sounds, and all of it still there the next day |
 | `check_channel.py` | a Mac | sends messages of every size through the socket, in both directions, and measures how long they take |
 | `check_spare_graphics.py` | a Mac | after a crash inside a graphics driver the next start takes the integrated card, after any other crash it does not |
-| `check_pictures.py --output NEW_FOLDER` | a Mac with Metal | draws every page and every kind of race with the real renderer, then plays all of them in a window |
+| `check_pictures.py --output NEW_FOLDER` | a Mac with Metal | draws every page and every kind of race with the real renderer, plays the game itself by its keys, then shows all of it in a window |
 
 `check_pictures.py` builds the app strictly: `StrictMetal.mm` stops it as soon as a Metal encoder is given nothing where it expects something, which some drivers forgive and others do not. `--app` takes a finished app instead, `--quick` draws only a few pictures. Everything that belongs to a picture has to be loaded, no message may be misunderstood, and the graphics card must not report an error. In the window, every race has to be on the screen before its clock may start.
 

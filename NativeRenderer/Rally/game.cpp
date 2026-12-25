@@ -135,6 +135,7 @@ void Game::press_pause(Key key) {
     } else if (key == Key::Escape || (key == Key::Enter && choice_ == Resume)) {
         mixer_.click("back");
         phase_ = Phase::Driving;
+        step_at_ = std::max(step_at_, time_);
         mixer_.pause(false);
     } else if (key == Key::Enter && choice_ == Again) {
         const int laps = laps_;
@@ -283,7 +284,8 @@ void Game::advance(double time) {
         }
         return;
     }
-    if (fresh_) show(time);
+    // A race that waits stands at its last step, which lay ahead.
+    if (fresh_) show(race_ ? std::max(step_at_, time) : time);
 }
 
 // ---- what there is to see ---------------------------------------------------

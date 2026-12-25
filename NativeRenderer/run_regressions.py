@@ -16,8 +16,9 @@ def main():
     for folder in SUITES:
         print(f'== {folder}', flush=True)
         subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', str(ROOT / folder)], check=True, cwd=ROOT, env=environment)
-    print('== Units', flush=True)
-    subprocess.run([sys.executable, '-B', str(ROOT / 'NativePreview/Tests/check_units.py')], check=True, env=environment)
+    for name in ('units', 'game'):
+        print(f'== {name}', flush=True)
+        subprocess.run([sys.executable, '-B', str(ROOT / f'NativePreview/Tests/check_{name}.py')], check=True, env=environment)
 
 
 if __name__ == '__main__':
