@@ -42,8 +42,7 @@ struct Pose {
     float pitch = 0, heading = 0, roll = 0;
     float lean_pitch = 0, lean_roll = 0, lift = 0;   // the body on its springs
     float steer = 0;                                 // the front wheels, for the eye
-    float ground = 0, slope = 0, tilt = 0;           // the road below, for the shadow
-    std::array<float, kCorners> turn{}, bump{};      // how far a wheel has rolled, and how high it stands
+    std::array<float, kCorners> turn{}, rise{};      // how far a wheel has rolled, and how far the road lifts it
     std::array<float, kCorners> spin{};              // how far it has rolled in this step: more than half a turn, if need be
     uint32_t state = 0;                              // see State
     float scroll_x = 0, scroll_z = 0;                // of what the paint reflects
@@ -51,7 +50,7 @@ struct Pose {
 };
 /// Bits of Pose::state. The models of the cars know them.
 enum State : uint32_t {
-    kBraking = 0x200, kFrontBlurred = 0x400, kRearBlurred = 0x8000, kInTunnel = 0x80000,
+    kBraking = 0x200, kInTunnel = 0x80000,
     kTornFront = 0x800, kTornBack = 0x1000, kTornRight = 0x2000, kTornLeft = 0x4000,
 };
 
@@ -169,6 +168,7 @@ class Race {
     void new_lap(Racer& racer, double late);
     void take_wheel(Racer& racer, const Step& step);
     void listen(size_t player);
+    float rise(const Racer& racer, int corner) const;
     void show(Racer& racer, const Step& step);
     void throw_sparks(double force, Vec3 place, Vec3 speed);
     void fly(const Step& step);

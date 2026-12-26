@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The five cars, and what moves around them in a race: dust, shadows and marks.
+// The five cars, and the splinters that fly around them in a race.
 // A model is loaded once. A race only says where its cars are.
 
 struct Model {
@@ -134,22 +134,31 @@ static void joinGlass(std::vector<Batch> &batches,Mesh &mesh) {
     if(layers)for(auto &b:batches)if(b.blendMode==BlendMode::Alpha){b.layerBias=.5f;b.overReflection=true;}
 }
 
-// The barrel of a tire is a part of its own, apart from the wheel that turns.
-static void pairTires(std::vector<Batch> &batches,const std::vector<std::string> &names) {
+// A wheel is a rim with the side of its tire, which the model turns, and the tread
+// around both, which it only steers. Here the tread turns as well.
+static void findWheels(std::vector<Batch> &batches,const Mesh &mesh,const std::vector<std::string> &names) {
     static const std::map<std::string,std::string> pairs={{"fli","flx"},{"fri","frx"},{"rli","blx"},{"rri","brx"}};
     for(auto &b:batches){
-        const auto pair=pairs.find(names[(size_t)b.part]);
-        if(b.texture>=0 || b.blend || pair==pairs.end())continue;
-        const auto face=std::find(names.begin(),names.end(),pair->second);
-        // It begins at the axle and goes outward.
-        const float width=std::fabs(b.center.x)*2.f;
-        if(face!=names.end() && width>=20 && width<=160){b.treadFace=(int)(face-names.begin());b.treadWidth=width;}
+        const std::string &name=names[(size_t)b.part];
+        if(b.blend || b.reflects)continue;
+        if(const auto pair=pairs.find(name);pair!=pairs.end()){
+            const auto rim=std::find(names.begin(),names.end(),pair->second);
+            // It begins at the hub and goes outward.
+            const float width=fabsf(b.center.x)*2;
+            if(b.texture>=0 || rim==names.end() || width<20 || width>160)continue;
+            b.wheel=Wheel::Tire;b.width=width;b.part=(int)(rim-names.begin());
+        }else if(b.texture>=0 && std::any_of(pairs.begin(),pairs.end(),[&](const auto &pair){return pair.second==name;})){
+            b.wheel=Wheel::Rim;
+            // The game had a second picture for a fast one. World.metal blurs the first for every speed.
+            if(!b.frames.empty()){b.texture=b.frames.front();b.frames.clear();}
+            float nearest=INFINITY;
+            for(size_t n=b.first;n<(size_t)b.first+b.count;n++){
+                const auto &v=mesh.vertices.at(mesh.indices.at(n));const float away=hypotf(v.y,v.z);
+                if(away<nearest){nearest=away;b.axle={v.u,v.v};}
+            }
+            if(nearest>5)b.axle={.5f,.5f};          // a flat disc has no corner there
+        }
     }
-}
-// Only the turn about the axle counts, neither steering nor the springs.
-static float2 treadPhase(float4x4 tire,float4x4 face) {
-    const float2 phase={simd_dot(tire.columns[1].xyz,face.columns[1].xyz),simd_dot(tire.columns[2].xyz,face.columns[1].xyz)};
-    return simd_length_squared(phase)>.0001f?simd_normalize(phase):(float2){1,0};
 }
 
 // The private pack has the pictures of the cars eight times as large, as plain
@@ -186,11 +195,6 @@ static std::vector<id<MTLTexture>> carPictures(NSArray *items,NSString *folder,i
     return pictures;
 }
 
-// Small splinters fly just above the road, shadows lie on it.
-static float decalDepthBias(NSString *effect,BlendMode mode,float3 extent) {
-    return [effect isEqual:@"mark"] && mode==BlendMode::Opaque && simd_reduce_max(extent)<=32?384.f:16.f;
-}
-
 static std::shared_ptr<Model> finishModel(std::vector<Batch> batches,const Mesh &mesh,id<MTLDevice> device) {
     auto model=std::make_shared<Model>();
     model->vertices=meshBuffer(mesh.vertices,device);model->indices=meshBuffer(mesh.indices,device);model->normals=meshBuffer(mesh.normals,device);
@@ -199,8 +203,8 @@ static std::shared_ptr<Model> finishModel(std::vector<Batch> batches,const Mesh 
     return model;
 }
 
-// effect: mark or shadow. A car has none.
-static std::shared_ptr<Model> loadModel(NSString *folder,NSString *effect,id<MTLCommandQueue> queue,MTKTextureLoader *loader) {
+// A car, or one of the splinters from a wall.
+static std::shared_ptr<Model> loadModel(NSString *folder,bool splinter,id<MTLCommandQueue> queue,MTKTextureLoader *loader) {
     NSDictionary *about=jsonFile([folder stringByAppendingPathComponent:@"model.json"]);
     Mesh mesh=meshFromFolder(folder);
     NSArray *pictures=about[@"textures"];
@@ -217,29 +221,23 @@ static std::shared_ptr<Model> loadModel(NSString *folder,NSString *effect,id<MTL
         batches.push_back(std::move(b));
     }
     NSUInteger enlarged=0;
-    if(effect){
-        for(auto &b:batches){
-            float3 low={INFINITY,INFINITY,INFINITY},high=-low;
-            for(size_t n=b.first;n<(size_t)b.first+b.count;n++){const auto &v=mesh.vertices[mesh.indices[n]];low=simd_min(low,(float3){v.x,v.y,v.z});high=simd_max(high,(float3){v.x,v.y,v.z});}
-            b.doubleSided=true;
-            b.decalBias=decalDepthBias(effect,b.blendMode,high-low);
-            b.effect=[effect isEqual:@"shadow"] && b.blendMode==BlendMode::Alpha?PictureRole::Shadow:
-                     [effect isEqual:@"mark"] && b.blendMode==BlendMode::Opaque?PictureRole::Rubber:PictureRole::None;
-        }
+    if(splinter){
+        // It starts on the wall that it comes from, and has to be seen in front of it.
+        for(auto &b:batches){b.doubleSided=true;b.decalBias=384;if(!b.blend)b.effect=PictureRole::Rubber;}
     }else{
         joinGlass(batches,mesh);
         reshapeCar(batches,mesh,names,places,pictures,folder);
-        pairTires(batches,names);
+        findWheels(batches,mesh,names);
         for(auto &b:batches)if(b.blendMode==BlendMode::Modulate2x)b.effect=PictureRole::Beam;     // of the headlights
     }
     auto model=finishModel(std::move(batches),mesh,queue.device);
-    model->pictures=effect?libraryPictures(pictures,folder,queue.device,loader):carPictures(pictures,folder,queue,loader,&enlarged);
+    model->pictures=splinter?libraryPictures(pictures,folder,queue.device,loader):carPictures(pictures,folder,queue,loader,&enlarged);
     model->places=std::move(places);model->enlarged=enlarged;
     for(size_t n=0;n<model->batches.size();n++)if(model->batches[n].glass>=0)model->glass.push_back(n);
     return model;
 }
 
-// Shadows, splinters and beams of light. role says which batches these are.
+// Splinters and beams of light. role says which batches these are.
 static void refineEffects(Model &model,int track,id<MTLCommandQueue> queue,id<MTLLibrary> library,MTKTextureLoader *loader) {
     std::map<NSInteger,PictureRole> roles;
     for(const auto &b:model.batches){

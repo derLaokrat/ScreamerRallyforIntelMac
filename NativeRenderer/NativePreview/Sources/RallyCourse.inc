@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A course with everything that belongs to it: road, houses and trees, the land
 // around it, its sky by day and by night, what the cars reflect there, and the
-// dust, shadows and marks in its colors. It is loaded once and then complete.
+// dust and splinters in its colors. It is loaded once and then complete.
 
 // ---- the sky: a painting that goes around the course a few times
 struct Sky { id<MTLTexture> painting=nil;float horizon=.7f,turns=3; };
 struct SkyArt { NSString *file;float horizon,turns; };      // the row of the horizon, as a share of the height
 static SkyArt skyArt(int track,bool night) {
     static const SkyArt days[]={{@"sky-wales-day.jpg",.56f,3},{@"sky-sweden-day.jpg",.70f,3},{@"sky-china-day.jpg",.5926f,3},{@"sky-canada-day.jpg",.70f,3},
-        {@"sky-italy-day.jpg",.69f,3},{@"sky-arizona-day.jpg",.625f,3},{@"sky-stadium.jpg",.93f,5}};
+        {@"sky-italy-day.jpg",.69f,3},{@"sky-arizona-day.jpg",.625f,3},{@"sky-stadium.jpg",.72f,4}};
     static const SkyArt nights[]={{@"sky-wales-night.jpg",.56f,3},{@"sky-sweden-night.jpg",.70f,3},{@"sky-china-night.jpg",.5816f,3},{@"sky-canada-night.jpg",.70f,3},
-        {@"sky-italy-night.jpg",.69f,3},{@"sky-arizona-night.jpg",.625f,3},{@"sky-stadium.jpg",.93f,5}};
+        {@"sky-italy-night.jpg",.69f,3},{@"sky-arizona-night.jpg",.625f,3},{@"sky-stadium.jpg",.72f,4}};
     return (night?nights:days)[track];
 }
 
@@ -24,8 +24,9 @@ struct Course {
     std::vector<RallyGrain> grains;
     std::array<Sky,2> skies;                                    // by day, by night
     std::array<std::vector<id<MTLTexture>>,2> surroundings;     // what paint and windows reflect: outdoors first, then lamps and tunnels
-    std::map<std::string,std::shared_ptr<Model>> effects;
+    std::map<std::string,std::shared_ptr<Model>> effects;       // what else moves, by the names of the game
     std::vector<float3> line;                                   // along the road, once around
+    RallyArm::Ground solid;                                     // where no camera can be
     float3 middle={0,0,0};float reach=1;                        // and how far everything goes from there
     uint64_t triangles=0;NSUInteger enlarged=0;double took=0;
 };
@@ -110,9 +111,9 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
         b.land=[j[@"land"] isEqual:@YES];b.across=[j[@"across"] isEqual:@YES] && b.alphaTest>0 && b.texture>=0;
         b.placements=placementFrames(j[@"transform_frames"]);
         const auto [level,total]=levelShare(b,mesh);
-        b.ground=b.placements.empty() && level>.5*total;
-        b.open=!b.ground && !b.land && !b.doubleSided && !b.blend && b.alphaTest==0 && b.placements.empty();
-        b.groundDetail=b.ground && !b.land && !b.alphaTest && b.texture>=0 && b.count>=24 && level>=8e6;
+        const bool ground=b.placements.empty() && level>.5*total;
+        b.open=!ground && !b.land && !b.doubleSided && !b.blend && b.alphaTest==0 && b.placements.empty();
+        b.groundDetail=ground && !b.land && !b.alphaTest && b.texture>=0 && b.count>=24 && level>=8e6;
         course->triangles+=b.count/3;
         course->batches.push_back(std::move(b));
     }
@@ -124,6 +125,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     course->vertices=meshBuffer(mesh.vertices,device);course->indices=meshBuffer(mesh.indices,device);
     course->grains=rallyGrains(track,pictures,course->batches,loader);
     auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
+    auto solid=cameraGround(course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
     auto layers=surfaceLayers(course->batches,mesh);
 
     // ---- pictures: those of the library, enlarged where there is a pack, and refined
@@ -170,13 +172,11 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     }
     static const DustPictures dust=dustPictures(queue,loader);     // the same on all courses
     course->dust=dust;
-    static NSDictionary<NSString *,NSString *> *effects=@{@"aztri":@"mark",@"ashadow":@"shadow"};
-    for(NSString *name in effects){
-        auto model=loadModel([root stringByAppendingPathComponent:[NSString stringWithFormat:@"effects/%d/%@",track,name]],effects[name],queue,loader);
-        refineEffects(*model,track,queue,library,loader);
-        course->effects[name.UTF8String]=model;
-    }
+    auto splinter=loadModel([root stringByAppendingPathComponent:[NSString stringWithFormat:@"effects/%d/aztri",track]],true,queue,loader);
+    refineEffects(*splinter,track,queue,library,loader);
+    course->effects["aztri"]=splinter;
     rallyShade(course->grains,ground.get(),device);
+    course->solid=solid.get();
     course->layers=meshBuffer(layers.get(),device);
     course->took=(nowSeconds()-began)*1000;
     return course;
@@ -231,7 +231,7 @@ public:
             for(int n=0;n<5;n++)if(!content->cars[dark][(size_t)n]){
                 load([=]{
                     MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:with.device];
-                    auto car=loadModel([folder stringByAppendingPathComponent:[NSString stringWithFormat:@"cars/%d-%d",n,dark]],nil,with,loader);
+                    auto car=loadModel([folder stringByAppendingPathComponent:[NSString stringWithFormat:@"cars/%d-%d",n,dark]],false,with,loader);
                     refineEffects(*car,2,with,library,loader);
                     return car;
                 },[=](Content &shelf,std::shared_ptr<Model> car){shelf.cars[dark][(size_t)n]=car;});

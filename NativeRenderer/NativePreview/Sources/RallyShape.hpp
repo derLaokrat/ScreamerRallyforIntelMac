@@ -12,8 +12,8 @@
 #include <vector>
 
 // A slightly more real shape for the cars of Screamer Rally: turned tyres with
-// a recessed rim, wheel wells and arches, softer sheet metal, and spoilers with
-// some thickness. Everything is worked out from the original model when a race
+// a recessed rim, wheel wells and arches, straight sides, softer sheet metal, and
+// spoilers with some thickness. Everything is worked out from the original model when a race
 // is loaded, and every picture keeps its place on the car. Nothing here needs
 // the system, so that it can be looked at without a Mac.
 namespace RallyShape {
@@ -51,6 +51,7 @@ constexpr double pi=3.14159265358979323846;
 constexpr int fine=4;           // each edge of the bodywork becomes four
 constexpr int turned=40;        // sides of a tyre
 constexpr double soft=.29;      // 0 leaves the bodywork flat, about .5 follows its normals
+constexpr double stiffGlass=60,stiffMetal=1.5;     // of the sheets that make the sides
 constexpr double wheelIn=.875;  // the original tyres stand out of the wings
 constexpr double tyre=103;      // radius of the original wheel
 
@@ -61,6 +62,42 @@ inline double smooth(double t){t=std::clamp(t,0.,1.);return t*t*(3-2*t);}
 inline Point point(const Vec &p,double u,double v,double r,double g,double b){
     return {(float)p[0],(float)p[1],(float)p[2],(float)u,(float)v,(float)r,(float)g,(float)b,1};
 }
+
+// A smooth sheet through places that are only about right, as a thin plate of steel
+// would bend: x over y and z. The stiffer it is, the flatter it gets.
+class Sheet {
+public:
+    struct Pin { double y,z,x,hold; };
+    Sheet()=default;
+    Sheet(const std::vector<Pin> &pins,double stiff):pins(pins){
+        const size_t n=pins.size(),all=n+3;
+        std::vector<std::vector<double>> m(all,std::vector<double>(all+1,0));
+        for(size_t r=0;r<n;r++){
+            for(size_t c=0;c<n;c++)m[r][c]=bend(pins[r].y-pins[c].y,pins[r].z-pins[c].z);
+            m[r][r]+=stiff/pins[r].hold;
+            const double plane[3]={1,pins[r].y/scale,pins[r].z/scale};
+            for(size_t c=0;c<3;c++)m[r][n+c]=m[n+c][r]=plane[c];
+            m[r][all]=pins[r].x;
+        }
+        for(size_t c=0;c<all;c++){
+            size_t best=c;for(size_t r=c+1;r<all;r++)if(std::fabs(m[r][c])>std::fabs(m[best][c]))best=r;
+            std::swap(m[c],m[best]);
+            if(std::fabs(m[c][c])<1e-9){pull.clear();return;}
+            for(size_t r=0;r<all;r++)if(r!=c && m[r][c]!=0){const double k=m[r][c]/m[c][c];for(size_t d=c;d<=all;d++)m[r][d]-=k*m[c][d];}
+        }
+        for(size_t c=0;c<all;c++)pull.push_back(m[c][all]/m[c][c]);
+    }
+    explicit operator bool()const{return !pull.empty();}
+    double at(double y,double z)const{
+        const size_t n=pins.size();double x=pull[n]+pull[n+1]*y/scale+pull[n+2]*z/scale;
+        for(size_t k=0;k<n;k++)x+=pull[k]*bend(y-pins[k].y,z-pins[k].z);
+        return x;
+    }
+private:
+    static constexpr double scale=100;
+    static double bend(double y,double z){const double square=(y*y+z*z)/(scale*scale);return square>1e-12?square*std::log(square):0;}
+    std::vector<Pin> pins;std::vector<double> pull;
+};
 
 struct Piece {                  // new geometry before it is part of the mesh
     std::vector<Point> points;std::vector<float> normals;std::vector<uint32_t> indices;
@@ -82,16 +119,17 @@ public:
         loosePieces(body);
         body.clear();
         for(size_t n=0;n<batches.size();n++)if(!wheel(batches[n]) && name(batches[n])!="fai")body.push_back(n);
+        straighten(body);
         measure(body);
-        // The arches are read from the original flanks, so before they change.
-        for(int side:{1,-1})flanks[side>0]=flank(body,side);
         for(size_t n:body)if(loose.count(n))thicken(batches[n]);else soften(batches[n]);
+        for(int side:{1,-1})flanks[side>0]=flank(body,side);
         for(size_t n=0;n<batches.size();n++)if(name(batches[n]).back()=='x' && batches[n].image>=0)turnWheel(batches[n]);
         wells();
         return true;
     }
 
 private:
+    struct Side { std::set<Key> windows,flank;Sheet glass,metal; };
     struct Triangle { std::array<Point,3> corner; size_t batch; };
     struct Hit { double x,u,v;int alpha;size_t batch; };
     struct Edge { double angle,radius;Hit hit; };
@@ -146,6 +184,46 @@ private:
         }
     }
 
+    // Seen from the side, every line of the pictures is straight. From anywhere else
+    // it bent wherever two of the few large triangles met. So each side becomes two
+    // smooth sheets, a nearly flat one for its windows and one for the metal below.
+    enum class Kind { Other,Glass,Metal };
+    Kind kind(const Batch &b,const Vec &normal)const{
+        if(std::fabs(normal[0])<.45)return Kind::Other;
+        return b.glass?Kind::Glass:b.cutout && b.image>=0?Kind::Metal:Kind::Other;
+    }
+    static Vec facing(const Vec (&p)[3]){const Vec n=cross(p[1]-p[0],p[2]-p[0]);return n*(1/std::max(length(n),1e-9));}
+    void straighten(const std::vector<size_t> &body){
+        std::map<Key,Vec> place;
+        for(size_t n:body)if(!loose.count(n))triangles(batches[n],[&](const auto &t){
+            const Vec p[3]={at(mesh.points[t[0]]),at(mesh.points[t[1]]),at(mesh.points[t[2]])};
+            const Kind what=kind(batches[n],facing(p));if(what==Kind::Other)return;
+            Side &side=sides[p[0][0]+p[1][0]+p[2][0]>0];
+            for(int c=0;c<3;c++){const Key k=key(mesh.points[t[c]]);(what==Kind::Glass?side.windows:side.flank).insert(k);place[k]=p[c];}
+        });
+        std::map<Key,float> moved;
+        for(Side &side:sides){
+            std::vector<Sheet::Pin> pins;
+            for(const Key &k:side.windows){const Vec &p=place[k];pins.push_back({p[1],p[2],p[0],1});}
+            if(pins.size()>3)side.glass=Sheet(pins,stiffGlass);
+            if(side.glass)for(const Key &k:side.windows)moved[k]=(float)side.glass.at(place[k][1],place[k][2]);
+            pins.clear();
+            // The metal has to meet the windows where they are now.
+            for(const Key &k:side.flank){const auto now=moved.find(k);const Vec &p=place[k];pins.push_back({p[1],p[2],now==moved.end()?p[0]:now->second,now==moved.end()?1.:30.});}
+            if(pins.size()>3)side.metal=Sheet(pins,stiffMetal);
+            if(side.metal)for(const Key &k:side.flank)if(!moved.count(k))moved[k]=(float)side.metal.at(place[k][1],place[k][2]);
+        }
+        std::set<uint32_t> points;
+        for(size_t n:body)if(!loose.count(n))triangles(batches[n],[&](const auto &t){points.insert(t.begin(),t.end());});
+        for(uint32_t n:points)if(const auto now=moved.find(key(mesh.points[n]));now!=moved.end())mesh.points[n].x=now->second;
+        // The corners go by their new places from here on.
+        for(Side &side:sides)for(auto *corners:{&side.windows,&side.flank}){
+            std::set<Key> now;
+            for(const Key &k:*corners){Point p{};const Vec &old=place[k];p.x=moved.count(k)?moved[k]:(float)old[0];p.y=(float)old[1];p.z=(float)old[2];now.insert(key(p));}
+            *corners=std::move(now);
+        }
+    }
+
     // One normal per corner of the bodywork, and how far it may give way.
     void measure(const std::vector<size_t> &body){
         std::set<std::array<Key,3>> faces;
@@ -183,23 +261,59 @@ private:
         for(size_t n:body)if(name(batches[n])=="rauto")triangles(batches[n],[&](const auto &t){for(uint32_t i:t)give[key(mesh.points[i])]=0;});
     }
 
-    // Phong tessellation: new points move towards the planes of the corners.
+    // One triangle of the bodywork and where each of its points goes.
+    struct Face {
+        Vec p[3],n[3];double a[3];Key k[3];
+        Kind what=Kind::Other;const Side *side=nullptr;
+        using Weights=std::array<double,3>;
+
+        // Phong tessellation: points move towards the planes of the corners.
+        Vec soft(const Weights &w)const{
+            const Vec flat=p[0]*w[0]+p[1]*w[1]+p[2]*w[2];Vec push={0,0,0};
+            for(int c=0;c<3;c++)push=push-n[c]*(w[c]*dot(flat-p[c],n[c]));
+            return flat+push*(a[0]*w[0]+a[1]*w[1]+a[2]*w[2]);
+        }
+        Vec on(const Sheet &sheet,const Weights &w)const{
+            Vec flat=p[0]*w[0]+p[1]*w[1]+p[2]*w[2];
+            flat[0]=sheet.at(flat[1],flat[2]);
+            for(int c=0;c<3;c++)flat[0]+=w[c]*(p[c][0]-sheet.at(p[c][1],p[c][2]));
+            return flat;
+        }
+        Vec inside(const Weights &w)const{return what==Kind::Glass?on(side->glass,w):what==Kind::Metal?on(side->metal,w):soft(w);}
+        // Two triangles meet at an edge. Its corners alone decide how it runs.
+        Vec edge(int c,const Weights &w)const{
+            const Key &one=k[(c+1)%3],&two=k[(c+2)%3];
+            if(side->glass && side->windows.count(one) && side->windows.count(two))return on(side->glass,w);
+            if(side->metal && side->flank.count(one) && side->flank.count(two))return on(side->metal,w);
+            return soft(w);
+        }
+        Vec at(const Weights &w)const{
+            Vec q=inside(w);
+            for(int c=0;c<3;c++){
+                const double along=w[(c+1)%3]+w[(c+2)%3];if(along<1e-9)continue;
+                Weights beside;beside[c]=0;beside[(c+1)%3]=w[(c+1)%3]/along;beside[(c+2)%3]=w[(c+2)%3]/along;
+                q=q+(edge(c,beside)-inside(beside))*(along*along);
+            }
+            return q;
+        }
+    };
     void soften(Batch &b){
         Piece piece;
-        std::vector<std::array<double,3>> weight;std::map<std::pair<int,int>,uint32_t> place;
+        std::vector<Face::Weights> weight;std::map<std::pair<int,int>,uint32_t> place;
         for(int i=0;i<=fine;i++)for(int j=0;i+j<=fine;j++){place[{i,j}]=(uint32_t)weight.size();weight.push_back({1-(i+j)/(double)fine,i/(double)fine,j/(double)fine});}
         triangles(b,[&](const auto &t){
-            Vec p[3],n[3];double a[3];
+            Face face;
             for(int c=0;c<3;c++){
-                p[c]=at(mesh.points[t[c]]);const Key k=key(mesh.points[t[c]]);
-                auto normal=corner.find(k);n[c]=normal==corner.end()?Vec{0,0,0}:normal->second;
-                auto strength=give.find(k);a[c]=soft*(strength==give.end()?0:strength->second);
+                face.p[c]=at(mesh.points[t[c]]);face.k[c]=key(mesh.points[t[c]]);
+                auto normal=corner.find(face.k[c]);face.n[c]=normal==corner.end()?Vec{0,0,0}:normal->second;
+                auto strength=give.find(face.k[c]);face.a[c]=soft*(strength==give.end()?0:strength->second);
             }
+            face.side=&sides[face.p[0][0]+face.p[1][0]+face.p[2][0]>0];
+            face.what=kind(b,facing(face.p));
+            if((face.what==Kind::Glass && !face.side->glass) || (face.what==Kind::Metal && !face.side->metal))face.what=Kind::Other;
             const uint32_t base=(uint32_t)piece.points.size();
             for(const auto &w:weight){
-                const Vec flat=p[0]*w[0]+p[1]*w[1]+p[2]*w[2];Vec push={0,0,0};
-                for(int c=0;c<3;c++)push=push-n[c]*(w[c]*dot(flat-p[c],n[c]));
-                const Vec moved=flat+push*(a[0]*w[0]+a[1]*w[1]+a[2]*w[2]);
+                const Vec moved=face.at(w);
                 float mixed[9]={};float normal[3]={};
                 for(int c=0;c<3;c++){
                     const float *from=&mesh.points[t[c]].x;
@@ -207,6 +321,12 @@ private:
                     for(int d=0;d<3;d++)normal[d]+=(float)(w[c]*mesh.normals[t[c]*3+d]);
                 }
                 for(int d=0;d<3;d++)mixed[d]=(float)moved[d];
+                if(face.what==Kind::Glass){     // a flat window shows its surroundings without a bend
+                    const Sheet &sheet=face.side->glass;const double y=moved[1],z=moved[2];
+                    Vec out={1,(sheet.at(y-5,z)-sheet.at(y+5,z))/10,(sheet.at(y,z-5)-sheet.at(y,z+5))/10};
+                    out=out*((out[0]*normal[0]+out[1]*normal[1]+out[2]*normal[2]<0?-1:1)/length(out));
+                    for(int d=0;d<3;d++)normal[d]=(float)out[d];
+                }
                 Point q;std::memcpy(&q,mixed,sizeof q);
                 piece.points.push_back(q);piece.normals.insert(piece.normals.end(),normal,normal+3);
             }
@@ -336,6 +456,7 @@ private:
         bool found=false;
         for(const auto &f:flanks[side>0]){
             const auto &q=f.corner;
+            if(z<std::min({q[0].z,q[1].z,q[2].z})-1 || z>std::max({q[0].z,q[1].z,q[2].z})+1)continue;
             const double det=((double)q[1].y-q[2].y)*((double)q[0].z-q[2].z)+((double)q[2].z-q[1].z)*((double)q[0].y-q[2].y);
             if(std::fabs(det)<1e-6)continue;
             const double a=((q[1].y-q[2].y)*(z-q[2].z)+(q[2].z-q[1].z)*(y-q[2].y))/det,b=((q[2].y-q[0].y)*(z-q[2].z)+(q[0].z-q[2].z)*(y-q[2].y))/det,c=1-a-b;
@@ -408,6 +529,7 @@ private:
 
     Mesh &mesh;std::vector<Batch> &batches;const std::vector<Part> &parts;const std::vector<Image> &images;
     std::set<size_t> loose;
+    std::array<Side,2> sides;               // right, left
     std::map<Key,Vec> corner;std::map<Key,double> give;
     std::array<std::vector<Triangle>,2> flanks;
 };

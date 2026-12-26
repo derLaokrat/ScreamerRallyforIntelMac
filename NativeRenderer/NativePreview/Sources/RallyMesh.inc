@@ -8,6 +8,7 @@ static_assert(sizeof(Vertex)==36,"A vertex of the library has 36 bytes");
 enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multiply };
 
 // Triangles that are drawn together.
+enum class Wheel : uint8_t { None,Rim,Tire };        // a rim with the side of its tire, and the tread around both
 struct Batch {
     uint32_t first=0,count=0;
     NSInteger texture=-1;                       // the number of its picture, or none
@@ -21,7 +22,6 @@ struct Batch {
     bool land=false;                            // beyond the verges
     bool across=false;                          // a cut-out with another one across it, like the two pictures of a tree
     bool open=false;                            // walls, roofs and rocks, which have no back
-    bool ground=false;                          // faces up, so that a car can stand in it
     bool groundDetail=false;                    // a road or a meadow
     int grain=-1;                               // RallySurfaces.inc
     bool tiled=false;                           // a surface of the hall, which repeats its picture
@@ -34,7 +34,7 @@ struct Batch {
     bool overReflection=false;                  // the paint of a window that has a reflection of its own
     bool combinedGlass=false;                   // the windows draw this one along
     int glass=-1;                               // the batch with the reflection of this window
-    int treadFace=-1;float treadWidth=0;        // a tire, and the part that turns with it
+    Wheel wheel=Wheel::None;float2 axle={0,0};float width=0;        // where the axle is in the picture of a rim, and how wide a tire is
     float decalBias=0,layerBias=0;              // lies on the ground, or in front of what it touches
     PictureRole effect=PictureRole::None;
 };
@@ -224,8 +224,10 @@ static id<MTLTexture> rallyArt(NSString *name,MTKTextureLoader *loader) {
             return item.second;
         }
     }
-    NSString *folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyArt"];
-    id<MTLTexture> art=pictureFile([folder stringByAppendingPathComponent:name],loader);
+    // Whoever has pictures of his own in the app (RallyScenery.inc) can have paintings there, too.
+    NSString *resources=NSBundle.mainBundle.resourcePath,*own=[resources stringByAppendingPathComponent:[@"RallyWorldHD" stringByAppendingPathComponent:name]];
+    const bool replaced=[NSFileManager.defaultManager fileExistsAtPath:own];
+    id<MTLTexture> art=pictureFile(replaced?own:[resources stringByAppendingPathComponent:[@"RallyArt" stringByAppendingPathComponent:name]],loader);
     if(!art)return nil;
     std::lock_guard<std::mutex> lock(guard);
     recent.emplace_back(key,art);

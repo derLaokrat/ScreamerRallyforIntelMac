@@ -13,7 +13,7 @@ struct Part {
 };
 struct Pose {
     int car=-1;             // which of the five cars, or
-    std::string effect;     // the name of a model from the course: a shadow, a splinter
+    std::string effect;     // the name of a model from the course: a splinter
     float3 position={0,0,0};
     simd::quatf rotation;
     float2 reflectionScroll={0,0};

@@ -26,6 +26,7 @@ struct State {
     Conditions::Light shownLight=Conditions::Light::Day;            // in the last picture of a race
     // Whether the labelled cars can be seen: the card counts, four rooms for the pictures on their way, and the labels follow.
     id<MTLBuffer> sight=nil;NSUInteger sightRoom=0;std::array<bool,2> inSight={};std::array<float,2> labelled={};double labelledAt=0;
+    std::array<RallyArm::Arm,2> arms;                           // what the cameras behind the cars hang on
     SceneScale sceneScale;
     NSUInteger width=0,height=0;bool fullScreen=false;double fixedTime=-1;
     std::deque<std::string> script;std::string scriptKey;double scriptAt=0,steadyTime=-1;       // keys that a test presses, and a clock of its own
@@ -376,7 +377,21 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         };
         s.shownLight=light;s.dust.next();
         s.sightRoom=(s.sightRoom+1)%4;memset((char *)s.sight.contents+32*s.sightRoom,0,32);
-        const ViewCamera main=between(a.main,b.main,moment.pose.main),rear=between(a.rear,b.rear,moment.pose.rear);
+        // Where the ground beside the road is higher than the camera behind a car, it gets out of the way.
+        auto hung=[&](ViewCamera camera,size_t n,int mode){
+            if(mode!=(int)rally::View::Behind && mode!=(int)rally::View::Near)return camera;
+            const auto car=std::find_if(actors.begin(),actors.end(),[&](const Actor &actor){return actor.car>=0 && *actor.name==moment.followed[n];});
+            if(car==actors.end())return camera;
+            const float4 at=car->place.columns[3];
+            const RallyGround::Corner place={at.x,at.y,at.z},eye={camera.eye.x,camera.eye.y,camera.eye.z};
+            const auto placed=RallyArm::place(s.arms[n].follow(course->solid,place,eye,shown,moment.cuts[n]),place,eye);
+            const float c=std::cos(placed.down),d=std::sin(placed.down);
+            camera.eye={placed.eye.x,placed.eye.y,placed.eye.z};
+            camera.rotation=simd_mul(simd_matrix_from_rows((float3){1,0,0},(float3){0,c,-d},(float3){0,d,c}),camera.rotation);
+            return camera;
+        };
+        const ViewCamera main=hung(between(a.main,b.main,moment.pose.main),0,moment.cameraMode),
+                         rear=hung(between(a.rear,b.rear,moment.pose.rear),1,moment.split?moment.rearMode:-1);
         if(moment.split){
             divider=floor(height/2);
             const double half=round(divider*viewHeight/height);
@@ -656,7 +671,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     if(const RaceHudLetters *letters=raceHudLetters(700))m[@"letters"]=@(letters->weight);     // 0: those of the app
     m[@"problem"]=s.problem?:@"";
     m[@"library"]=@{@"cars_by_day":@(s.shelf.cars(false)),@"cars_by_night":@(s.shelf.cars(true)),@"enlarged_car_pictures":@(s.shelf.enlargedCars()),@"problem":@(s.shelf.problem().c_str())};
-    m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"grains":@(s.looks[0].grains),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"tires_on_the_ground":@(s.looks[0].wheels),
+    m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"grains":@(s.looks[0].grains),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"shadows":@(s.looks[0].shades),
         @"reflections":@(s.looks[0].reflected),@"mirror":@(s.mirrorShown),@"split":@(s.splitShown),@"instrument_parts":@(s.race.parts),@"page_parts":@(s.pages.parts)};
     if(!s.moments.empty()){
         const Moment &last=s.moments.back();

@@ -206,16 +206,11 @@ def car(folder, number, night):
     mesh.model(parts(), [name for name, _ in PARTS])
 
 
-def effects(folder):
-    for name in ('aztri', 'ashadow'):
-        mesh = Mesh(folder / name)
-        if 'shadow' in name:
-            mesh.quad([(-330, 6, 760), (330, 6, 760), (330, 6, -760), (-330, 6, -760)])
-            mesh.batch(0, part_slot=0, texture=mesh.texture('shadow', (64, 64), lambda x, y: (0, 0, 0, 130)), blend=True, blend_mode='alpha', source_material_type=288)
-        else:
-            mesh.quad([(-60, 4, 300), (60, 4, 300), (60, 4, -300), (-60, 4, -300)])
-            mesh.batch(0, part_slot=0, texture=mesh.texture('mark', (8, 8), lambda x, y: (40, 40, 40, 255)))
-        mesh.model()
+def splinter(folder):
+    mesh = Mesh(folder)
+    mesh.quad([(-14, 0, 12), (14, 0, 12), (14, 0, -12), (-14, 0, -12)])
+    mesh.batch(0, part_slot=0, texture=mesh.texture('splinter', (8, 8), lambda x, y: (40, 40, 40, 255)))
+    mesh.model()
 
 
 def drive(folder, track, half=3000):
@@ -270,7 +265,7 @@ def library(root, tracks=range(7)):
     for track in tracks:
         course(root / f'course-{track}', track)
         drive(root / f'course-{track}', track)
-        effects(root / f'effects/{track}')
+        splinter(root / f'effects/{track}/aztri')
         for night in (0, 1):
             folder = root / f'environments/{track}-{night}'
             mesh = Mesh(folder)

@@ -8,34 +8,31 @@ struct ViewUniforms { float4x4 toScreen,toEye;float4 eye;ConditionsUniforms cond
 struct ThingUniforms { float4x4 place;float4 look,extra; };
 struct SkyUniforms { float4 painting,right,up,ahead; };
 struct QuadUniforms { float4 destination,source; };
-struct ContactGroup { float4 center,wheels[4]; };
-struct Contacts { float4 info;ContactGroup groups[6]; };
+struct CarShade { float4 right,up,ahead,middle,wheels[4]; };
+struct Shades { float4 count;CarShade cars[6]; };
 
 static constexpr MTLPixelFormat colorFormat=MTLPixelFormatBGRA8Unorm,hazeFormat=MTLPixelFormatRGBA16Float,depthFormat=MTLPixelFormatDepth32Float_Stencil8;
 
-// Rally never had a depth buffer. It painted each car over the road, first its
-// wheels, then the body over them, and the paint of a window over its
-// reflection. The models rely on that order: tires stand up to 50 units deep in
-// the road and stick out of the wheel arches. The stencil keeps which surface is
-// in front of a pixel, so that depth decides everything else.
+// Rally never had a depth buffer. It painted the wheels of a car, then its body
+// over them, and the paint of a window over its reflection. The models rely on
+// that order: a steered wheel sticks out of its arch. The stencil keeps which part
+// of a car is in front of a pixel, so that depth decides everything else.
 enum : uint32_t {
-    GroundSurface=0,
-    SceneSurface=0x20,          // walls, trees, dust: always hide a car behind them
+    CourseSurface=0,
     CarSurface=0x40,            // the lower bits name the car, but only for its body
-    SunkSurface=0x80,           // ground that a car standing in it has to cover
     ReflectiveSurface=0x10,
-    SurfaceKind=0x60,SurfaceOwner=0x1f
+    SurfaceOwner=0x1f
 };
 static uint32_t carSurface(const Batch &b,int car) {return (b.reflects || b.overReflection?ReflectiveSurface:0u)|uint32_t(car+1);}
 
 struct Pipelines {
     id<MTLRenderPipelineState> depthOnly,scenery,surface,land,tree,back,stand;  // of a course
-    id<MTLRenderPipelineState> car,mark,glass,clearDepth,sky,backdrop,sight;    // on it and behind it
+    id<MTLRenderPipelineState> car,rim,tire,glass,sky,backdrop,sight;           // on it and behind it
     std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
     id<MTLRenderPipelineState> clouds,haze,clods,resolve,page,window,letters,present;       // over the finished view
     id<MTLComputePipelineState> capture;
     id<MTLDepthStencilState> solid,nearer,mixedDepth,behind,flat;
-    id<MTLDepthStencilState> gear,sunk,clearSunk,decal,overReflection,besideReflection;
+    id<MTLDepthStencilState> gear,decal,overReflection,besideReflection;
     id<MTLSamplerState> clamped,smooth,tiles,wrapped;
 };
 
@@ -95,10 +92,9 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
         for(BlendMode mode:{BlendMode::Alpha,BlendMode::Modulate2x,BlendMode::SourceColor,BlendMode::Additive,BlendMode::Multiply}){
             configureBlend(d.colorAttachments[0],mode);p.mixed[mode]=finish(d);
         }
-        // The same without its colors, to mark surfaces in the stencil.
-        configureBlend(d.colorAttachments[0],BlendMode::Opaque);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.mark=finish(d);
-        d=start(@"rallyGlassVertex",@"rallyGlassFragment",true);d.vertexDescriptor=corners(true);p.glass=finish(d);
-        d=start(@"farthestVertex",@"farthestFragment",true);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.clearDepth=finish(d);
+        for(auto [state,above,below]:{std::tuple(&p.rim,@"rallyWheelVertex",@"rallyRimFragment"),std::tuple(&p.tire,@"rallyWheelVertex",@"rallyTireFragment"),std::tuple(&p.glass,@"rallyGlassVertex",@"rallyGlassFragment")}){
+            d=start(above,below,true);d.vertexDescriptor=corners(true);*state=finish(d);
+        }
     }
     {auto d=start(@"rallySightVertex",nil,true);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.sight=finish(d);}
     p.sky=finish(start(@"rallySkyVertex",@"rallySkyFragment",true));
@@ -134,9 +130,7 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
     // Anywhere but on the body of the same car. The name of a body in the lower
     // bits stays, since a test and the value it writes are one number.
     p.gear=depth(near,true,MTLCompareFunctionNotEqual,CarSurface|0x0f,CarSurface|ReflectiveSurface);
-    p.sunk=depth(near,false,MTLCompareFunctionEqual,SurfaceKind,SunkSurface);
-    p.clearSunk=depth(any,true,MTLCompareFunctionEqual,SunkSurface);
-    // Marks and shadows belong on the ground, also where a tire stands in it.
+    // Splinters fly behind the cars, however far they come to the front.
     p.decal=depth(near,false,MTLCompareFunctionEqual,CarSurface);
     p.overReflection=depth(near,false,MTLCompareFunctionEqual,SurfaceOwner);
     p.besideReflection=depth(near,false,MTLCompareFunctionNotEqual,SurfaceOwner);
@@ -203,10 +197,14 @@ struct Actor {
     float4x4 place=matrix_identity_float4x4;
     std::array<float4x4,13> parts;                      // of a car, by their slots
     std::array<bool,13> wheels={};
+    std::array<float,13> spins={};                      // of the wheels: how far they turn while a picture is taken
     float2 scroll={0,0};uint32_t phase=0;int32_t animation=-1;
 
     const float4x4 &of(const Batch &b)const {return car<0?place:parts[(size_t)b.part];}
 };
+// How much of a step an eye sees at once: a thirtieth of a second. For two pictures
+// of a sixtieth that is just enough that no spoke seems to turn the wrong way.
+static constexpr float exposure=1/(30*(float)rally::kTick);
 // between: 0 at the first of the two steps, 1 at the second.
 static bool resolve(Actor &actor,const Pose *a,const Pose *b,float between) {
     // A splinter can live for a single step. It stays until the game takes it away.
@@ -219,7 +217,8 @@ static bool resolve(Actor &actor,const Pose *a,const Pose *b,float between) {
     actor.scroll=reflectionScroll(*a,*b,t);actor.phase=now.reflectionPhase;actor.animation=now.animation;
     for(size_t n=0;n<a->parts.size();n++){
         const auto slot=(size_t)a->parts[n].slot;
-        actor.parts[slot]=actor.place*partMatrix(a->parts[n],b->parts[n],t);actor.wheels[slot]=a->parts[n].wheel;
+        actor.parts[slot]=actor.place*partMatrix(a->parts[n],b->parts[n],t);
+        actor.wheels[slot]=a->parts[n].wheel;actor.spins[slot]=fabsf(b->parts[n].spin)*exposure;
     }
     return true;
 }
@@ -242,7 +241,7 @@ struct Look {
     std::shared_ptr<const Course> around;               // whose surroundings the paint reflects
     bool first=true;                                    // the others leave the rest of the picture alone
 };
-struct LookResult { uint32_t cars=0,effects=0,grains=0,draws=0,wheels=0;bool reflected=false; };
+struct LookResult { uint32_t cars=0,effects=0,grains=0,draws=0,shades=0;bool reflected=false; };
 
 // Sets only what differs from the last draw. beside: a normal or a layer for each corner.
 struct Brush {
@@ -289,21 +288,22 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     pass.colorAttachments[0].texture=color;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
     pass.colorAttachments[0].loadAction=look.first?MTLLoadActionClear:MTLLoadActionLoad;pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
     pass.depthAttachment.texture=pass.stencilAttachment.texture=depthTexture;
-    pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.clearDepth=0;pass.stencilAttachment.clearStencil=SceneSurface;
+    pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.clearDepth=0;pass.stencilAttachment.clearStencil=CourseSurface;
     pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=capture || !air.grains.empty()?MTLStoreActionStore:MTLStoreActionDontCare;
     if(look.watched)pass.visibilityResultBuffer=look.sight;
     Brush brush;
     float4 region={0,0,0,0};                            // of the copy for the windows
 
-    // The tires of the next cars darken the ground that they stand on.
-    Contacts contacts={};
+    // The cars darken the ground that they stand on.
+    Shades shades={};
     for(const Actor *actor:actors){
-        const float4 middle=actor->place.columns[3];const int group=(int)contacts.info.x;
-        if(actor->car<0 || group>=6 || simd_distance(middle.xyz,eye.place)>18000.f)continue;
-        contacts.groups[group].center=middle;int count=0;
-        for(size_t slot=0;slot<actor->wheels.size() && count<4;slot++)if(actor->wheels[slot])contacts.groups[group].wheels[count++]=actor->parts[slot].columns[3];
-        if(count==4){contacts.info.x++;result.wheels+=4;}
+        if(actor->car<0 || result.shades==std::size(shades.cars))continue;
+        const auto &place=actor->place;CarShade shade={place.columns[0],place.columns[1],place.columns[2],place.columns[3],{}};
+        int count=0;
+        for(size_t slot=0;slot<actor->wheels.size() && count<4;slot++)if(actor->wheels[slot])shade.wheels[count++]=actor->parts[slot].columns[3];
+        if(count==4)shades.cars[result.shades++]=shade;
     }
+    shades.count.x=result.shades;
 
     auto begin=[&](double scale=1){
         brush=Brush();brush.e=[command renderCommandEncoderWithDescriptor:pass];
@@ -314,7 +314,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         [e setScissorRect:(MTLScissorRect){x,y,(NSUInteger)ceil(all.originX+all.width)-x,(NSUInteger)ceil(all.originY+all.height)-y}];
         [e setFrontFacingWinding:eye.mirrored?MTLWindingCounterClockwise:MTLWindingClockwise];
         [e setVertexBytes:&view length:sizeof(view) atIndex:1];[e setFragmentBytes:&view length:sizeof(view) atIndex:1];
-        [e setFragmentBytes:&contacts length:sizeof(contacts) atIndex:3];[e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:6];
+        [e setFragmentBytes:&shades length:sizeof(shades) atIndex:3];[e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:6];
     };
     auto place=[&](const ThingUniforms &thing){
         [brush.e setVertexBytes:&thing length:sizeof(thing) atIndex:5];[brush.e setFragmentBytes:&thing length:sizeof(thing) atIndex:5];
@@ -331,7 +331,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         // Walls reach up to the eye. Cut off half a meter before it, as in the
         // original, a wide picture shows at its edge what is behind them.
         brush.nearest(!eye.beside && !b.alphaTest);
-        brush.test(pipes.solid,b.ground?GroundSurface:SceneSurface);
+        brush.test(pipes.solid,CourseSurface);
         if(depthOnly){brush.use(pipes.depthOnly);place(thing);triangles(b,course->indices);return;}
         const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,b.animation,look.clock);
         thing.look.x=number>=0;
@@ -354,20 +354,13 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     auto drawBack=[&](const Batch &b){
         const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,b.animation,look.clock);
         brush.mesh(course->vertices,course->layers);brush.cullMode(MTLCullModeFront);brush.nearest(false);
-        brush.use(pipes.back);brush.test(pipes.nearer,SceneSurface);brush.sample(pipes.smooth);
+        brush.use(pipes.back);brush.test(pipes.nearer,CourseSurface);brush.sample(pipes.smooth);
         [brush.e setFragmentTexture:number<0?white:course->pictures[(size_t)number] atIndex:0];
         place({matrix_identity_float4x4,(float4){number>=0?1.f:0.f,0,0,0},(float4){10240,0,-4,0}});triangles(b,course->indices);
     };
 
     // ---- cars and effects
-    enum class Layer {Usual,Again,Gear,Sunk,OverReflection};
-    // How far behind the ground a car still counts as standing in it: 60 units
-    // of height, seen along the line of sight. Hilltops still hide it.
-    auto reach=[&](const Actor &actor){
-        const float3 offset=actor.place.columns[3].xyz-eye.place;
-        const float depth=(view.toScreen*(float4){offset.x,offset.y,offset.z,1}).w;
-        return std::pair(std::clamp(60.f*depth/std::max(-offset.y,60.f),60.f,500.f),depth>-1000.f && depth<20000.f);
-    };
+    enum class Layer {Usual,Gear,OverReflection};
     static const std::vector<id<MTLTexture>> nothing;
     const auto &surroundings=look.around?look.around->surroundings[look.night]:nothing;
     auto reflection=[&](const Actor &actor)->size_t{return surroundings.empty()?0:((size_t)actor.phase*surroundings.size())>>16;};
@@ -375,12 +368,13 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         if(b.combinedGlass)return;
         const Model &model=*actor.model;const bool car=actor.car>=0;
         ThingUniforms thing={actor.of(b),(float4){0,b.alphaTest,(float)b.blendMode,b.reflects?1.f:0.f},(float4){actor.scroll.x,actor.scroll.y,b.decalBias+b.layerBias,0}};
-        // The gap between the layers of a window grows with a flat line of sight.
-        if(layer==Layer::Sunk || layer==Layer::OverReflection)thing.extra.z+=reach(actor).first+(layer==Layer::OverReflection?128.f:0.f);
-        if(b.treadFace>=0){
-            const float2 phase=treadPhase(thing.place,actor.parts[(size_t)b.treadFace]);
-            thing.extra=(float4){phase.x,phase.y,thing.extra.z,b.treadWidth};
+        if(layer==Layer::OverReflection){
+            // The gap between the layers of a window grows with a flat line of sight.
+            const float3 offset=actor.place.columns[3].xyz-eye.place;
+            const float depth=(view.toScreen*(float4){offset.x,offset.y,offset.z,1}).w;
+            thing.extra.z+=std::clamp(60.f*depth/std::max(-offset.y,60.f),60.f,500.f)+128;
         }
+        if(b.wheel!=Wheel::None)thing.extra=(float4){actor.spins[(size_t)b.part],b.axle.x,b.axle.y,b.width};
         brush.mesh(model.vertices,model.normals);brush.sides(b.doubleSided);brush.nearest(false);
         id<MTLTexture> picture=nil;
         if(b.reflects)picture=surroundings.empty()?nil:surroundings[reflection(actor)];
@@ -402,14 +396,13 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
             [brush.e setFragmentSamplerState:pipes.wrapped atIndex:1];
             SkyUniforms dark=heaven;if(!outdoors)dark.painting.z=0;
             [brush.e setFragmentBytes:&dark length:sizeof(dark) atIndex:6];
-        }else brush.use(layer==Layer::Sunk?pipes.mark:b.blend?pipes.mixed.at(b.blendMode):pipes.car);
-        if(layer==Layer::Sunk)brush.test(pipes.sunk,SunkSurface);
-        else if(layer==Layer::Gear)brush.test(pipes.gear,CarSurface|uint32_t(actor.car+1));
+        }else brush.use(b.wheel==Wheel::Rim?pipes.rim:b.wheel==Wheel::Tire?pipes.tire:b.blend?pipes.mixed.at(b.blendMode):pipes.car);
+        if(layer==Layer::Gear)brush.test(pipes.gear,CarSurface|uint32_t(actor.car+1));
         else if(b.overReflection)brush.test(layer==Layer::OverReflection?pipes.overReflection:pipes.besideReflection,carSurface(b,actor.car));
-        else if(b.decalBias)brush.test(pipes.decal,GroundSurface);
-        else if(b.blend)brush.test(pipes.mixedDepth,GroundSurface);
-        else brush.test(pipes.solid,car?CarSurface|carSurface(b,actor.car):SceneSurface);
-        brush.sample(b.reflects?pipes.wrapped:pipes.clamped);
+        else if(b.decalBias)brush.test(pipes.decal,0);
+        else if(b.blend)brush.test(pipes.mixedDepth,0);
+        else brush.test(pipes.solid,car?CarSurface|carSurface(b,actor.car):CourseSurface);
+        brush.sample(b.reflects?pipes.wrapped:b.wheel==Wheel::Rim?pipes.smooth:pipes.clamped);
         place(thing);triangles(b,model.indices);
     };
 
@@ -465,24 +458,10 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=air.grains.empty()?MTLStoreActionDontCare:MTLStoreActionStore;pass.visibilityResultBuffer=nil;
         begin();
     }
-    auto each=[&](auto wanted,Layer layer){
-        for(const Actor *actor:actors)if(actor->car>=0)for(const auto &b:actor->model->batches)
-            if(!b.blend && !b.decalBias && wanted(*actor,b))drawActor(*actor,b,layer);
-    };
-    for(const Actor *actor:actors)for(const auto &b:actor->model->batches)
-        if(!b.blend && !b.decalBias && !(b.gear && actor->car>=0))drawActor(*actor,b);
-    if(result.cars){
-        each([](const Actor &,const Batch &b){return b.gear;},Layer::Gear);
-        // Take the ground away where a car stands in it, and draw the car once
-        // more. Shadows and dust then find its true depth.
-        auto close=[&](const Actor &actor){return reach(actor).second;};
-        each([&](const Actor &actor,const Batch &){return close(actor);},Layer::Sunk);
-        brush.use(pipes.clearDepth);brush.test(pipes.clearSunk,SunkSurface);brush.sides(true);
-        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        each([&](const Actor &actor,const Batch &b){return !b.gear && close(actor);},Layer::Again);
-        each([&](const Actor &actor,const Batch &b){return b.gear && close(actor);},Layer::Gear);
-    }
-    // Splinters, and shadows on the ground.
+    // All bodies, then the wheels. A body covers its own wheels, and depth decides the rest.
+    for(bool gear:{false,true})for(const Actor *actor:actors)for(const auto &b:actor->model->batches)
+        if(!b.blend && !b.decalBias && gear==(b.gear && actor->car>=0))drawActor(*actor,b,gear?Layer::Gear:Layer::Usual);
+    // Splinters, and on the turntable the flat layers below the car.
     for(const Actor *actor:actors)for(const auto &b:actor->model->batches)if(b.decalBias)drawActor(*actor,b);
     struct Clear { const Actor *actor;const Batch *batch;float distance; };
     std::vector<Clear> clear;

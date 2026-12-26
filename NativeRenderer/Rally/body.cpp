@@ -50,19 +50,18 @@ void carry(Car& car, const Step& step, Events& events) {
     const CarData& data = *car.data;
     Motion& now = car.now;
     const Real time = step.time;
-    int place = 0, springs = 0, below = 0;
+    int place = 0, springs = 0;
     now.grounded = 0;
     for (int i = 0; i < kCorners; ++i) {
         Wheel& wheel = now.wheel[i];
         const float old_height = wheel.height;
 
         // A rough road lifts the wheel, soft springs hide a part of it.
-        int lift = 0, bump = 0;
+        int lift = 0;
         if (wheel.over_ground) {
             lift = int(Real(now.speed) / data.top_speed *
                        bump_at(now.corner[i], step.course.kind(wheel.road).roughness));
-            bump = int((1 - Real(data.suspension) * 0.1f) * lift);
-            lift -= bump;
+            lift -= int((1 - Real(data.suspension) * 0.1f) * lift);
         }
         const Real ground = Real(wheel.ground) + lift, rest = data.spring_rest[i], range = data.spring_range[i];
         const float reach = float(range * 0.2), hanging = float(range * 0.2 + rest);
@@ -86,14 +85,11 @@ void carry(Car& car, const Step& step, Events& events) {
         }
         now.grounded += wheel.carries;
 
-        wheel.bump = unit(std::clamp(now.corner[i].y - wheel.height + float(bump / 2), -data.spring_range[i],
-                                     data.spring_range[i]));
         now.corner[i].y = wheel.height;
         if (std::abs(car.drift) < 0.01) now.corner[i].y += wheel.jolt;
 
         place = int(Real(wheel.height) - wheel.spring + place);
         springs = int(Real(springs) + wheel.spring);
-        below += int(wheel.ground);
 
         if (car.thrown || car.at_wall) wheel.fall = std::min(wheel.fall, 0.0f);
         else wheel.fall = step.time > 0 ? (wheel.height - old_height) / step.time : 0;
@@ -102,7 +98,6 @@ void carry(Car& car, const Step& step, Events& events) {
     now.grounded *= 0.25f;
     now.place.y = unit(place * 0.25);
     now.spring = unit(springs * 0.25);
-    now.ground = unit(below * 0.25);
     if (car.before.grounded == 0 && now.grounded > 0) events.landed = 1;
 }
 

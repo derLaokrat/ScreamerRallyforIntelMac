@@ -7,10 +7,11 @@
 namespace rally {
 
 namespace {
-constexpr double kFastWheel = 0.29;      // of the top speed: from here on a wheel is a blur
 constexpr size_t kMostSparks = 30;
 constexpr int kTunnelRoad = 11;
 constexpr double kShortest = 0.005;      // seconds of a step that are still worth driving
+constexpr float kPressed = 4;            // how far the weight of a car presses its tyres flat
+constexpr float kDeepest = 50;           // how far a wheel goes up into its arch
 }  // namespace
 
 Race::Race(const Course& course, const Garage& garage, const Options& options, const Records& records, const Ghost* ghost)
@@ -304,6 +305,19 @@ void Race::new_lap(Racer& racer, double late) {
     player->camera.look(View::Beside);
 }
 
+/// How far a wheel is out of its place in the model when its tyre stands on the road. Its spring
+/// lets it hang so far and no further. The body is what moves over the bumps.
+float Race::rise(const Racer& racer, int corner) const {
+    const Motion& m = racer.car.now;
+    const Vec3 hub = garage_.models[size_t(racer.model)].hub[corner];     // as high as its tyre is large
+    const Turned turn = turned(m.pitch, m.heading, m.roll);
+    const auto below = course_.footing({int(m.place.x + turn[0] * hub.x + turn[1] * hub.y + turn[2] * hub.z),
+                                        int(m.place.z + turn[6] * hub.x + turn[7] * hub.y + turn[8] * hub.z)});
+    const float road = below ? below->height : m.wheel[corner].ground;
+    const float height = (road + hub.y - kPressed - m.place.y - turn[3] * hub.x - turn[5] * hub.z) / turn[4];
+    return std::clamp(height - hub.y, -racer.data.spring_range[corner], kDeepest);
+}
+
 /// What can be seen of the car.
 void Race::show(Racer& racer, const Step& step) {
     const Car& car = racer.car;
@@ -314,9 +328,6 @@ void Race::show(Racer& racer, const Step& step) {
     pose.place = m.place;
     pose.pitch = m.pitch, pose.heading = m.heading, pose.roll = m.roll;
     pose.lean_pitch = car.lean_pitch, pose.lean_roll = car.lean_roll, pose.lift = m.spring;
-    pose.ground = m.ground;
-    pose.slope = float(std::atan((m.wheel[kFrontRight].ground - m.wheel[kRearRight].ground) / racer.data.length));
-    pose.tilt = float(std::atan((m.wheel[kFrontLeft].ground - m.wheel[kFrontRight].ground) / racer.data.width));
     step.smooth.follow_angle(pose.steer, kPi / (4 * racer.data.max_steer) * car.steer, 80);
 
     // A driven wheel turns with the engine, the others with the road.
@@ -326,11 +337,9 @@ void Race::show(Racer& racer, const Step& step) {
     for (int i = 0; i < kCorners; ++i) {
         pose.spin[size_t(i)] = float(-kPi * (is_front(i) ? front : rear));
         pose.turn[size_t(i)] = float(std::remainder(pose.turn[size_t(i)] + pose.spin[size_t(i)], 2 * kPi));
-        pose.bump[size_t(i)] = m.wheel[size_t(i)].bump;
+        pose.rise[size_t(i)] = rise(racer, i);
     }
     pose.state = 0;
-    if (std::abs(front) > kFastWheel) pose.state |= kFrontBlurred;
-    if (std::abs(rear) > kFastWheel) pose.state |= kRearBlurred;
     if (car.brake + car.turn_brake != 0) pose.state |= kBraking;
     if (racer.in_tunnel) pose.state |= kInTunnel;
     static constexpr uint32_t kTorn[kSides] = {kTornRight, kTornFront, kTornLeft, kTornBack};

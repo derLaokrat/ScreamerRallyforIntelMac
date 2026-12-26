@@ -3,7 +3,7 @@
 // a way of its own. The library names the roles (Importer/materials.py).
 enum class PictureRole : uint32_t {
     None=0,Road=1,Limestone=2,Cliff=3,Brick=4,Roof=5,Eaves=6,Gate=7,Window=8,Timber=9,Forest=10,Fir=11,Elm=12,Poplar=13,
-    Crowd=14,Group=15,Fan=16,Photographer=17,Lettering=18,Wall=20,Surface=21,Cutout=22,Shadow=23,Rubber=24,Beam=25,
+    Crowd=14,Group=15,Fan=16,Photographer=17,Lettering=18,Wall=20,Surface=21,Cutout=22,Rubber=24,Beam=25,
 };
 
 static PictureRole pictureRole(id picture) {

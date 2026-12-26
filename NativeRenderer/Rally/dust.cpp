@@ -10,7 +10,7 @@ namespace rally {
 namespace {
 constexpr double kSlipping = 0.93;            // the traction below which a tyre slips
 constexpr float kGravity = float(9.81 * kMetre), kGrow = 2.8f;     // how fast a cloud spreads
-constexpr float kClouds = 60, kClods = 40;    // of one wheel in a second, at most
+constexpr float kClouds = 48, kClods = 28;    // of one wheel in a second, at most
 constexpr uint32_t kSmoke = 0xd6d8da;         // of a tyre on a hard road
 
 /// How much a ground gives: behind a wheel that rolls and one that slides, and how much of it are clods.
@@ -114,7 +114,7 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             g.speed = Vec3{speed.x * along + chance(-aside, aside), up, speed.z * along + chance(-aside, aside)};
             // Many small ones, and a few that one can see from afar.
             const float big = chance();
-            g.size = g.grown = 5 + (ground.snow ? 20.0f : 17.0f) * big * big * big;
+            g.size = g.grown = 2.5f + (ground.snow ? 10.0f : 8.5f) * big * big * big;
             g.lasts = 2 * up / kGravity;                 // until it is on the ground again
             g.thick = 1;
             g.color = ground.snow ? paler(ground.color, 0.6f) : ground.color;

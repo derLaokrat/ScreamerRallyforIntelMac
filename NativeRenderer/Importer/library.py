@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from car_files import CARS, export_car, export_effects, export_environment
+from car_files import CARS, export_car, export_environment, export_splinter
 from course_files import COURSES, export_course
 from drive_files import export_cars, export_drive
 from original_3dfx import require, sha
@@ -65,7 +65,7 @@ def export_models(game_root, root):
         for track in range(COURSES):
             export_environment(game_root, track, night, root / f'environments/{track}-{night}')
     for track in range(COURSES):
-        export_effects(game_root, track, root / f'effects/{track}')
+        export_splinter(game_root, track, root / f'effects/{track}/aztri')
 
 
 class Building:

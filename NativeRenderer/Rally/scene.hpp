@@ -46,7 +46,7 @@ struct Sight {
     Eye eye;
     View view = View::Behind;
     int cuts = 0;            // nothing is blended across a cut
-    std::string car, shadow; // the names of the things that are the player's own
+    std::string car;         // the name of the player's own among the things
 };
 
 struct Scene {
@@ -57,12 +57,10 @@ struct Scene {
 };
 
 Thing car_thing(const std::string& id, int number, const Model& model, const Pose& pose);
-Thing shadow_thing(const std::string& id, const Pose& pose, Vec3 eye);
 Eye eye_of(const CameraPose& camera);
 Scene scene_of(const Race& race, bool mirror);
 
-/// How a car and its shadow are called among the things. The first car is the player's.
+/// How a car is called among the things. The first one is the player's.
 std::string car_name(size_t number);
-std::string shadow_name(size_t number);
 
 }  // namespace rally

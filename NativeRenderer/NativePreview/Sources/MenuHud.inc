@@ -5,7 +5,7 @@
 
 
 // Match the structures of the same names in World.metal.
-struct MenuPainting { float4 part,look; };      // rows of the painting and its shape; brightness, softness, drift from -1 to 1, 0 without one
+struct MenuPainting { float4 part,look; };      // rows of the painting and its shape; brightness, drift from -1 to 1, 0 without one
 struct MenuBackdrop { float4 view;MenuPainting now,before; };      // aspect of the screen, share of the new painting
 
 struct MenuPages {
@@ -16,12 +16,12 @@ struct MenuPages {
     NSString *wanted=nil;
     uint64_t parts=0;
 
-    // The sky of a course by day or by night, softer and darker than above the course.
+    // The sky of a course by day or by night, darker than above the course. For the stadium a look into its hall.
     static MenuPainting painting(int track,bool night,id<MTLTexture> art) {
         MenuPainting p;
         const float inset=.01f,height=1-2*inset;
-        p.part=(float4){inset,height,(float)art.width/(art.height*height),track==6?.8f:.6f};
-        p.look=(float4){track==6?.50f:night?.92f:.78f,track==6?2.6f:0.f,0,1};
+        p.part=(float4){inset,height,(float)art.width/(art.height*height),track==6?.7f:.6f};
+        p.look=(float4){track==6?.95f:night?.92f:.78f,0,1,0};
         return p;
     }
     void show(id<MTLTexture> art,MenuPainting next) {
@@ -44,9 +44,9 @@ struct MenuPages {
         if(share>=1)before={};
         MenuBackdrop u={(float4){aspect,share,0,0},now.painting,before.painting};
         // From one side to the other and back in five minutes.
-        u.now.look.z=u.before.look.z=(float)sin(nowSeconds()*2*M_PI/300);
-        if(!now.art)u.now.look.w=0;
-        if(!before.art)u.before.look.w=0;
+        u.now.look.y=u.before.look.y=(float)sin(nowSeconds()*2*M_PI/300);
+        if(!now.art)u.now.look.z=0;
+        if(!before.art)u.before.look.z=0;
         return u;
     }
 

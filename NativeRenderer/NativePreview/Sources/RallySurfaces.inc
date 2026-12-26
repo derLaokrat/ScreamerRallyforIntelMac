@@ -120,6 +120,18 @@ static std::future<RallyGround::Map> rallyGroundMap(const std::vector<RallyGrain
     return std::async(std::launch::async,[grounds=std::move(grounds),walls=std::move(walls),road=std::move(road)]{return RallyGround::build(grounds,walls,road);});
 }
 
+// And what the camera behind a car must not dive into: everything solid.
+static std::future<RallyArm::Ground> cameraGround(const std::vector<Batch> &batches,const Vertex *vertices,const uint32_t *indices,const std::vector<float3> &line) {
+    std::vector<RallyGround::Triangle> solid,land;std::vector<RallyGround::Corner> road;
+    for(const float3 &point:line)road.push_back({point.x,point.y,point.z});
+    for(const auto &b:batches){
+        if(b.blend || b.alphaTest || !b.placements.empty())continue;
+        auto corner=[&](size_t k){const auto &v=vertices[indices[k]];return RallyGround::Corner{v.x,v.y,v.z};};
+        for(size_t n=b.first;n+2<size_t(b.first)+b.count;n+=3)(b.land?land:solid).push_back({corner(n),corner(n+1),corner(n+2)});
+    }
+    return std::async(std::launch::async,[solid=std::move(solid),land=std::move(land),road=std::move(road)]{return RallyArm::Ground::build(solid,land,road);});
+}
+
 static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &map,id<MTLDevice> device) {
     if(map.empty())return;
     auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Unorm width:(NSUInteger)map.width height:(NSUInteger)map.height mipmapped:NO];

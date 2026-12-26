@@ -34,6 +34,7 @@ using simd::float2;using simd::float3;using simd::float4;using simd::float4x4;
 #include "RaceHud.hpp"
 #include "MenuHud.hpp"
 #include "RallyShape.hpp"
+#include "RallyArm.hpp"
 #include "RallyGround.hpp"
 #include "RallyHall.hpp"
 #include "RallyLayers.hpp"

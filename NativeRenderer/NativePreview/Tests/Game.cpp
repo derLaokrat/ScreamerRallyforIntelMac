@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The whole game core without a screen: from a name to a record, and once more against the ghost.
 // The computer's driver sits at the keys. Game LIBRARY SOUNDS EMPTY-FOLDER
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <vector>
 #include "RallyDust.hpp"
+#include "drive.hpp"
 #include "game.hpp"
 #include "race.hpp"
 using namespace rally;
@@ -115,6 +118,77 @@ uint64_t sum_of_a_race(const std::string &library, bool arcade) {
     return sum;
 }
 
+// Every tyre that carries stands on the road, pressed a little flat, whatever the body does above it.
+void wheels(const std::string &library) {
+    const auto course = Course::load(library + "/course-0/course.rally");
+    const Garage garage = Garage::load(library + "/cars/cars.rally");
+    Race::Options options;
+    options.opponents = {0, 1, 2, 3, 4};
+    options.demo = true;
+    Race race(*course, garage, options, Records{});
+    size_t standing = 0, hanging = 0;
+    while (race.clock() < 40) {
+        race.step({});
+        for (const Racer &racer : race.racers()) {
+            const Model &model = garage.models[size_t(racer.model)];
+            const Thing car = car_thing("car", racer.model, model, racer.pose);
+            for (int i = 0; i < kCorners; ++i) {
+                const auto part = std::find_if(car.parts.begin(), car.parts.end(), [&](const Part &p) { return p.slot == model.wheel_part[i]; });
+                assert(part != car.parts.end() && part->wheel);
+                const Vec3 at = part->place;
+                const auto &t = car.turn;
+                const Vec3 hub = car.place + Vec3{t[0] * at.x + t[1] * at.y + t[2] * at.z, t[3] * at.x + t[4] * at.y + t[5] * at.z, t[6] * at.x + t[7] * at.y + t[8] * at.z};
+                const auto road = course->footing({int(hub.x), int(hub.z)});
+                const float rise = racer.pose.rise[size_t(i)];
+                assert(rise >= -racer.data.spring_range[i] && rise <= 50);
+                if (!road || !racer.car.now.wheel[i].carries || std::fabs(rise) > 29) { ++hanging; continue; }
+                const float under = hub.y - model.hub[i].y - road->height;
+                assert(under > -6 && under < -2);
+                ++standing;
+            }
+        }
+    }
+    printf("tyres: %zu times on the road, %zu times above it\n", standing, hanging);
+    assert(standing > 20 * hanging);
+}
+
+// A ghost of the first versions still drives. Its wheels did not stand on the road, so they stay in their places.
+void first_ghost(const std::string &folder) {
+    const std::string path = folder + "/first.drive";
+    BestDrive drive;
+    drive.lap = 61.5, drive.ghost.model = 3, drive.ghost.total = 190.25, drive.ghost.sectors = {12.5, 25};
+    for (int n = 0; n < 3; ++n) {
+        Pose pose;
+        pose.place = {float(n), 2, 3}, pose.heading = 1.5f, pose.steer = .25f, pose.state = kBraking, pose.way = .125f * float(n);
+        pose.rise.fill(9), pose.turn.fill(.5f), pose.spin.fill(-.75f);
+        drive.ghost.poses.push_back(pose);
+    }
+    assert(save_drive(path, drive));
+    const auto same = load_drive(path);
+    assert(same && same->ghost.poses.size() == 3 && same->ghost.poses[2].rise[3] == 9 && same->ghost.poses[2].place.x == 2);
+    // The same in the old order: three numbers for a shadow before the wheels, and another meaning of four.
+    std::vector<char> bytes;
+    { std::ifstream file(path, std::ios::binary); bytes.assign(std::istreambuf_iterator<char>(file), {}); }
+    const size_t head = bytes.size() - 3 * sizeof(Pose), before = offsetof(Pose, turn);
+    std::vector<char> old(bytes.begin(), bytes.begin() + long(head));
+    old[3] = '1';
+    const uint32_t size = sizeof(Pose) + 12;
+    std::copy_n(reinterpret_cast<const char *>(&size), 4, old.begin() + 4);
+    for (size_t n = 0; n < 3; ++n) {
+        const auto pose = bytes.begin() + long(head + n * sizeof(Pose));
+        old.insert(old.end(), pose, pose + long(before));
+        old.insert(old.end(), 12, 1);
+        old.insert(old.end(), pose + long(before), pose + long(sizeof(Pose)));
+    }
+    { std::ofstream(path, std::ios::binary).write(old.data(), long(old.size())); }
+    const auto first = load_drive(path);
+    assert(first && first->lap == 61.5 && first->ghost.total == 190.25 && first->ghost.sectors.size() == 2 && first->ghost.poses.size() == 3);
+    const Pose &last = first->ghost.poses[2];
+    assert(last.place.x == 2 && last.heading == 1.5f && last.steer == .25f && last.turn[1] == .5f && last.spin[2] == -.75f);
+    assert(last.rise[0] == 0 && last.state == kBraking && last.way == .25f);
+    std::remove(path.c_str());
+}
+
 // What the wheels throw up: it moves smoothly between the steps, and whoever draws it gets only what there is to see.
 void dust(const std::string &library) {
     const auto course = Course::load(library + "/course-0/course.rally");
@@ -175,6 +249,8 @@ int main(int, char **words) {
         printf("six cars, 60 seconds, all numbers together: %016llx\n", (unsigned long long)sum);
         assert(sum == (arcade ? 0x59390d55966f5156 : 0x8a8fae071e272634));
     }
+    wheels(words[1]);
+    first_ghost(words[3]);
     dust(words[1]);
     notes(words[1]);
     std::string total, lap;

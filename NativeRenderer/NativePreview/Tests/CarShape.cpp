@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The new shape of a car, tried on an authored model without a Mac: a box with
-// openings for four wheels, a hatch, a loose spoiler and flat wheels.
+// openings for four wheels, crooked side windows below a roof, a hatch, a loose
+// spoiler and flat wheels.
 #undef NDEBUG
 #include "../Sources/RallyShape.hpp"
 #include <cassert>
 #include <cstdio>
+#include <tuple>
 
 using namespace RallyShape;
 
@@ -40,6 +42,12 @@ void flank(int side,double z0,double z1) {
     batches.back().count+=6;
 }
 
+void triangle(const Vec &a,const Vec &b,const Vec &c) {
+    const uint32_t n=(uint32_t)mesh.points.size();
+    corner(a,0,0);corner(b,1,0);corner(c,1,1);
+    mesh.indices.insert(mesh.indices.end(),{n,n+1,n+2});batches.back().count+=3;
+}
+
 void author(std::vector<Image> &images) {
     Image side;side.width=256;side.height=64;side.rgba.resize(256*64*4,255);
     for(int y=0;y<64;y++)for(int x=0;x<256;x++)for(double axle:{frontZ,rearZ}){
@@ -55,7 +63,16 @@ void author(std::vector<Image> &images) {
     for(int side_:{1,-1})for(int part:{1,0,2}){
         begin(part,0,true);flank(side_,part==1?-520:part==0?-160:200,part==1?-160:part==0?200:540);
     }
-    begin(0,-2);quad({-flankX,300,-160},{flankX,300,-160},{flankX,300,200},{-flankX,300,200});
+    // No two corners of the windows lie on the same plane with a third one of them.
+    const auto roof=[](int side_,int n){static const double x[]={202,178,201},z[]={-100,60,160};return Vec{side_*x[n],400,z[n]};};
+    begin(0,-2,false,true);
+    for(int side_:{1,-1}){
+        const Vec from={side_*flankX,300,-160},to={side_*flankX,300,200};
+        const auto face=[&](const Vec &a,const Vec &b,const Vec &c){if(side_>0)triangle(a,b,c);else triangle(a,c,b);};
+        face(from,roof(side_,0),roof(side_,1));face(from,roof(side_,1),to);face(to,roof(side_,1),roof(side_,2));
+    }
+    begin(0,-2);for(int n=0;n<2;n++)quad(roof(-1,n),roof(1,n),roof(1,n+1),roof(-1,n+1));
+    quad({-flankX,300,-160},{flankX,300,-160},roof(1,0),roof(-1,0));quad(roof(-1,2),roof(1,2),{flankX,300,200},{-flankX,300,200});
     begin(1,-2);quad({-flankX,300,-520},{flankX,300,-520},{flankX,300,-160},{-flankX,300,-160});quad({flankX,40,-520},{flankX,300,-520},{-flankX,300,-520},{-flankX,40,-520});
     begin(2,-2);quad({-flankX,300,200},{flankX,300,200},{flankX,300,540},{-flankX,300,540});quad({-flankX,40,540},{-flankX,300,540},{flankX,300,540},{flankX,40,540});
     // The spoiler belongs to the same material as the hatch, like on some cars.
@@ -74,12 +91,51 @@ template<class Each> void each(const Batch &b,Each use) {
     for(uint32_t n=b.first;n<b.first+b.count;n++)use(mesh.points.at(mesh.indices.at(n)));
 }
 
+// The edges of the bodywork that only one triangle has. Points count as one within a hundredth.
+size_t seams(size_t known) {
+    std::map<std::tuple<int,int,int>,std::vector<std::pair<Vec,int>>> cells;int points=0;
+    const auto number=[&](const Point &p){
+        const auto cell=[](double v){return (int)std::floor(v);};
+        for(int x=-1;x<2;x++)for(int y=-1;y<2;y++)for(int z=-1;z<2;z++){
+            const auto near=cells.find({cell(p.x)+x,cell(p.y)+y,cell(p.z)+z});if(near==cells.end())continue;
+            for(const auto &[at,n]:near->second)if(length(at-Vec{p.x,p.y,p.z})<.01)return n;
+        }
+        cells[{cell(p.x),cell(p.y),cell(p.z)}].push_back({{p.x,p.y,p.z},points});return points++;
+    };
+    std::map<std::pair<int,int>,int> edges;
+    for(size_t n=0;n<std::min(known,batches.size());n++)if(batches[n].part<3)for(uint32_t t=batches[n].first;t<batches[n].first+batches[n].count;t+=3){
+        const Point *p[3];int k[3];double low=1e9;
+        for(int c=0;c<3;c++){p[c]=&mesh.points[mesh.indices[t+(uint32_t)c]];low=std::min(low,(double)p[c]->y);}
+        if(batches[n].part==2 && low>370)continue;          // the spoiler
+        for(int c=0;c<3;c++)k[c]=number(*p[c]);
+        for(int c=0;c<3;c++)edges[std::minmax(k[c],k[(c+1)%3])]++;
+    }
+    size_t open=0;for(const auto &edge:edges)open+=edge.second==1;
+    return open;
+}
+// How far apart the directions of the side windows are: the cosine of the largest angle.
+double evenness(int side) {
+    std::vector<Vec> all;
+    for(const Batch &b:batches)if(b.glass)for(uint32_t t=b.first;t<b.first+b.count;t+=3){
+        Vec p[3];for(int c=0;c<3;c++){const Point &q=mesh.points[mesh.indices[t+(uint32_t)c]];p[c]={q.x,q.y,q.z};}
+        const Vec n=cross(p[1]-p[0],p[2]-p[0]);
+        if(p[0][0]*side>160 && length(n)>1)all.push_back(n*(1/length(n)));
+    }
+    double least=1;for(const Vec &a:all)for(const Vec &b:all)least=std::min(least,dot(a,b));
+    return least;
+}
+
 } // namespace
 
 int main() {
     std::vector<Image> images;author(images);
     const auto oldPoints=mesh.points.size();const auto oldBatches=batches.size();const auto before=batches;
+    const size_t open=seams(oldBatches);
+    for(int side:{1,-1})assert(evenness(side)<.97);
     assert(reshape(mesh,batches,parts,images));
+    // The windows of a side are one pane now, and nothing has come apart.
+    for(int side:{1,-1})assert(evenness(side)>.997);
+    assert(seams(oldBatches)==open*4);
     assert(mesh.normals.size()==mesh.points.size()*3 && batches.size()>oldBatches);
     for(size_t n=0;n<batches.size();n++){
         const auto &b=batches[n];
@@ -124,10 +180,10 @@ int main() {
         if(n>=oldBatches && b.cutout)continue;      // a lip stands out of the flank
         double low=1e9,high=-1e9;each(b,[&](const Point &p){low=std::min(low,(double)p.y);high=std::max(high,(double)p.y);});
         if(low>370 && b.part==2){spoiler=true;assert(b.count>12 && low<377 && high>403);}
-        if(b.part==2 && low<=370)each(b,[](const Point &p){assert(p.z<=540.01 && p.y<=300.01 && std::fabs(p.x)<=flankX+.01);});
+        if(b.part==2 && low<=370)each(b,[](const Point &p){assert(p.z<=540.01 && p.y<=300.01 && std::fabs(p.x)<=flankX+4);});
     }
     assert(spoiler);
-    // The window is only divided: it stays a flat pane.
-    for(const auto &b:batches)if(b.glass)each(b,[](const Point &p){assert(std::fabs(p.y-340)<.01);});
+    // The window on its own is only divided: it stays a flat pane.
+    for(const auto &b:batches)if(b.glass)each(b,[](const Point &p){assert(std::fabs(p.x)>151 || std::fabs(p.y-340)<.01);});
     printf("%zu points and %zu pieces became %zu and %zu\n",oldPoints,oldBatches,mesh.points.size(),batches.size());
 }

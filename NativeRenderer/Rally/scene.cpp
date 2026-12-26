@@ -33,22 +33,11 @@ Thing car_thing(const std::string& id, int number, const Model& model, const Pos
     for (const Model::Panel& panel : model.body)
         thing.parts.push_back({panel.part, panel.place + Vec3{0, pose.lift, 0}, leaning, false, 0});
     for (int i = 0; i < kCorners; ++i) {
-        const Vec3 hub{model.hub[i].x, model.hub[i].y - pose.bump[size_t(i)], model.hub[i].z};
+        const Vec3 hub = model.hub[i] + Vec3{0, pose.rise[size_t(i)], 0};
         const Turned steered = turned(0, is_front(i) ? pose.steer : 0, 0);
         thing.parts.push_back({model.axle_part[i], hub, steered, false, 0});
         thing.parts.push_back({model.wheel_part[i], hub, after(steered, turned(pose.turn[size_t(i)], 0, 0)), true, pose.spin[size_t(i)]});
     }
-    return thing;
-}
-
-/// It lies on the road, a little to the far side of the car.
-Thing shadow_thing(const std::string& id, const Pose& pose, Vec3 eye) {
-    Thing thing;
-    thing.id = id, thing.effect = "ashadow";
-    const double x = eye.x - pose.place.x, z = eye.z - pose.place.z, away = std::hypot(x, z), shift = away > 1 ? 30 / away : 0;
-    thing.place = {float(pose.place.x - x * shift), pose.ground - 2, float(pose.place.z - z * shift)};
-    thing.turn = turned(pose.slope, pose.heading, pose.tilt);
-    thing.parts.clear();
     return thing;
 }
 
@@ -61,25 +50,21 @@ Eye eye_of(const CameraPose& camera) {
 }
 
 std::string car_name(size_t number) { return number ? "car " + std::to_string(number) : "car"; }
-std::string shadow_name(size_t number) { return number ? "shadow " + std::to_string(number) : "shadow"; }
 
 Scene scene_of(const Race& race, bool mirror) {
     Scene scene;
     for (size_t n = 0; n < race.players().size(); ++n) {
         const Camera& camera = race.camera(n);
-        scene.sights.push_back({eye_of(camera.pose()), camera.view(), camera.cuts(), car_name(n), shadow_name(n)});
+        scene.sights.push_back({eye_of(camera.pose()), camera.view(), camera.cuts(), car_name(n)});
     }
-    const CameraPose& camera = race.camera().pose();
     if (mirror && race.players().size() == 1 && race.camera().view() != View::Beside) scene.mirror = eye_of(mirror_pose(race.car()));
     for (size_t n = 0; n < race.racers().size(); ++n) {
         const Racer& racer = race.racers()[n];
         scene.things.push_back(car_thing(car_name(n), racer.model, race.garage().models[size_t(racer.model)], racer.pose));
-        scene.things.push_back(shadow_thing(shadow_name(n), racer.pose, camera.place));
     }
     if (const Pose* ghost = race.ghost()) {
         const int number = race.ghost_model();
         scene.things.push_back(car_thing("ghost", number, race.garage().models[size_t(number)], *ghost));
-        scene.things.push_back(shadow_thing("ghost shadow", *ghost, camera.place));
     }
     scene.grains = race.grains();
     for (const Spark& spark : race.sparks()) {

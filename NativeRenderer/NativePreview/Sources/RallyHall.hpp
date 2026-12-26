@@ -310,7 +310,7 @@ class Builder {
         for(const Spot &out:{Spot{1,0},Spot{0,1},Spot{-1,0},Spot{0,-1}}){
             const Spot along={-out.z,out.x};
             const auto c=[&](float s,float y,float u,float v,float tilt){return corner(at(middle+out*(half-tilt)+along*(s*(half-tilt)),y),u,v,1);};
-            quad(Screen,{c(-1,low,1,1,1.4f),c(1,low,0,1,1.4f),c(1,high,0,0,0),c(-1,high,1,0,0)},at(middle+out*90.f,2));
+            quad(Screen,{c(-1,low,0,1,1.4f),c(1,low,1,1,1.4f),c(1,high,1,0,0),c(-1,high,0,0,0)},at(middle+out*90.f,2));
             const Spot rope=middle+out*(half-1.5f)+along*(half-1.5f);
             const Wall r={Concrete,8,8,0,high};
             wall(r,rope-along*.18f,rope+along*.18f,high,roofAt(rope),.3f,.2f,at(middle+out*90.f,2));

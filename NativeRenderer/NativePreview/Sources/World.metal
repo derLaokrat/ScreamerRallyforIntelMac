@@ -21,7 +21,7 @@ struct View {
 struct Thing {
     float4x4 place;             // from its model to the world
     float4 look;                // 1 with a picture; the opacity where a cut-out ends; how colors mix, 0 for opaque; 1 for a reflection
-    float4 extra;               // the scroll of a reflection, the turn of a tire, or a moment on a stand; how far it comes to the front; the width of a tire
+    float4 extra;               // the scroll of a reflection, or a moment on a stand; how far it comes to the front. A wheel has its own
 };
 struct CourseVertex {
     float3 position [[attribute(0)]];
@@ -76,10 +76,6 @@ vertex VertexOut carVertex(CarVertex v [[stage_in]],constant View &view [[buffer
     if(pull!=0.f && o.position.w>nearest)o.position.z*=o.position.w/max(o.position.w-pull,nearest);
     o.uv=v.uv;
     o.color=v.color;
-    if(thing.extra.w>0.f){      // the barrel of a tire
-        o.uv=v.position.yz;
-        o.color.a=abs(v.position.x)/thing.extra.w;
-    }
     if(thing.look.w>.5f)
         o.uv=reflectionUV((view.toEye*float4(world,1.f)).xyz,(view.toEye*thing.place*float4(v.normal,0.f)).xyz,thing.extra.xy);
     return o;
@@ -115,23 +111,51 @@ fragment float4 pictureFragment(VertexOut v [[stage_in]],constant View &view [[b
                                 texture2d<float> picture [[texture(0)]],sampler sampling [[sampler(0)]]) {
     float4 color=v.color;
     if(thing.look.x>.5f)color*=picture.sample(sampling,v.uv);
-    if(thing.extra.w>0.f){
-        // The tread of a tire: blocks around it, a whole number of them. They
-        // fade before they get smaller than the pixels.
-        const float2 turn=thing.extra.xy,local=float2(dot(v.uv,turn),dot(v.uv,float2(-turn.y,turn.x)));
-        const float radius=length(local),angle=atan2(local.y,local.x+.00001f);
-        const float footprint=max(length(dfdx(local)),length(dfdy(local)))/max(radius,1.f);
-        const float rib=abs(fract(saturate(color.a)*4.f)-.5f);
-        const float joint=abs(fract(angle*(28.f/6.2831853f)+abs(saturate(color.a)-.5f)*1.55f)-.5f);
-        const float groove=max(1.f-smoothstep(.04f,.12f,rib),1.f-smoothstep(.06f,.15f,joint));
-        const float tread=(1.f-smoothstep(.035f,.14f,footprint))*smoothstep(70.f,92.f,radius);
-        color.rgb*=1.f+tread*(.16f-.55f*groove);
-        color.a=1.f;
-    }
     if(color.a<thing.look.y)discard_fragment();
     // Beams of light brighten what is behind them. Fog does not dim them.
     const float3 rgb=abs(thing.look.z-2.f)<.1f?color.rgb:conditionsWorldRGB(color.rgb,v.viewDepth,view.conditions);
     return float4(rgb,thing.look.z>.5f?color.a:1.f);
+}
+// ---- wheels: at speed they turn by a third of the way round between two pictures.
+// Drawn where they just are, their spokes would jump about. So a picture shows what
+// an eye sees: the wheel on its way for a thirtieth of a second. thing.extra has
+// that way as an angle, the axle in the picture of a rim, and the width of a tire.
+vertex VertexOut rallyWheelVertex(CarVertex v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]]) {
+    VertexOut o;
+    o.relativeWorld=(thing.place*float4(v.position,1.f)).xyz-view.eye.xyz;
+    o.position=view.toScreen*float4(o.relativeWorld,1.f);
+    o.viewDepth=o.position.w;
+    o.uv=thing.extra.w>0.f?v.position.yz:v.uv-thing.extra.yz;       // from the axle
+    o.color=v.color;
+    if(thing.extra.w>0.f)o.color.a=abs(v.position.x)/thing.extra.w;
+    return o;
+}
+fragment float4 rallyRimFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]],
+                                 texture2d<float> picture [[texture(0)]],sampler sampling [[sampler(0)]]) {
+    constexpr int looks=12;
+    const float pixel=max(length(dfdx(v.uv)),length(dfdy(v.uv)))+1e-6f,away=length(v.uv)+1e-6f,share=thing.extra.x/looks;
+    float4 color=0.f;
+    for(int n=0;n<looks;n++){
+        const float angle=(n-.5f*(looks-1))*share,c=cos(angle),s=sin(angle);
+        const float2 at=float2(c*v.uv.x-s*v.uv.y,s*v.uv.x+c*v.uv.y),out=at/away;
+        // Each look reaches to the next one, so that no edge shows a dozen times.
+        color+=picture.sample(sampling,thing.extra.yz+at,gradient2d(float2(-out.y,out.x)*max(pixel,share*away),out*pixel));
+    }
+    color*=v.color/looks;
+    if(color.a<thing.look.y)discard_fragment();
+    return float4(conditionsWorldRGB(color.rgb,v.viewDepth,view.conditions),1.f);
+}
+fragment float4 rallyTireFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]]) {
+    // The tread: blocks around it, a whole number of them. They fade before they get
+    // smaller than the pixels, and what lies between two of them when it goes by too fast.
+    constexpr float blocks=28.f/6.2831853f;
+    const float radius=length(v.uv),angle=atan2(v.uv.y,v.uv.x+.00001f),across=saturate(v.color.a);
+    const float footprint=max(length(dfdx(v.uv)),length(dfdy(v.uv)))/max(radius,1.f);
+    const float rib=abs(fract(across*4.f)-.5f),joint=abs(fract(angle*blocks+abs(across-.5f)*1.55f)-.5f);
+    const float gap=mix(1.f-smoothstep(.06f,.15f,joint),.21f,smoothstep(.15f,.9f,thing.extra.x*blocks));
+    const float groove=max(1.f-smoothstep(.04f,.12f,rib),gap);
+    const float tread=(1.f-smoothstep(.035f,.14f,footprint))*smoothstep(70.f,92.f,radius);
+    return float4(conditionsWorldRGB(v.color.rgb*(1.f+tread*(.16f-.55f*groove)),v.viewDepth,view.conditions),1.f);
 }
 // A tree is a picture and another one that stands across it. Of the two, the one
 // that is seen from its edge has only streaks to show. It leaves the tree to the
@@ -162,9 +186,6 @@ vertex float4 rallySightVertex(uint id [[vertex_id]],constant View &view [[buffe
     const float3 side=float3(corner&1u?1.f:-1.f,corner&2u?1.f:-.45f,corner&4u?1.f:-1.f)*thing.extra.xyz;
     return view.toScreen*float4((thing.place*float4(side,1.f)).xyz-view.eye.xyz,1.f);
 }
-// Covers the view at the greatest depth, for the stencil to cut out of.
-vertex float4 farthestVertex(uint id [[vertex_id]]) {return float4(id==1?3.f:-1.f,id==2?3.f:-1.f,0.f,1.f);}
-fragment float4 farthestFragment() {return float4(0.f);}
 
 // ---- what the wheels throw up (RallyDust.hpp) -------------------------------
 struct RallyGrain {
@@ -478,25 +499,31 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant View &vie
     return float4(conditionsWorldRGB(rgb,in.position.w>0 ? 1.f/in.position.w : 0.f,view.conditions),1.f);
 }
 
-// Tires darken the ground that they stand on.
-struct ContactGroup {float4 center,wheels[4];};
-struct Contacts {float4 info;ContactGroup groups[6];};
-float tireContact(float3 p,constant Contacts &contacts) {
-    float shadow=0.f;
-    for(int i=0;i<int(contacts.info.x);i++){
-        constant ContactGroup &car=contacts.groups[i];
-        float3 delta=car.center.xyz-p;
-        if(dot(delta,delta)>850.f*850.f)continue;
+// What the cars take from the ground: the light of the sky below their bodies, and
+// more of it where their tires stand. The shadow is a part of the ground, so it goes
+// over every bump with it.
+struct CarShade {float4 right,up,ahead,middle,wheels[4];};
+struct Shades {float4 count;CarShade cars[6];};
+static float carShade(float3 p,constant Shades &shades) {
+    float light=1.f;
+    for(int i=0;i<int(shades.count.x);i++){
+        constant CarShade &car=shades.cars[i];
+        const float3 way=p-car.middle.xyz;
+        if(dot(way.xz,way.xz)>1400.f*1400.f)continue;
+        // Below a car in the air it is wide and pale. A bridge above one has none.
+        const float up=dot(way,car.up.xyz),wide=1.f+max(-up,0.f)/260.f;
+        const float2 beside=max(float2(abs(dot(way,car.right.xyz))-215.f,abs(dot(way,car.ahead.xyz))-585.f),0.f);
+        const float body=(1.f-smoothstep(0.f,1.f,length(beside/(float2(185.f,205.f)*wide))))*(1.f-smoothstep(120.f,260.f,up));
+        float tires=0.f;
         for(int j=0;j<4;j++){
-            float3 d=car.wheels[j].xyz-p;
-            // Tire centers are normally about 105 units above the road.
-            float height=smoothstep(10.f,76.f,d.y)*(1.f-smoothstep(128.f,245.f,d.y));
-            float radius=108.f+.28f*max(0.f,d.y-108.f);
-            float r2=dot(d.xz,d.xz)/(radius*radius);
-            shadow=max(shadow,height*max(0.f,1.f-r2));
+            const float3 d=car.wheels[j].xyz-p;
+            // The middle of a tire is about a hundred units above the road.
+            const float height=smoothstep(10.f,76.f,d.y)*(1.f-smoothstep(128.f,245.f,d.y));
+            tires=max(tires,height*max(0.f,1.f-dot(d.xz,d.xz)/(108.f*108.f)));
         }
+        light*=(1.f-.80f*body/(wide*wide))*(1.f-.38f*tires*tires);
     }
-    return shadow*shadow;
+    return light;
 }
 // ---- walls and grounds -----------------------------------------------------
 // The original pictures have a few pixels for a hand's breadth. A grain of the
@@ -582,7 +609,7 @@ static float3 rallyRelief(float3 albedo,float3 place,float3 toward,float3 right,
 fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],
         texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
         texture2d<float> above [[texture(3)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
-        constant Contacts &contacts [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
+        constant Shades &shades [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
     const float3 albedo=base.sample(picture,v.uv).rgb,place=v.relativeWorld+view.eye.xyz,toward=normalize(v.relativeWorld);
     const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
     float3 n=cross(right,below);
@@ -590,7 +617,7 @@ fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant View &vie
     if(dot(n,toward)>0.f)n=-n;
     float3 rgb=v.color.rgb*rallyRelief(albedo,place,toward,right,below,n,one,two,tile,s,view);
     rgb*=rallyContact(above,s,place,n);
-    if(abs(n.y)>.62f && contacts.info.x>0.f)rgb*=1.f-.38f*tireContact(place,contacts);
+    if(abs(n.y)>.62f)rgb*=carShade(place,shades);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
 }
 // The land beyond the verges (course_files.py). Its vertices bring their normal
@@ -683,25 +710,19 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         output.write(float4(mix(color,enhanced,weight),opacity),gid);
         return;
     }
-    if(role==23 || role==25){
-        // Reconstruct the penumbra and original modulate-2x headlight
-        // intensity. The source's half-gray neutral must stay neutral.
+    if(role==25){
+        // The modulate-2x intensity of the original headlights. The
+        // source's half-gray neutral must stay neutral.
         float2 stepUV=1.f/float2(base.get_width(),base.get_height());
         float4 blur=0.f;
         for(int i=-2;i<=2;++i)for(int j=-2;j<=2;++j){
             float w=float((3-abs(i))*(3-abs(j)))/81.f;
             blur+=base.sample(atlas,uv+stepUV*float2(i,j),level(0.f))*w;
         }
-        if(role==23){
-            float a=mix(blur.a,original.a,smoothstep(.18f,.8f,original.a)*.58f);
-            float rim=min(min(uv.x,uv.y),min(1.f-uv.x,1.f-uv.y));
-            output.write(float4(original.rgb,saturate(a*(1.01f+.035f*a))*smoothstep(0.f,.036f,rim)),gid);
-        }else{
-            float3 lamp=mix(original.rgb,blur.rgb,.77f);
-            float strength=smoothstep(.56f,.88f,luminanceChina(lamp));
-            float3 warm=float3(.010f,.001f,-.016f)*strength;
-            output.write(float4(mix(color,lamp+warm,weight),original.a),gid);
-        }
+        float3 lamp=mix(original.rgb,blur.rgb,.77f);
+        float strength=smoothstep(.56f,.88f,luminanceChina(lamp));
+        float3 warm=float3(.010f,.001f,-.016f)*strength;
+        output.write(float4(mix(color,lamp+warm,weight),original.a),gid);
         return;
     }
     if(role==24){
@@ -781,22 +802,22 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
 // gets its contrast from a shade at the left, the top and the bottom.
 struct MenuPainting { float4 part,look; };
 struct MenuBackdrop { float4 view;MenuPainting now,before; };
-static float3 menuSpline(texture2d<float> art,sampler wrap,float2 uv,float lod) {
-    const float2 size=float2(art.get_width(),art.get_height())/exp2(floor(lod));
+static float3 menuSpline(texture2d<float> art,sampler wrap,float2 uv) {
+    const float2 size=float2(art.get_width(),art.get_height());
     const float2 p=uv*size-.5f,f=fract(p),base=floor(p);
     const float2 w0=(1.f-f)*(1.f-f)*(1.f-f)/6.f,w1=(4.f-6.f*f*f+3.f*f*f*f)/6.f,w3=f*f*f/6.f,w2=1.f-w0-w1-w3;
     const float2 a=w0+w1,b=w2+w3,lo=(base-.5f+w1/a)/size,hi=(base+1.5f+w3/b)/size;
-    return a.y*(a.x*art.sample(wrap,lo,level(lod)).rgb+b.x*art.sample(wrap,float2(hi.x,lo.y),level(lod)).rgb)
-          +b.y*(a.x*art.sample(wrap,float2(lo.x,hi.y),level(lod)).rgb+b.x*art.sample(wrap,hi,level(lod)).rgb);
+    return a.y*(a.x*art.sample(wrap,lo,level(0)).rgb+b.x*art.sample(wrap,float2(hi.x,lo.y),level(0)).rgb)
+          +b.y*(a.x*art.sample(wrap,float2(lo.x,hi.y),level(0)).rgb+b.x*art.sample(wrap,hi,level(0)).rgb);
 }
 static float3 menuPainting(texture2d<float> art,sampler wrap,constant MenuPainting &p,float2 at,float aspect) {
-    if(p.look.w<=0.f)return float3(.045f,.053f,.069f);
+    if(p.look.z<=0.f)return float3(.045f,.053f,.069f);
     // The screen shows most of the painting and moves slowly from one side to
     // the other. It never reaches the edges, which do not fit each other.
     const float2 share=.93f*float2(min(1.f,aspect/p.part.z),min(1.f,p.part.z/aspect));
-    const float2 uv=float2(.5f+(at.x-.5f)*share.x+.48f*(1.f-share.x)*p.look.z,p.part.x+p.part.y*((1.f-share.y)*p.part.w+at.y*share.y));
+    const float2 uv=float2(.5f+(at.x-.5f)*share.x+.48f*(1.f-share.x)*p.look.y,p.part.x+p.part.y*((1.f-share.y)*p.part.w+at.y*share.y));
     const float light=p.look.x*(.62f+.38f*smoothstep(0.f,.55f,at.x))*(.70f+.30f*(1.f-smoothstep(.62f,1.02f,at.y)))*(.86f+.14f*smoothstep(-.05f,.35f,at.y));
-    return menuSpline(art,wrap,uv,p.look.y)*light;
+    return menuSpline(art,wrap,uv)*light;
 }
 fragment float4 menuBackdropFragment(QuadOut v [[stage_in]],constant MenuBackdrop &u [[buffer(0)]],
                                      texture2d<float> now [[texture(0)]],texture2d<float> before [[texture(1)]],sampler wrap [[sampler(0)]]) {

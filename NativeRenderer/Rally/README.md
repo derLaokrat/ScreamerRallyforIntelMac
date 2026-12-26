@@ -17,7 +17,7 @@ Whoever uses it (`game.hpp`) hands in keys by their names, clicks by the number 
 | `driver` | how far a car is on the course, and how the computer drives |
 | `garage` | from the car as it was built to the car as it starts: setup, tires, gears |
 | `course` | the road: what is under a wheel, where the road ends, which way it runs |
-| `camera`, `scene` | the six views, and everything that is to be seen from them: cars and their parts, shadows, dust, splinters |
+| `camera`, `scene` | the six views, and everything that is to be seen from them: cars and their parts, dust, splinters |
 | `dust` | what the wheels throw up, by the ground below them: dust, tire smoke, powder snow, clods |
 | `sound` | the mixer: the engines of all cars, tires, grounds, wind, crashes |
 | `saved`, `drive` | names, settings and best times in the file of the original; the best drive on each course, for the ghost |

@@ -58,9 +58,7 @@ struct Wheel {
     float ground = 0;          // height of the road below
     Vec3 normal;               // of the road below
     int road = 0;              // kind of road below
-    float bump = 0;            // roughness of the road, felt by the body
     float jolt = 0;            // shaking of a spinning or locked wheel
-    float turn = 0;            // how far it has rolled, for drawing
     bool over_ground = false;
     bool carries = false;      // touches the ground
 };
@@ -75,7 +73,6 @@ struct Motion {
     float slope = 0;           // up or down of that movement
     float grounded = 0;        // share of the wheels that carry
     float spring = 0;          // mean spring length
-    float ground = 0;          // mean height of the road below
     std::array<Vec3, kCorners> corner;
     std::array<Vec3, kCorners> velocity;
     std::array<Wheel, kCorners> wheel;

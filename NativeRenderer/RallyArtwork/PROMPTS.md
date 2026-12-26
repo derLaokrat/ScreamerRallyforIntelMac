@@ -4,7 +4,7 @@ Nothing in `Art` is taken from the game. No file, picture or model of it was use
 
 ## Skies
 
-`sky-*.jpg` go around the courses three times, the stadium five times. They began as paintings: `karst`, `downs`, `rockies`, `mesas` and `floodlights` were generated from the text prompts below, while `taiga` and `tuscany` were painted by a program with NumPy and cairo. The owner of this fork then had five of them refined by an image model (Gemini) from these paintings. All were made seamless and enlarged with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
+`sky-*.jpg` go around the courses three times. They began as paintings: `karst`, `downs`, `rockies` and `mesas` were generated from the text prompts below, while `taiga` and `tuscany` were painted by a program with NumPy and cairo. The owner of this fork then had five of them refined by an image model (Gemini) from these paintings. All were made seamless and enlarged with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
 
 ### karst
 
@@ -36,16 +36,13 @@ Painted by a program for the Italian course, day bank above night bank. Soft hil
 
 Original landscape painting for a wraparound racing game panorama texture asset. One SQUARE texture atlas, precisely TWO wide cinematic panoramic horizontal strips of equal height stacked directly on top of each other, touching without a line at the EXACT vertical midpoint. Each half is 2:1. Upper half daytime, lower half the EXACT SAME panoramic composition and skyline at night under dim navy blue moonlight and a few scattered stars. Distant rusty-red Navajo sandstone flat-top desert mesas and naturally eroded buttes with many vertical striations, dense layers of warm orange geology, dark sagebrush on a dry ochre plain. Sparse pale cirrus clouds across a blue sky. Skyline at 45 percent down each strip. Detailed, naturalistic hand-painted 1990s racing postcard style in rich color with subtle atmospheric depth. Crisp distant details. Camera completely level, looking toward the distant landscape only. Each half seamless horizontally, the left and right edges meet, with similar heights, color and light. No foreground objects, roads, sun or moon discs, lettering, logos, people, vehicles, frames, borders, margins, dividers or gradients between the two strips. Fill the whole image.
 
-### floodlights
-
-Original 2:1 wide horizontal game texture, a completely frontal orthographic panoramic view of the opposite spectator stands at a night motorsports stadium. A continuous massive wall of deep charcoal steel roof trusses and corrugated dark roofing fills the top 40 percent, bright white arrays of stadium floodlights and steel supports over the middle, a densely packed grandstand with an expanse of thousands of tiny colorful seated fans below in the bottom 45 percent. Subtle warm amber and navy highlights. Punchy sophisticated hand-painted 1990s racing game realism with very fine details. Tiling horizontally with matching edges. No sky, track, ground, field, cars, advertising, logos, banners, words, frames or margins.
-
 ## The stadium
 
 `hall-*` build the hall around the stadium (`RallyHall.hpp`). The owner of this fork had them made by an image model (ChatGPT) from flat templates that a program of this project had drawn: two stands with all their rows, a roof, a wall. A program then cut them apart.
 
 - `hall-people-1` and `hall-people-2`: the rows of both stands, seventeen each, a strip for every row with its people cut out of the picture. The renderer shuffles the strips, so that no two stands look alike.
 - `hall-ribs`, `hall-truss`, `hall-lamps`, `hall-flood`: the inside of the roof, its girders, and the lamps.
+- `sky-stadium`: a look into the finished hall, for the pages of the menus.
 - `hall-panels`, `hall-concrete`, `hall-boxes`, `hall-band`, `hall-screen`, `hall-rail`: walls, boxes, the band of light, the screens and the railings.
 
 ## Dust and snow

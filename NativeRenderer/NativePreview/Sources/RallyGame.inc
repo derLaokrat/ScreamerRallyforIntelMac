@@ -16,6 +16,7 @@ struct Moment {
     int cameraMode=-1,rearMode=-1;
     bool split=false,mirror=false;                  // the second camera belongs to player two, or to the mirror
     std::array<int,2> cuts={};                      // of both cameras. Nothing is blended across one
+    std::array<std::string,2> followed;             // the cars that they follow
 };
 
 // ---- pictures --------------------------------------------------------------
@@ -54,18 +55,18 @@ static Moment momentOf(const rally::Picture &picture) {
     if(!picture.race)return moment;
     // From the inside nobody sees the own car, and in the mirror neither.
     const auto &sights=picture.scene.sights;
-    auto hidden=[](const rally::Sight &sight,bool inside)->std::set<std::string>{return inside?std::set<std::string>{sight.car,sight.shadow}:std::set<std::string>{};};
+    auto hidden=[](const rally::Sight &sight,bool inside)->std::set<std::string>{return inside?std::set<std::string>{sight.car}:std::set<std::string>{};};
     const auto &own=sights.at(0);
     const bool split=sights.size()>1;
     const Projection half={640,240,256,307.2f,319,153.6f};
     moment.pose.main=cameraOf(own.eye,split?half:Projection{});
-    moment.cameraMode=(int)own.view;moment.cuts[0]=own.cuts;
+    moment.cameraMode=(int)own.view;moment.cuts[0]=own.cuts;moment.followed[0]=own.car;
     moment.hidden=hidden(own,own.view==rally::View::Inside);
     if(split){
         const auto &other=sights[1];
         moment.split=true;moment.pose.rear=cameraOf(other.eye,half);
         moment.rearMode=(int)other.view;moment.rearHidden=hidden(other,other.view==rally::View::Inside);
-        moment.cuts[1]=other.cuts;
+        moment.cuts[1]=other.cuts;moment.followed[1]=other.car;
     }else if(picture.scene.mirror){
         moment.mirror=true;moment.pose.rear=cameraOf(*picture.scene.mirror,{640,70,256,128,319,45});
         moment.rearMode=(int)rally::View::Mirror;moment.rearHidden=hidden(own,true);

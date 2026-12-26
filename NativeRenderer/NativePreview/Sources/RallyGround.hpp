@@ -72,7 +72,8 @@ public:
     }
 };
 
-inline Map build(const std::vector<Triangle> &grounds,const std::vector<Triangle> &walls,const std::vector<Corner> &road,int most=2048){
+// The frame of a map over some triangles. Nothing of it is drawn yet.
+inline Map frame(const std::vector<Triangle> &grounds,int most) {
     Map map;
     float low[3]={1e30f,1e30f,1e30f},high[3]={-1e30f,-1e30f,-1e30f};
     for(const auto &t:grounds)for(const Corner &c:{t.a,t.b,t.c}){
@@ -80,29 +81,46 @@ inline Map build(const std::vector<Triangle> &grounds,const std::vector<Triangle
         for(int n=0;n<3;n++){low[n]=std::min(low[n],p[n]);high[n]=std::max(high[n],p[n]);}
     }
     if(grounds.empty() || !(high[0]>low[0]) || !(high[2]>low[2]))return map;
-    const float rim=600,steepest=.45f;      // the upright share of the direction that a ground must have
+    const float rim=600;
     map.texel=std::max({(high[0]-low[0]+2*rim)/most,(high[2]-low[2]+2*rim)/most,48.f});
     map.left=low[0]-rim;map.top=low[2]-rim;
     map.width=std::max(1,(int)std::ceil((high[0]-low[0]+2*rim)/map.texel));map.height=std::max(1,(int)std::ceil((high[2]-low[2]+2*rim)/map.texel));
     map.lowest=low[1]-1000;map.range=high[1]-map.lowest+10;    // where there is no ground, it is far below everything
-    const int w=map.width,h=map.height;const size_t count=(size_t)w*h;
-    const float none=Levels::none;
-    // The levels at the middle of each pixel, and a bit around it.
-    Levels levels(w,h);
+    return map;
+}
+
+constexpr float steepest=.45f;              // the upright share of the direction that a ground must have
+
+// Every triangle that one could stand on: its height at the middle of each pixel, and a bit around it.
+template<class Visit> void eachHeight(const std::vector<Triangle> &grounds,const Map &map,Visit visit,float least=steepest) {
     for(const auto &t:grounds){
-        if(std::fabs(normal(t).y)<steepest)continue;
+        if(std::fabs(normal(t).y)<least)continue;
         const float ax=(t.a.x-map.left)/map.texel,az=(t.a.z-map.top)/map.texel,bx=(t.b.x-map.left)/map.texel,bz=(t.b.z-map.top)/map.texel,
                     cx=(t.c.x-map.left)/map.texel,cz=(t.c.z-map.top)/map.texel;
         const float area=(bx-ax)*(cz-az)-(cx-ax)*(bz-az);
         if(area==0)continue;
-        const int x0=std::max(0,(int)std::floor(std::min({ax,bx,cx})-.5f)),x1=std::min(w-1,(int)std::ceil(std::max({ax,bx,cx})+.5f)),
-                  z0=std::max(0,(int)std::floor(std::min({az,bz,cz})-.5f)),z1=std::min(h-1,(int)std::ceil(std::max({az,bz,cz})+.5f));
+        const int x0=std::max(0,(int)std::floor(std::min({ax,bx,cx})-.5f)),x1=std::min(map.width-1,(int)std::ceil(std::max({ax,bx,cx})+.5f)),
+                  z0=std::max(0,(int)std::floor(std::min({az,bz,cz})-.5f)),z1=std::min(map.height-1,(int)std::ceil(std::max({az,bz,cz})+.5f));
         for(int z=z0;z<=z1;z++)for(int x=x0;x<=x1;x++){
             const float u=((bx-x-.5f)*(cz-z-.5f)-(cx-x-.5f)*(bz-z-.5f))/area,v=((cx-x-.5f)*(az-z-.5f)-(ax-x-.5f)*(cz-z-.5f))/area,q=1-u-v;
-            if(std::max({-u,-v,-q})<=.02f)levels.add(x,z,u*t.a.y+v*t.b.y+q*t.c.y);
+            if(std::max({-u,-v,-q})<=.02f)visit(x,z,u*t.a.y+v*t.b.y+q*t.c.y);
         }
     }
-    std::vector<float> heights=levels.reached(road,map,2*map.texel+40);
+}
+
+// The height of the ground at each pixel, or none.
+inline std::vector<float> reachable(const std::vector<Triangle> &grounds,const std::vector<Corner> &road,const Map &map) {
+    Levels levels(map.width,map.height);
+    eachHeight(grounds,map,[&](int x,int z,float height){levels.add(x,z,height);});
+    return levels.reached(road,map,2*map.texel+40);
+}
+
+inline Map build(const std::vector<Triangle> &grounds,const std::vector<Triangle> &walls,const std::vector<Corner> &road,int most=2048){
+    Map map=frame(grounds,most);
+    if(!map.width)return map;
+    const int w=map.width,h=map.height;const size_t count=(size_t)w*h;
+    const float none=Levels::none;
+    std::vector<float> heights=reachable(grounds,road,map);
     if(std::all_of(heights.begin(),heights.end(),[&](float at){return at==none;}))return Map();
     // Around the ground its height goes on for a bit, ring by ring, for the walls that stand at its edge.
     const auto around=[&](int place,auto visit){

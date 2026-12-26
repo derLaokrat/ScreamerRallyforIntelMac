@@ -21,12 +21,14 @@ The app is one program: a window with a renderer, and a game core that knows not
 
 - The course, sorted by material, with a first pass for the depth alone. Walls and grounds get a grain of the same material that lies in the world in fixed sizes, so it stays where it is while the camera moves (`RallySurfaces.inc`). Things that lie on each other in one plane have an order, so they never flicker (`RallyLayers.hpp`).
 - The land around the course, if there is one, which blends into the painted sky (`RallyCourse.inc`).
-- Cars with round wheels and wheel wells, which reflect their surroundings (`RallyShape.hpp`, `RallyCars.inc`).
+- Cars with round wheels, wheel wells and straight sides, which reflect their surroundings (`RallyShape.hpp`, `RallyCars.inc`). Every tire stands on the road below it, and wheels blur as they turn. The shade below a car belongs to the ground.
 - The hall around the stadium: rows of seats with people in them, a roof with its girders and lamps, walls and screens, built from a few measures (`RallyHall.hpp`).
 - Dust, smoke, snow and clods behind the wheels. The game core says where each begins, and from that follows where it is at any moment (`Rally/dust.hpp`). Clouds change while they fly, and thin out where they touch something (`RallyDust.hpp`).
 - Instruments and menus as letters and boxes at the full resolution of the display (`RaceHud.hpp`, `MenuHud.hpp`).
 
 Depth is stored the other way round, 1 close by and 0 where nothing ends. So a number says as much far away as in front of the hood, and nothing has to be cut off in the distance.
+
+The camera behind a car hangs on an arm. Where the ground beside the road is higher than the camera, the arm lifts it over that ground or brings it closer to the car (`RallyArm.hpp`).
 
 The view itself can have fewer pixels than the display when a card is short of time (`SceneScale.hpp`). It changes its size only at a cut, never while driving.
 

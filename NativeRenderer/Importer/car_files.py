@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""The cars of Screamer Rally with their shadows and splinters, read from the files of the game.
+"""The cars of Screamer Rally and the splinters of a crash, read from the files of the game.
 
 Every model stands for itself: its corners, its surfaces with the part of the car
 that they move with, and its pictures. The app loads all of them once. A race
@@ -14,8 +14,6 @@ from original_3dfx import RawAssets, archive_entry, require, rgb565, write_array
 CARS = 5
 FLAT, ENVIRONMENT = 2, 5
 WHEEL_FACES = frozenset(('flx', 'frx', 'blx', 'brx'))
-# What moves in a race besides the cars: a splinter from a wall, and the shadow of a car. The app makes its own dust.
-EFFECTS = ('aztri', 'ashadow')
 
 
 class Pieces:
@@ -81,12 +79,12 @@ def export_car(game_root, car, night, output):
     return Pieces(RawAssets(*banks, output, single_model=True)).write(Path(output))
 
 
-def export_effects(game_root, track, output):
+def export_splinter(game_root, track, output):
+    """What flies from a wall that a car runs into, in the colors of the course. The app makes its own dust and shadows."""
     archive = Path(game_root) / f'GFX/MAP{track+1}2.DAT'
     pictures, palettes = (archive_entry(archive, f'MISC.{kind}')[0] for kind in ('MLB', 'HIC'))
-    for name in EFFECTS:
-        model, _ = archive_entry(archive, f'{name.upper()}.3DX')
-        Pieces(RawAssets(model, pictures, palettes, Path(output) / name, single_model=True)).write(Path(output) / name)
+    model, _ = archive_entry(archive, 'AZTRI.3DX')
+    Pieces(RawAssets(model, pictures, palettes, output, single_model=True)).write(Path(output))
 
 
 def export_environment(game_root, track, night, output):
