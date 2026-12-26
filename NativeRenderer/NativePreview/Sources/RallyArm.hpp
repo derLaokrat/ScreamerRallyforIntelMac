@@ -55,7 +55,7 @@ struct Hang { float share=1,lift=0; };
 // with its back to a cliff it is seen from above.
 inline Hang best(const Ground &ground,RallyGround::Corner car,RallyGround::Corner eye) {
     constexpr int steps=24;
-    constexpr float middle=130,nearest=760;             // of the car, above the road, and how close the camera may come
+    constexpr float middle=130,nearest=1150;            // of the car, above the road, and how close the camera may come: a car is 1400 long
     const float length=std::hypot(eye.x-car.x,eye.z-car.z),base=car.y+middle;
     if(length<1 || !ground.width)return {};
     const float closest=std::min(nearest,std::hypot(length,eye.y-base));

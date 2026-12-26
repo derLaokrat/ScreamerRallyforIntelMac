@@ -63,7 +63,7 @@ int main() {
     const Corner below={15000,0,1500};const Hang close=RallyArm::best(ground,below,behind(below,0,1363));
     const auto steep=RallyArm::place(close,below,behind(below,0,1363));
     assert(close.share<.6f && steep.eye.z<2010 && steep.eye.y<1500);
-    assert(std::hypot(steep.eye.z-below.z,steep.eye.y-130)>700);
+    assert(std::hypot(steep.eye.z-below.z,steep.eye.y-130)>1100);
 
     // It gives way within a tenth of a second or two, and takes longer to come back. After a cut it is there at once.
     Arm arm;const Corner open={5000,0,-1000};
