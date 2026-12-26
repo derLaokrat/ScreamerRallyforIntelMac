@@ -98,7 +98,7 @@ static void readPlants(Course &course,NSDictionary *about,NSString *folder,const
             kind.parts.push_back({b.first,b.count,(int)b.texture,b.alphaTest>0});
         }
         if(j[@"afar"])kind.afar=integerField(j[@"afar"],0,(int32_t)pictures-1);
-        kind.near=length(j,@"near",1);kind.end=length(j,@"end",0);kind.half=length(j,@"half",1);kind.top=length(j,@"top",1);kind.foot=length(j,@"foot",-1e6f);
+        kind.near=length(j,@"near",1);kind.end=j[@"end"]?length(j,@"end",0):0;kind.half=length(j,@"half",1);kind.top=length(j,@"top",1);kind.foot=length(j,@"foot",-1e6f);
         course.plantKinds.push_back(std::move(kind));
     }
     course.plants=numbersFromFile<RallyPlants::Plant>(assetPath(folder,about[@"file"]));
