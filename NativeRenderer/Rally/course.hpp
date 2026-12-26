@@ -120,8 +120,8 @@ class Course {
     const std::vector<Note>& notes() const { return notes_; }
     const std::vector<Stand>& stands() const { return stands_; }
     int track() const { return track_; }
-    /// The one of our own courses that it resembles: itself, but for a guest from another game.
-    int like() const { return like_; }
+    /// The kind of tyre that suits it: for soft ground in Sweden, China and Arizona, and what holds best on a guest from another game.
+    int tyres() const { return tyres_; }
     int best_pressure(int tyres) const { return best_pressure_[tyres]; }
 
  private:
@@ -148,6 +148,7 @@ class Course {
 
     const Tile* tile(Spot place, int columns, int rows) const;
     bool find(Spot place, Footing* footing) const;
+    int grippiest(const std::vector<OnLine>& way) const;
     template <class Point>
     const Point* nearest(const std::vector<Point>& points, uint32_t Tile::*first, uint32_t Tile::*count, Spot place) const;
 
@@ -162,7 +163,7 @@ class Course {
     Line line_;
     std::vector<Note> notes_;
     std::vector<Stand> stands_;
-    int track_ = 0, like_ = 0;
+    int track_ = 0, tyres_ = 1;
     std::vector<int32_t> best_pressure_;   // for each kind of tyre
 };
 

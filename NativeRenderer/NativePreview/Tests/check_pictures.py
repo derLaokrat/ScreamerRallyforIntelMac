@@ -41,7 +41,7 @@ CASES = {
     # The pause offers other weather: from day to night, and from there to fog.
     'weather-night': (AUTO + CLOCK + GO + 'escape down down right . . . .', 'pause', True), 'weather-fog': (AUTO + CLOCK + GO + 'escape down down right right . . . .', 'pause', True),
     # A click on a card, two on a course, one on the car that is there already.
-    'mouse': (AUTO + '@.135,.55 . @.246,.844 . @.246,.844 . @.145,.844 ' + GO, None, True),
+    'mouse': (AUTO + '@.135,.55 . @.21,.844 . @.21,.844 . @.145,.844 ' + GO, None, True),
     'finish': (AUTO + ARCADE + '?finish', 'finish', True), 'result': (AUTO + ARCADE + '?result', 'result', True), 'replay': (AUTO + ARCADE + '?result right enter ' + GO, None, True),
     'replay-behind': (AUTO + ARCADE + '?result right enter f4 ' + GO, None, True),
     'league': (AUTO + LEAGUE + GO, None, True), 'league-pause': (AUTO + LEAGUE + GO + 'escape', 'pause', True), 'league-result': (AUTO + LEAGUE + '?result', 'result', True),

@@ -302,12 +302,19 @@ class Reader {
 };
 }  // namespace
 
+int Course::grippiest(const std::vector<OnLine>& way) const {
+    double grip[3] = {};
+    for (const OnLine& p : way)
+        if (const auto there = footing({int(p.x), int(p.z)}))
+            for (int tyre = 0; tyre < 3; ++tyre) grip[tyre] += kinds_[there->kind].grip[tyre];
+    return int(std::max_element(grip, grip + 3) - grip);
+}
+
 std::unique_ptr<Course> Course::load(const std::string& path) {
     Reader in(path);
-    if (in.count() != 0x35455352) return nullptr;  // "RSE5"
+    if (in.count() != 0x34455352) return nullptr;  // "RSE4"
     auto course = std::make_unique<Course>();
     course->track_ = int(in.count());
-    course->like_ = int(in.count());
     course->best_pressure_ = in.list<int32_t>();
     course->kinds_ = in.list<RoadKind>();
     course->shapes_ = in.list<Shape>();
@@ -331,6 +338,7 @@ std::unique_ptr<Course> Course::load(const std::string& path) {
     const auto points = points_along(course->line_, 200);
     if (std::none_of(points.begin(), points.end(), [&](const OnLine& p) { return std::hypot(p.x - note.x, p.z - note.z) < Note::heard; }))
         if (auto fitting = notes_along(course->line_); !fitting.empty()) course->notes_ = std::move(fitting);
+    course->tyres_ = course->track_ < 7 ? (course->track_ == 1 || course->track_ == 2 || course->track_ == 5 ? 2 : 1) : course->grippiest(points);
     return course;
 }
 

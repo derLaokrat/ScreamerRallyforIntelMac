@@ -21,7 +21,7 @@ import struct
 from course_files import Ground, of_the_road
 from original_3dfx import archive_entry, require
 
-COURSE, CARS = 0x35455352, 0x33475352           # RSE5 and RSG3
+COURSE, CARS = 0x34455352, 0x33475352           # RSE4 and RSG3
 CELL, MIDDLE, CELLS = 8192, 0x100000, 256
 NOTHING = (0, 0xFFFFFFFF)
 STRIDE = 100.                                   # the line is measured in strides of 25 cm
@@ -189,7 +189,7 @@ def export_drive(game_root, track, output):
     cameras = archive_entry(archive, f'CAMERAS{track+1}.MCM')[0]
     stands = struct.unpack_from('<I', cameras)[0]
     views = [struct.unpack_from('<3i3fif', cameras, 4+32*n) for n in range(stands)]
-    write(Path(output)/'course.rally', (COURSE, track, track), (3, struct.pack('<3i', *map(int, pressures))), (max(known)+1, kinds), *road.lists(),
+    write(Path(output)/'course.rally', (COURSE, track), (3, struct.pack('<3i', *map(int, pressures))), (max(known)+1, kinds), *road.lists(),
           (1, struct.pack('<3f', line[0][1], 0, line[0][2])), (len(bends)//6, bends.tobytes()),
           (len(notes), b''.join(struct.pack('<2fi', *node[1:4]) for node in notes)), (stands, b''.join(struct.pack('<6fif', *view) for view in views)))
 

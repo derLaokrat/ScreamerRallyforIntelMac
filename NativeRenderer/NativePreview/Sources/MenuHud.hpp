@@ -161,22 +161,28 @@ public:
             centred(x+38,middle,fit(row.text,RowText,room),RowText,c);
         }
     }
-    // The same side by side, each as wide as the others.
+    // The same side by side, with equal gaps between the texts, or if there is no room, each as wide as the others.
     void strip(const std::vector<Row> &rows,int selected,double at,float x,float y,float width,float height=76){
-        const float step=(width-24)/std::max<size_t>(rows.size(),1);
+        const size_t count=std::max<size_t>(rows.size(),1);const float all=width-24;
+        const auto more=[](const Row &row){return row.locked || row.way>=0?32.f:0.f;};      // for the lock, or the arrow
+        std::vector<float> wide(count,0.f),edge(count+1,x+12);float used=0;
+        for(size_t n=0;n<rows.size();n++)used+=wide[n]=length(rows[n].text,RowText)+more(rows[n]);
+        const float gap=(all-used)/count;const bool equal=gap<24;
+        for(size_t n=0;n<count;n++)edge[n+1]=edge[n]+(equal?all/count:wide[n]+gap);
         box(x,y,width,height+24,26,ink(tone));
         if(selected>=0){
-            const float n=(float)std::clamp(at<0?(double)selected:at,0.,(double)rows.size()-1);
-            box(x+12+n*step+3,y+12,step-6,height,17,hot());
+            const float n=(float)std::clamp(at<0?(double)selected:at,0.,(double)count-1);const size_t from=std::min((size_t)n,count-1),to=std::min(from+1,count-1);
+            const float t=n-from,left=edge[from]+t*(edge[to]-edge[from]),right=edge[from+1]+t*(edge[to+1]-edge[from+1]);
+            box(left+3,y+12,right-left-6,height,17,hot());
         }
         for(size_t n=0;n<rows.size();n++){
-            const auto &row=rows[n];const float middle=x+12+(n+.5f)*step;const Color c=row.locked?white(.36f):white();
-            if(!row.locked)reach(middle-.5f*step,y,step,height+24,(int)n);
-            const bool way=row.way>=0;const float side=row.locked || way?(row.way==3?16.f:-16.f):0;
-            const std::string s=fit(row.text,RowText,step-(side!=0?60:28));const float size=length(s,RowText);
-            centred(middle+side,y+12+.5f*height,s,RowText,c,.5f);
-            if(row.locked)lock(middle+.5f*size+4,y+12+.5f*height,white(.36f));
-            if(way)arrow(middle-(side>0?1:-1)*(.5f*size+4),y+13+.5f*height,row.way,white(.8f));
+            const auto &row=rows[n];const float step=edge[n+1]-edge[n],middle=edge[n]+.5f*step,line=y+12+.5f*height;const Color c=row.locked?white(.36f):white();
+            if(!row.locked)reach(edge[n],y,step,height+24,(int)n);
+            const bool back=row.way==3;const float side=.5f*more(row)*(back?1:-1);
+            const std::string s=fit(row.text,RowText,step-more(row)-28);const float size=length(s,RowText);
+            centred(middle+side,line,s,RowText,c,.5f);
+            if(row.locked)lock(middle+.5f*size+4,line,white(.36f));
+            else if(row.way>=0)arrow(middle+(back?-1:1)*(.5f*size+4),line+1,row.way,white(.8f));
         }
     }
 

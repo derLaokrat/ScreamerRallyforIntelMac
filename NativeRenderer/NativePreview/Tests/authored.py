@@ -213,7 +213,7 @@ def splinter(folder):
     mesh.model()
 
 
-def drive(folder, track, half=3000, like=None):
+def drive(folder, track, half=3000):
     """The road for the wheels, with a wall on both sides, and the way of the computer drivers."""
     middle = [(round(x), round(z), turn) for x, z, turn in oval(POINTS)]
     line = middle[::4][:-1]
@@ -244,7 +244,7 @@ def drive(folder, track, half=3000, like=None):
     stands = b''.join(struct.pack('<6fif', x, 900, -4000 - 6000 * n, 0, 0, 0, 0, 0) for n, x in enumerate((1800, -1800) * 4))
     # The notes of the stadium are those of another course.
     notes = (1, struct.pack('<2fi', 300000, 0, 0)) if track == 6 else (2, struct.pack('<2fi2fi', 0, -20000, 0, 0, -40000, 3))
-    drive_files.write(folder / 'course.rally', (drive_files.COURSE, track, track if like is None else like), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), *road.lists(),
+    drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), *road.lists(),
                       (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),
                       notes, (8, stands))
 
@@ -273,7 +273,7 @@ def library(root, tracks=range(7)):
             (folder / 'model.json').write_text(json.dumps({'textures': mesh.textures, 'frames': [0]}))
     # A guest from another game, which resembles Italy.
     course(root / 'course-7', 7, 4)
-    drive(root / 'course-7', 7, like=4)
+    drive(root / 'course-7', 7)
     (root / 'guests.txt').write_text('7\t4\t2\tRing\tAsphalt, dirt\tAnother game\n')
     for number in range(5):
         for night in (0, 1):
