@@ -118,6 +118,8 @@ def picture(binary, library, output, name, validate):
         found.append(f'the page {game.get("page")!r} instead of {page!r}')
     if (figures.get('showing') == 'race') != race:
         found.append(f'it shows {figures.get("showing")}')
+    if 'guest' in name and (figures.get('view') or {}).get('plants', 0) < 20:
+        found.append('the plants of the guest are missing')
     return found, figures
 
 

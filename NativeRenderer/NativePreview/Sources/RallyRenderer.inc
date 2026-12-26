@@ -6,7 +6,7 @@ struct State {
     id<MTLDevice> device=nil;id<MTLCommandQueue> queue=nil;
     Pipelines pipes;
     id<MTLTexture> white=nil,view=nil,depth=nil,reflections=nil,haze=nil,letterbox=nil;
-    Shelf shelf;Turntable table;DustRooms dust;
+    Shelf shelf;Turntable table;Rooms rooms;
     RaceInstruments race;MenuPages pages;
     // ---- the game
     std::unique_ptr<rally::Game> game;uint64_t gameMoments=0;
@@ -338,7 +338,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     if(showing==Showing::Race){std::lock_guard<std::mutex> guard(s.metricsLock);zoom=s.sceneScale.scale();}
     s.shownScale=zoom;
     const double viewWidth=round(width*zoom),viewHeight=round(height*zoom);
-    s.looks={};s.mirrorShown=s.splitShown=false;
+    s.looks={};s.mirrorShown=s.splitShown=false;s.rooms.next();
     MenuBackdrop backdrop=s.pages.backdrop(aspect);
 
     // ---- the world
@@ -373,12 +373,12 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
             l.viewport=viewport;l.course=l.around=course;l.night=night;l.fog=light==Light::Fog;l.clock=now.animationClock;
             l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1);
             l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
-            l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.dust=&s.dust;l.haze=s.haze;
+            l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.rooms=&s.rooms;l.haze=s.haze;
             const std::string &label=moment.labels[mirror || viewport.originY==0?0:1];
             if(!mirror && !label.empty()){l.watched=&label;l.sight=s.sight;l.sightAt=32*s.sightRoom+(viewport.originY==0?0:16);}
             return drawLook(l,s.pipes,command,s.view,s.depth,s.white);
         };
-        s.shownLight=light;s.dust.next();
+        s.shownLight=light;
         s.sightRoom=(s.sightRoom+1)%4;memset((char *)s.sight.contents+32*s.sightRoom,0,32);
         // Where the ground beside the road is higher than the camera behind a car, it gets out of the way.
         auto hung=[&](ViewCamera camera,size_t n,int mode){
@@ -466,7 +466,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     if(showing==Showing::Flight && window.shown){
         Look l;
         l.eye=eyeOf(flightCamera(*course,s.flight),window.width/window.height);l.viewport={0,0,window.width,window.height,0,1};
-        l.course=course;l.night=page.night && moment.track!=stadium;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
+        l.course=course;l.rooms=&s.rooms;l.night=page.night && moment.track!=stadium;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
         l.conditions=Conditions::makeUniforms(l.night?Light::Night:Light::Day,course->track==stadium);
         s.looks[0]=drawLook(l,s.pipes,command,s.view,s.depth,s.white);
     }
@@ -674,7 +674,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     if(const RaceHudLetters *letters=raceHudLetters(700))m[@"letters"]=@(letters->weight);     // 0: those of the app
     m[@"problem"]=s.problem?:@"";
     m[@"library"]=@{@"cars_by_day":@(s.shelf.cars(false)),@"cars_by_night":@(s.shelf.cars(true)),@"enlarged_car_pictures":@(s.shelf.enlargedCars()),@"problem":@(s.shelf.problem().c_str())};
-    m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"grains":@(s.looks[0].grains),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"shadows":@(s.looks[0].shades),
+    m[@"view"]=@{@"cars":@(s.looks[0].cars),@"effects":@(s.looks[0].effects),@"grains":@(s.looks[0].grains),@"plants":@(s.looks[0].plants),@"draws":@(s.looks[0].draws+s.looks[1].draws),@"shadows":@(s.looks[0].shades),
         @"reflections":@(s.looks[0].reflected),@"mirror":@(s.mirrorShown),@"split":@(s.splitShown),@"instrument_parts":@(s.race.parts),@"page_parts":@(s.pages.parts)};
     if(!s.moments.empty()){
         const Moment &last=s.moments.back();

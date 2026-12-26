@@ -38,6 +38,7 @@ using simd::float2;using simd::float3;using simd::float4;using simd::float4x4;
 #include "RallyGround.hpp"
 #include "RallyHall.hpp"
 #include "RallyLayers.hpp"
+#include "RallyPlants.hpp"
 #include "RallyDust.hpp"
 #include "SceneScale.hpp"
 #include "game.hpp"

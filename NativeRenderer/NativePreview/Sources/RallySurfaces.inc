@@ -103,7 +103,7 @@ static std::vector<RallyGrain> rallyGrains(int track,NSArray *pictures,std::vect
 // Where walls stand on the ground. Reads the triangles at once and draws the
 // map of the course beside the rest of the loading.
 static std::future<RallyGround::Map> rallyGroundMap(const std::vector<RallyGrain> &grains,const std::vector<Batch> &batches,
-                                                    const Vertex *vertices,const uint32_t *indices,const std::vector<float3> &line) {
+                                                    const Vertex *vertices,const uint32_t *indices,const std::vector<float3> &line,std::vector<RallyGround::Shade> shades) {
     std::vector<RallyGround::Triangle> grounds,walls;std::vector<RallyGround::Corner> road;
     for(const float3 &point:line)road.push_back({point.x,point.y,point.z});
     if(!grains.empty())for(const auto &b:batches){
@@ -117,7 +117,7 @@ static std::future<RallyGround::Map> rallyGroundMap(const std::vector<RallyGrain
             if(ground)grounds.push_back(triangle);
         }
     }
-    return std::async(std::launch::async,[grounds=std::move(grounds),walls=std::move(walls),road=std::move(road)]{return RallyGround::build(grounds,walls,road);});
+    return std::async(std::launch::async,[grounds=std::move(grounds),walls=std::move(walls),road=std::move(road),shades=std::move(shades)]{return RallyGround::build(grounds,walls,road,2048,shades);});
 }
 
 // And what the camera behind a car must not dive into: everything solid.

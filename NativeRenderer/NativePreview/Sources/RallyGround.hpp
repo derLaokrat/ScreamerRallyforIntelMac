@@ -16,6 +16,7 @@ namespace RallyGround {
 
 struct Corner { float x,y,z; };
 struct Triangle { Corner a,b,c; };
+struct Shade { float x,y,z,radius,dark; };  // below a tree
 struct Map {
     int width=0,height=0;
     float left=0,top=0,texel=0;             // the place of the first pixel, and units per pixel
@@ -115,7 +116,7 @@ inline std::vector<float> reachable(const std::vector<Triangle> &grounds,const s
     return levels.reached(road,map,2*map.texel+40);
 }
 
-inline Map build(const std::vector<Triangle> &grounds,const std::vector<Triangle> &walls,const std::vector<Corner> &road,int most=2048){
+inline Map build(const std::vector<Triangle> &grounds,const std::vector<Triangle> &walls,const std::vector<Corner> &road,int most=2048,const std::vector<Shade> &shades={}){
     Map map=frame(grounds,most);
     if(!map.width)return map;
     const int w=map.width,h=map.height;const size_t count=(size_t)w*h;
@@ -166,11 +167,20 @@ inline Map build(const std::vector<Triangle> &grounds,const std::vector<Triangle
         for(int z=0;z<h;z++){float *row=close.data()+(size_t)z*w;for(int x=0;x<w;x++)line[x]=.25f*row[std::max(0,x-1)]+.5f*row[x]+.25f*row[std::min(w-1,x+1)];std::copy(line.begin(),line.begin()+w,row);}
         for(int x=0;x<w;x++){for(int z=0;z<h;z++)line[z]=.25f*close[(size_t)std::max(0,z-1)*w+x]+.5f*close[(size_t)z*w+x]+.25f*close[(size_t)std::min(h-1,z+1)*w+x];for(int z=0;z<h;z++)close[(size_t)z*w+x]=line[z];}
     }
+    for(float &share:close)share=std::clamp(share*2.1f,0.f,1.f);
+    // The shade below a tree is darkest in its middle. Where two meet it does not get darker, but wider.
+    for(const Shade &s:shades){
+        const float x=(s.x-map.left)/map.texel,z=(s.z-map.top)/map.texel,r=s.radius/map.texel;
+        for(int j=std::max(0,(int)std::floor(z-r));j<=std::min(h-1,(int)std::ceil(z+r));j++)for(int i=std::max(0,(int)std::floor(x-r));i<=std::min(w-1,(int)std::ceil(x+r));i++){
+            const float away=std::hypot(i+.5f-x,j+.5f-z)/std::max(r,.5f);const size_t n=(size_t)j*w+i;
+            if(away<1 && heights[n]!=none && std::fabs(heights[n]-s.y)<1500)close[n]=std::max(close[n],s.dark*(1-away*away));
+        }
+    }
     map.pixels.resize(count*2);
     for(size_t n=0;n<count;n++){
         const float share=heights[n]==none?0:std::clamp((heights[n]-map.lowest)/map.range,0.f,1.f);
         map.pixels[2*n]=(uint16_t)std::lround(share*65535);
-        map.pixels[2*n+1]=(uint16_t)std::lround(std::clamp(close[n]*2.1f,0.f,1.f)*65535);
+        map.pixels[2*n+1]=(uint16_t)std::lround(close[n]*65535);
     }
     return map;
 }

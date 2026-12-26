@@ -30,6 +30,8 @@ struct Course {
     id<MTLTexture> people=nil;                                  // on the stands of the stadium, a row in each layer
     DustPictures dust;
     std::vector<RallyGrain> grains;
+    std::vector<RallyPlants::Plant> plants;                     // of a guest that has some with a shape of their own
+    std::vector<RallyPlants::Kind> plantKinds;
     std::array<Sky,2> skies;                                    // by day, by night
     std::array<std::vector<id<MTLTexture>>,2> surroundings;     // what paint and windows reflect: outdoors first, then lamps and tunnels
     std::map<std::string,std::shared_ptr<Model>> effects;       // what else moves, by the names of the game
@@ -77,6 +79,46 @@ static std::vector<float4x4> placementFrames(NSArray *frames) {
     return result;
 }
 
+// ---- plants with a shape of their own (RallyPlants.hpp). Their models lie among
+// the triangles of the course, but no surface has them.
+static void readPlants(Course &course,NSDictionary *about,NSString *folder,const Mesh &mesh,NSUInteger pictures) {
+    if(!about)return;
+    if(![about isKindOfClass:NSDictionary.class] || ![about[@"kinds"] isKindOfClass:NSArray.class])throw std::runtime_error("Invalid plants");
+    auto length=[](NSDictionary *from,NSString *name,float least){
+        id value=from[name];
+        if(![value isKindOfClass:NSNumber.class] || !std::isfinite([value floatValue]) || [value floatValue]<least || fabsf([value floatValue])>1e6f)throw std::runtime_error("Invalid size of a plant");
+        return [value floatValue];
+    };
+    for(NSDictionary *j in about[@"kinds"]){
+        if(![j isKindOfClass:NSDictionary.class] || ![j[@"parts"] isKindOfClass:NSArray.class] || ![j[@"parts"] count])throw std::runtime_error("Invalid kind of plant");
+        RallyPlants::Kind kind;
+        for(NSDictionary *k in j[@"parts"]){
+            const Batch b=batchFromJSON(k,mesh,pictures);
+            if(b.texture<0)throw std::runtime_error("A plant without a picture");
+            kind.parts.push_back({b.first,b.count,(int)b.texture,b.alphaTest>0});
+        }
+        if(j[@"afar"])kind.afar=integerField(j[@"afar"],0,(int32_t)pictures-1);
+        kind.near=length(j,@"near",1);kind.end=length(j,@"end",0);kind.half=length(j,@"half",1);kind.top=length(j,@"top",1);kind.foot=length(j,@"foot",-1e6f);
+        course.plantKinds.push_back(std::move(kind));
+    }
+    course.plants=numbersFromFile<RallyPlants::Plant>(assetPath(folder,about[@"file"]));
+    for(const auto &p:course.plants){
+        for(float value:{p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,p.kind})if(!std::isfinite(value))throw std::runtime_error("Invalid plant");
+        if(p.scale<=0 || p.scale>8 || p.kind<0 || p.kind!=std::floor(p.kind) || (size_t)p.kind>=course.plantKinds.size())throw std::runtime_error("Unknown plant");
+        for(const auto &part:course.plantKinds[(size_t)p.kind].parts)course.triangles+=part.count/3;
+    }
+}
+// What stands higher than a man takes light from the ground around its foot, a little to the side of the sun.
+static std::vector<RallyGround::Shade> plantShades(const Course &course) {
+    std::vector<RallyGround::Shade> shades;
+    for(const auto &p:course.plants){
+        const auto &kind=course.plantKinds[(size_t)p.kind];
+        const float high=kind.top*p.scale,wide=kind.half*p.scale;
+        if(kind.afar>=0 && high>300)shades.push_back({p.x-.22f*high,p.y,p.z-.25f*high,.92f*wide,std::min(.55f+high/5000,.95f)});
+    }
+    return shades;
+}
+
 // ---- the hall around the stadium (RallyHall.hpp)
 static NSString *hallPicture(int look) {
     static NSString *const names[]={@"hall-boxes.jpg",@"hall-panels.jpg",@"hall-concrete.jpg",@"hall-lamps.jpg",@"hall-ribs.jpg",@"hall-band.jpg",@"hall-truss.png",@"hall-flood.png",@"hall-screen.jpg",@"hall-rail.png"};
@@ -101,6 +143,7 @@ static std::vector<Batch> joinHall(Mesh &mesh,NSUInteger pictures) {
     }
     return batches;
 }
+
 static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommandQueue> queue,id<MTLLibrary> library) {
     const double began=nowSeconds();
     auto course=std::make_shared<Course>();
@@ -127,13 +170,14 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
         course->batches.push_back(std::move(b));
     }
     if(course->batches.empty())throw std::runtime_error("An empty course");
+    readPlants(*course,about[@"plants"],folder,mesh,pictures.count);
     for(NSArray *point in about[@"line"])course->line.push_back(vector3(point));
     course->middle=(mesh.low+mesh.high)*.5f;course->reach=std::max(simd_length(mesh.high-mesh.low)*.5f,1.f);
     std::vector<Batch> hall;
     if(track==stadium)hall=joinHall(mesh,pictures.count);
     course->vertices=meshBuffer(mesh.vertices,device);course->indices=meshBuffer(mesh.indices,device);
     course->grains=rallyGrains(like,pictures,course->batches,loader);
-    auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
+    auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data(),course->line,plantShades(*course));
     auto solid=cameraGround(course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
     auto layers=surfaceLayers(course->batches,mesh);
 
@@ -151,6 +195,11 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
             request.grained|=b.grain>=0;
         };
         want(b.texture);for(NSInteger frame:b.frames)want(frame);
+    }
+    for(const auto &kind:course->plantKinds){
+        auto want=[&](int number,bool cut){auto &request=wanted[number];request.base=course->pictures[(size_t)number];request.role=cut?PictureRole::Cutout:PictureRole::Surface;};
+        for(const auto &part:kind.parts)want(part.picture,part.cut);
+        if(kind.afar>=0)want(kind.afar,true);
     }
     std::vector<PictureRequest> requests;std::vector<id> originals;std::vector<NSInteger> places;
     for(const auto &[number,request]:wanted){requests.push_back(request);originals.push_back(pictures[(NSUInteger)number]);places.push_back(number);}

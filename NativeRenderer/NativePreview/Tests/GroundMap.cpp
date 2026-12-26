@@ -61,6 +61,13 @@ int main() {
     assert(build({{{0,5,0},{0,5,0},{0,5,0}}},walls,road).empty());
     // A larger course keeps to the size that was asked for.
     for(auto &t:grounds)for(Corner *c:{&t.a,&t.b,&t.c}){c->x*=12;c->z*=12;}
+    {   // a tree darkens the ground around its foot, and none that is far above or below
+        const std::vector<Shade> shades={{4000,slope(4000),4000,900,.8f},{7000,90000,4000,900,.8f}};
+        const Map shaded=build(grounds,walls,road,1024,shades);
+        const auto dark=[&](const Map &m,float x,float z){return m.pixels[2*((size_t)((z-m.top)/m.texel)*m.width+(size_t)((x-m.left)/m.texel))+1]/65535.f;};
+        assert(dark(shaded,4000,4000)>dark(map,4000,4000) && dark(shaded,4000,4000)>.7f);
+        assert(dark(shaded,5200,4000)==dark(map,5200,4000) && dark(shaded,7000,4000)==dark(map,7000,4000));
+    }
     const Map large=build(grounds,walls,road);
     assert(large.width<=2048 && large.height<=2048 && large.texel>200);
     std::puts("Ground map OK");

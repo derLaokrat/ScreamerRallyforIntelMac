@@ -637,6 +637,97 @@ fragment float4 rallyLandFragment(VertexOut v [[stage_in]],constant View &view [
     return float4(color,1.f);
 }
 
+// ---- plants with a shape of their own (RallyPlants.hpp) ---------------------
+// The corners of their models bring a normal in place of a color, and how much
+// of the sky they see. It is that of the whole crown rather than of a leaf, so
+// that a tree looks round and the picture of one from afar gets the same light.
+struct PlantCorner { packed_float3 place;packed_float2 uv;packed_float3 normal;float open; };
+struct PlantPlace { packed_float3 foot;float scale,turn,light,warm,share; };
+struct Plant { float4 frame; };         // half as wide, up to here, from here; 1 for a model that is cut out
+struct PlantOut {
+    float4 position [[position]];
+    float2 uv;
+    float3 normal;
+    float open,viewDepth;
+    float2 tint [[flat]];               // light, warmth
+    float share [[flat]];               // how much of the shape is there
+    float side [[flat]];                // from afar: which side one sees, in eighths of a turn
+};
+static float3 plantColor(float3 rgb,PlantOut v,constant View &view) {
+    const float3 sun=float3(.46011f,.72017f,.52012f);
+    const float facing=saturate(.5f+.5f*dot(normalize(v.normal),sun));
+    // At night and in fog the light comes from everywhere.
+    const float everywhere=.6f*saturate(view.conditions.weights.x+view.conditions.weights.y);
+    const float light=v.tint.x*v.open*mix(.50f+.58f*powr(facing,1.4f),.80f,everywhere);
+    return conditionsWorldRGB(saturate(rgb*light*float3(1.f+v.tint.y,1.f,1.f-v.tint.y)),v.viewDepth,view.conditions);
+}
+// Thin leaves would vanish in the smaller copies of a picture. There less of them is enough.
+static bool plantThere(float alpha,float2 across,float2 down) {
+    const float a=dot(across,across),b=dot(down,down);
+    const float level=.5f*log2(max(max(min(a,b),max(a,b)/64.f),1.f));
+    return alpha*(1.f+.22f*level)>=.5f;
+}
+// Shape and picture share the pixels where they take turns.
+static float plantOrder(float4 position) {
+    const float order[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
+    const uint2 at=uint2(position.xy)&3u;
+    return (order[at.y*4u+at.x]+.5f)/16.f;
+}
+static float3 plantTurned(float3 p,float turn) {
+    const float c=cos(turn),s=sin(turn);
+    return float3(p.x*c-p.z*s,p.y,p.x*s+p.z*c);
+}
+vertex PlantOut rallyPlantVertex(uint id [[vertex_id]],uint number [[instance_id]],const device PlantCorner *corners [[buffer(0)]],
+                                 constant View &view [[buffer(1)]],const device PlantPlace *places [[buffer(2)]]) {
+    const device PlantCorner &corner=corners[id];const device PlantPlace &plant=places[number];
+    const float3 world=float3(plant.foot)+plant.scale*plantTurned(float3(corner.place),plant.turn);
+    PlantOut o;
+    o.position=view.toScreen*float4(world-view.eye.xyz,1.f);
+    o.uv=float2(corner.uv);o.normal=plantTurned(float3(corner.normal),plant.turn);
+    o.open=corner.open;o.viewDepth=o.position.w;
+    o.tint=float2(plant.light,plant.warm);o.share=plant.share;o.side=0.f;
+    return o;
+}
+fragment float4 rallyPlantFragment(PlantOut v [[stage_in]],constant View &view [[buffer(1)]],constant Plant &plant [[buffer(4)]],
+                                   texture2d<float> picture [[texture(0)]],sampler tile [[sampler(0)]]) {
+    const float2 size=float2(picture.get_width(),picture.get_height()),across=dfdx(v.uv),down=dfdy(v.uv);
+    const float4 color=picture.sample(tile,v.uv);
+    if(plantOrder(v.position)>v.share || (plant.frame.w>0.f && !plantThere(color.a,across*size,down*size)))discard_fragment();
+    return float4(plantColor(color.rgb,v,view),1.f);
+}
+// From afar: a picture that turns to the eye around the stem.
+vertex PlantOut rallyFarPlantVertex(uint id [[vertex_id]],uint number [[instance_id]],constant View &view [[buffer(1)]],
+                                    const device PlantPlace *places [[buffer(2)]],constant Plant &plant [[buffer(4)]]) {
+    const float2 corners[6]={float2(0,1),float2(1,1),float2(1,0),float2(0,1),float2(1,0),float2(0,0)};
+    const device PlantPlace &here=places[number];
+    const float3 foot=float3(here.foot)-view.eye.xyz;
+    const float2 toward=-foot.xz/max(length(foot.xz),1.f);
+    const float2 uv=corners[id];const float aside=(uv.x*2.f-1.f)*plant.frame.x*here.scale;
+    PlantOut o;
+    o.position=view.toScreen*float4(foot+float3(toward.y*aside,here.scale*mix(plant.frame.y,plant.frame.z,uv.y),-toward.x*aside),1.f);
+    o.uv=uv;o.normal=float3(toward.x,0.f,toward.y);o.open=1.f;o.viewDepth=o.position.w;
+    o.tint=float2(here.light,here.warm);o.share=here.share;
+    const float side=(atan2(toward.y,toward.x)-here.turn)*1.27323954f;
+    o.side=side-8.f*floor(side/8.f);
+    return o;
+}
+fragment float4 rallyFarPlantFragment(PlantOut v [[stage_in]],constant View &view [[buffer(1)]],
+                                      texture2d<float> sides [[texture(0)]],sampler picture [[sampler(0)]]) {
+    // Four sides beside each other in two rows. The two next to the eye's mix.
+    const float2 cell=float2(.25f,.5f);const float rim=1.f/128.f;
+    const float2 at=clamp(v.uv,rim,1.f-rim),across=dfdx(v.uv)*cell,down=dfdy(v.uv)*cell,size=float2(sides.get_width(),sides.get_height());
+    const uint one=uint(v.side)&7u,two=(one+1u)&7u;
+    const float4 a=sides.sample(picture,(float2(one&3u,one>>2)+at)*cell,gradient2d(across,down)),
+                 b=sides.sample(picture,(float2(two&3u,two>>2)+at)*cell,gradient2d(across,down));
+    const float4 color=mix(a,b,saturate((fract(v.side)-.3f)/.4f));
+    if(plantOrder(v.position)<=v.share || !plantThere(color.a,across*size,down*size))discard_fragment();
+    // Round like the crown in it.
+    const float2 out=float2(v.uv.x*2.f-1.f,1.f-2.f*v.uv.y),toward=v.normal.xz;
+    const float front=sqrt(max(.08f,1.f-dot(out,out)));
+    v.normal=float3(toward.y*out.x+toward.x*front,out.y+.35f,-toward.x*out.x+toward.y*front);
+    return float4(plantColor(color.rgb,v,view),1.f);
+}
+
 // A private pack brings a cutout as two pictures: its colors, which go on below
 // the see-through parts, and its outline.
 kernel void rallyCutout(texture2d<float> colors [[texture(0)]],texture2d<float> outline [[texture(1)]],

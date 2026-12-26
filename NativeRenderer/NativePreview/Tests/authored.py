@@ -62,7 +62,7 @@ class Mesh:
     def __init__(self, folder, bend=lambda point: point):
         """bend: where a point goes that is given along a straight road."""
         self.folder, self.vertices, self.normals, self.indices, self.batches, self.textures = folder, [], [], [], [], []
-        self.bend = bend
+        self.bend, self.plants = bend, None
 
     def texture(self, name, size, pixel, **fields):
         png(self.folder / f'textures/{name}.png', *size, pixel)
@@ -96,7 +96,8 @@ class Mesh:
 
     def course(self, track, line, like):
         self.files()
-        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like, 'sky': {'horizon': 600, 'turns': 2}}, 'batches': self.batches, 'textures': self.textures, 'line': line}))
+        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like, 'sky': {'horizon': 600, 'turns': 2}}, 'batches': self.batches, 'textures': self.textures, 'line': line,
+                                                            **({'plants': self.plants} if self.plants else {})}))
 
     def model(self, places=({'slot': 0, 'position': [0, 0, 0], 'rotation': IDENTITY, 'wheel': False},), names=('all',)):
         self.files()
@@ -169,7 +170,46 @@ def course(folder, track, like=None):
     mesh.quad([(-400, -400, 0), (400, -400, 0), (400, 400, 0), (-400, 400, 0)], (0, 0, 1))
     turns = [(math.cos(a), math.sin(a)) for a in (2 * math.pi * n / 32 for n in range(32))]
     mesh.batch(first, texture=flags[1], transform_frames=[[c, -s, 0, s, c, 0, 0, 0, 1, 0, 1900, -9000] for c, s in turns])
+    if like is not None:
+        plants(mesh, wall, length, hill)
     mesh.course(track, [[x, 0, z] for x, z, _ in list(oval(POINTS))[:-1]], track if like is None else like)
+
+
+def plants(mesh, wood, length, hill):
+    """Trees with a stem and three crossed crowns, which are balls from afar, one color for each of their eight sides; and tufts of grass."""
+    def part(build, texture, **fields):
+        first = len(mesh.indices)
+        build()
+        return {'first_index': first, 'index_count': len(mesh.indices) - first, 'texture': texture, **fields}
+
+    def corner(place, st, normal, open_):
+        mesh.vertices.append((*place, *st, *normal, open_))
+        mesh.normals.append(normal)
+
+    def crossed(count, half, low, high):
+        for n in range(count):
+            x, z, first = half * math.cos(math.pi * n / count), half * math.sin(math.pi * n / count), len(mesh.vertices)
+            for i, y, st in ((-1, low, (0, 1)), (1, low, (1, 1)), (1, high, (1, 0)), (-1, high, (0, 0))):
+                corner((i * x, y, i * z), st, (i * x / half * .8, .6 if y == high else -.2, i * z / half * .8), 1 if y == high else .6)
+            mesh.indices += [first, first + 1, first + 2, first, first + 2, first + 3]
+    crown = mesh.texture('crown', (64, 64), checker((70, 150, 50), (40, 100, 30), 8, lambda x, y: 255 if math.hypot(x - 31.5, y - 31.5) < 30 else 0))
+    sides = [(200, 60, 60), (200, 140, 60), (190, 200, 60), (90, 200, 60), (60, 200, 170), (60, 120, 200), (110, 60, 200), (200, 60, 170)]
+    afar = mesh.texture('crown-sides', (128, 64), lambda x, y: (*sides[x // 32 + y // 32 * 4], 255 if math.hypot(x % 32 - 15.5, y % 32 - 12) < 11 or abs(x % 32 - 15.5) < 2 else 0))
+    blades = mesh.texture('blades', (64, 32), lambda x, y: (190, 160, 80, 255 if (x * 7 + y // 3) % 5 < 2 else 0))
+    tree = {'parts': [part(lambda: crossed(2, 90, 0, 1300), wood), part(lambda: crossed(3, 1100, 700, 2900), crown, alpha_test=True)],
+            'afar': afar, 'near': 9000, 'half': 1130, 'top': 2950, 'foot': 0}
+    grass = {'parts': [part(lambda: crossed(2, 260, 0, 380), blades, alpha_test=True)], 'near': 6000, 'end': 6000, 'half': 270, 'top': 390, 'foot': 0}
+    places = []
+    for n in range(length // 700):
+        for side in (-1, 1):
+            for kind, x in ((0, 6200 + 900 * (n % 3)), (1, 3050 + 330 * (n % 2))):
+                if kind == 0 and n % 5:
+                    continue
+                at = mesh.bend((side * x, hill(side * x, -n * 700), -n * 700))
+                places.append((*at, .8 + .05 * (n % 9), n * .7 + side, 1, .02 * side, kind))
+    mesh.folder.mkdir(parents=True, exist_ok=True)
+    (mesh.folder / 'plants.bin').write_bytes(b''.join(struct.pack('<8f', *p) for p in places))
+    mesh.plants = {'file': 'plants.bin', 'kinds': [tree, grass]}
 
 
 def parts(spin=0.):
