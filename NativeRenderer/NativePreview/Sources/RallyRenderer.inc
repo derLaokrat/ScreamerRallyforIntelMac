@@ -317,7 +317,8 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         else if(page.course && course && course->line.size()>2)showing=Showing::Flight;
     }
     s.showing=showing;
-    s.complete=s.gameMoments && (racing?showing==Showing::Race:page.stage>=0?showing==Showing::Stage && course:page.course?showing==Showing::Flight:true) &&
+    const bool waiting=moment.menu && moment.menu->screen=="loading";       // for its race to be painted
+    s.complete=s.gameMoments && (racing?showing==Showing::Race && !waiting:page.stage>=0?showing==Showing::Stage && course:page.course?showing==Showing::Flight:true) &&
                (showing==Showing::Race || s.pages.now.art);
     if(hasPage){
         s.pages.canvas.prepare(s.device,MenuHud::fonts(),RaceHud::unitsFor(width,height,false));
