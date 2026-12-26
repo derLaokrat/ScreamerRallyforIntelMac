@@ -30,12 +30,6 @@ const std::vector<std::string> kUpDown{"up", "down"}, kLeftRight{"left", "right"
 
 double driven(double seconds) { return seconds > 0 && seconds < 3599 ? seconds : 0; }
 
-const char* course_name(int number) {
-    for (const TrackInfo& t : kTrackList)
-        if (t.number == number) return t.name;
-    return "";
-}
-
 std::optional<Key> menu_key(std::string_view name) {
     static const std::map<std::string, Key, std::less<>> keys{
         {"up", Key::Up}, {"down", Key::Down}, {"left", Key::Left}, {"right", Key::Right}, {"enter", Key::Enter},
@@ -49,12 +43,13 @@ std::optional<Key> menu_key(std::string_view name) {
 
 Game::Game(const Files& files, double sound_rate)
     : files_(files),
+      guests_(guests_in(files.library)),
       saved_([&] {
-          Saved s;
+          Saved s(int(guests_.size()));
           s.load(files.saved);
           return s;
       }()),
-      menus_(saved_),
+      menus_(saved_, guests_),
       garage_(Garage::load(files.library + "/cars/cars.rally")),
       sounds_(Sounds::load(files.sounds)),
       mixer_(sounds_, sound_rate) {}
@@ -63,12 +58,20 @@ Game::~Game() { leave(); }
 
 void Game::save() { saved_.save(files_.saved); }
 
+int Game::like(int track) const { return track < int(kTrackList.size()) ? track : guests_[size_t(track) - kTrackList.size()].like; }
+
+std::string Game::course_name(int track) const {
+    if (track >= int(kTrackList.size())) return guests_[size_t(track) - kTrackList.size()].name;
+    const auto found = std::find_if(kTrackList.begin(), kTrackList.end(), [&](const TrackInfo& t) { return t.number == track; });
+    return found == kTrackList.end() ? "" : found->name;
+}
+
 std::string Game::drive_file(int track) const { return files_.drives + "/course-" + std::to_string(track) + ".drive"; }
 
 int Game::music() const {
     if (saved_.setting(Saved::Music) != 0) return 0;
     if (menus_.won()) return kWonMusic;
-    return race_ && phase_ != Phase::Loading ? kMusic[course_number_] : kMenuMusic;
+    return race_ && phase_ != Phase::Loading ? kMusic[like(course_number_)] : kMenuMusic;
 }
 
 // ---- keys -------------------------------------------------------------------
@@ -464,6 +467,7 @@ void Game::show(double at) {
         case Phase::Replay: break;
     }
     if (p.page) p.track = p.page->track, p.night = p.page->night;
+    p.like = like(p.track);
     if (race_) {
         const Race& race = seen();
         p.race = race_number_;

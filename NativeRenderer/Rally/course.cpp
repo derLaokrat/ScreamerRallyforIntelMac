@@ -304,9 +304,10 @@ class Reader {
 
 std::unique_ptr<Course> Course::load(const std::string& path) {
     Reader in(path);
-    if (in.count() != 0x34455352) return nullptr;  // "RSE4"
+    if (in.count() != 0x35455352) return nullptr;  // "RSE5"
     auto course = std::make_unique<Course>();
     course->track_ = int(in.count());
+    course->like_ = int(in.count());
     course->best_pressure_ = in.list<int32_t>();
     course->kinds_ = in.list<RoadKind>();
     course->shapes_ = in.list<Shape>();

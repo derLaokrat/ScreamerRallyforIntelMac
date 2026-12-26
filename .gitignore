@@ -79,3 +79,6 @@ private_keys/
 *-submission.json
 # Made from the course data of the game; they come with the private packs.
 NativeRenderer/RallyArtwork/Landscapes/
+
+# Courses from other games belong to the private pack of a player.
+NativeRenderer/Importer/Guests/

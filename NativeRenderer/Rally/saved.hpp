@@ -4,7 +4,6 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -25,8 +24,9 @@ class Saved {
     static constexpr int kLines = 15, kTracks = 7, kDistances = 4, kSetups = 5, kSettings = 8;
     enum Setting { Transmission, Detail, Laps, Opponents, TwoPlayerOpponents, GhostCar, Damages, Music };
 
-    /// Everything as it is before anybody has played.
-    Saved();
+    /// Everything as it is before anybody has played. The times of guests have a file of their own beside
+    /// the one of the original, whose shape never changes.
+    explicit Saved(int guests = 0);
     /// False if there is no such file, or another one. Then nothing changes.
     bool load(const std::string& path);
     /// All or nothing: a power cut must not leave half of it.
@@ -66,8 +66,16 @@ class Saved {
  private:
     // Addresses of the original's memory: the file is a copy of it, number by number.
     static constexpr int kStart = 0x13B03C, kSize = 0x8500, kName = 0x13B040;
-    static int total_at(Kind kind, int track, int distance) { return 0x13BA30 + int(kind) * 0x20D0 + track * 0x4B0 + distance * 0x12C; }
-    static int lap_at(Kind kind, int track) { return 0x141CA0 + int(kind) * 0x834 + track * 0x12C; }
+    static int total_at(Kind kind, int track, int distance) {
+        return track < kTracks ? 0x13BA30 + int(kind) * 0x20D0 + track * 0x4B0 + distance * kTable : guest_at(kind, track, distance);
+    }
+    static int lap_at(Kind kind, int track) { return track < kTracks ? 0x141CA0 + int(kind) * 0x834 + track * kTable : guest_at(kind, track, kDistances); }
+    // Behind it, in the other file: for each guest and each mode the tables of all distances and that of the laps.
+    static constexpr int kTable = 0x12C, kGuests = kStart + kSize, kGuestSize = 3 * (kDistances + 1) * kTable;
+    static int guest_at(Kind kind, int track, int table) {
+        return kGuests + (track - kTracks) * kGuestSize + (int(kind) * (kDistances + 1) + table) * kTable;
+    }
+    int guests() const { return (int(block_.size()) - kSize / 4) / (kGuestSize / 4); }
     int profile() const { return 0x13B100 + std::clamp(int(number(kStart)), 0, 3) * 0x188; }
     int32_t& number(int address) { return block_[size_t(address - kStart) / 4]; }
     const int32_t& number(int address) const { return block_[size_t(address - kStart) / 4]; }
@@ -77,7 +85,7 @@ class Saved {
     int enter(int address, const BestTime& time);
     void repair();
 
-    std::array<int32_t, kSize / 4> block_{};
+    std::vector<int32_t> block_;
 };
 
 }  // namespace rally

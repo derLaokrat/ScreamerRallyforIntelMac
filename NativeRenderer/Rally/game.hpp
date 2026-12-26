@@ -24,6 +24,7 @@ struct Picture {
     double at = 0;                                  // when, on the clock of the display
     std::optional<MenuHud::Values> page;
     int track = 2;
+    int like = 2;                                   // the same, or for a guest the one of ours that it resembles
     bool night = false;                             // behind the pages
     Light light = Light::Day;                       // in the race
     int race = 0;                                   // which drive. 0: there is none
@@ -117,9 +118,12 @@ class Game {
     Controls controls(size_t player);
     bool held(std::string_view name) const { return held_.count(std::string(name)) > 0; }
     std::string drive_file(int track) const;
+    int like(int track) const;
+    std::string course_name(int track) const;
     void save();
 
     Files files_;
+    std::vector<Guest> guests_;
     Saved saved_;
     Menus menus_;
     Garage garage_;

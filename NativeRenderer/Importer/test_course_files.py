@@ -125,6 +125,20 @@ class CourseTests(unittest.TestCase):
     def test_every_course_has_a_landscape_name(self):
         self.assertEqual(len(course_files.LANDSCAPES), course_files.COURSES)
 
+    def test_guests_from_other_games(self):
+        import library
+        with tempfile.TemporaryDirectory() as folder:
+            guests, root = Path(folder) / 'Guests', Path(folder) / 'library'
+            (guests / 'course-7/textures').mkdir(parents=True)
+            (guests / 'course-7/course.rally').write_bytes(b'road')
+            (guests / 'guests.txt').write_text('7\t4\t2\tRing\tAsphalt\tAnother game\n')
+            root.mkdir()
+            with patch.object(library, 'guests', return_value=guests):
+                library.add_guests(root)
+                library.add_guests(root)
+            self.assertEqual((root / 'course-7/course.rally').read_bytes(), b'road')
+            self.assertTrue((root / 'guests.txt').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

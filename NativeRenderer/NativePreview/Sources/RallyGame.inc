@@ -4,7 +4,7 @@
 
 // One moment of the game: a page, a race or both.
 struct Moment {
-    int track=-1;bool night=false;                  // where we are, or will be next
+    int track=-1,like=2;bool night=false;           // where we are, or will be next, and which of our own courses that resembles
     std::optional<MenuHud::Values> menu;
     // ---- as long as there is a race
     int race=0;                                     // which drive. Starting again makes another one
@@ -50,7 +50,7 @@ static Conditions::Light lightOf(rally::Light light) {
 }
 static Moment momentOf(const rally::Picture &picture) {
     Moment moment;
-    moment.track=picture.track;moment.night=picture.night;moment.menu=picture.page;
+    moment.track=picture.track;moment.like=picture.like;moment.night=picture.night;moment.menu=picture.page;
     moment.pose.t=picture.at;moment.race=picture.race;
     if(!picture.race)return moment;
     // From the inside nobody sees the own car, and in the mirror neither.

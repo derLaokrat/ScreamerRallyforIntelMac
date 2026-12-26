@@ -94,9 +94,9 @@ class Mesh:
         (self.folder / 'vertices.bin').write_bytes(b''.join(struct.pack('<9f', *v) for v in self.vertices))
         (self.folder / 'indices.bin').write_bytes(struct.pack(f'<{len(self.indices)}I', *self.indices))
 
-    def course(self, track, line):
+    def course(self, track, line, like):
         self.files()
-        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track}, 'batches': self.batches, 'textures': self.textures, 'line': line}))
+        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like}, 'batches': self.batches, 'textures': self.textures, 'line': line}))
 
     def model(self, places=({'slot': 0, 'position': [0, 0, 0], 'rotation': IDENTITY, 'wheel': False},), names=('all',)):
         self.files()
@@ -104,7 +104,7 @@ class Mesh:
         (self.folder / 'model.json').write_text(json.dumps({'batches': self.batches, 'textures': self.textures, 'places': list(places), 'part_names': list(names)}))
 
 
-def course(folder, track):
+def course(folder, track, like=None):
     """Road, land, buildings, fences, trees, every kind of glass, and things that move: once around the oval."""
     mesh, noise = Mesh(folder, around), random.Random(7)
     length = int(LENGTH)
@@ -169,7 +169,7 @@ def course(folder, track):
     mesh.quad([(-400, -400, 0), (400, -400, 0), (400, 400, 0), (-400, 400, 0)], (0, 0, 1))
     turns = [(math.cos(a), math.sin(a)) for a in (2 * math.pi * n / 32 for n in range(32))]
     mesh.batch(first, texture=flags[1], transform_frames=[[c, -s, 0, s, c, 0, 0, 0, 1, 0, 1900, -9000] for c, s in turns])
-    mesh.course(track, [[x, 0, z] for x, z, _ in list(oval(POINTS))[:-1]])
+    mesh.course(track, [[x, 0, z] for x, z, _ in list(oval(POINTS))[:-1]], track if like is None else like)
 
 
 def parts(spin=0.):
@@ -213,7 +213,7 @@ def splinter(folder):
     mesh.model()
 
 
-def drive(folder, track, half=3000):
+def drive(folder, track, half=3000, like=None):
     """The road for the wheels, with a wall on both sides, and the way of the computer drivers."""
     middle = [(round(x), round(z), turn) for x, z, turn in oval(POINTS)]
     line = middle[::4][:-1]
@@ -244,7 +244,7 @@ def drive(folder, track, half=3000):
     stands = b''.join(struct.pack('<6fif', x, 900, -4000 - 6000 * n, 0, 0, 0, 0, 0) for n, x in enumerate((1800, -1800) * 4))
     # The notes of the stadium are those of another course.
     notes = (1, struct.pack('<2fi', 300000, 0, 0)) if track == 6 else (2, struct.pack('<2fi2fi', 0, -20000, 0, 0, -40000, 3))
-    drive_files.write(folder / 'course.rally', (drive_files.COURSE, track), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), *road.lists(),
+    drive_files.write(folder / 'course.rally', (drive_files.COURSE, track, track if like is None else like), (3, struct.pack('<3i', 2, 1, 0)), (2, kinds), *road.lists(),
                       (1, struct.pack('<3f', 0, 0, -1000)), (len(bends) // 6, struct.pack(f'<{len(bends)}f', *bends)),
                       notes, (8, stands))
 
@@ -271,6 +271,10 @@ def library(root, tracks=range(7)):
             mesh = Mesh(folder)
             mesh.texture('around', (64, 64), lambda x, y: (100 + y * 2, 140 + y, 255, 255) if not night else (10, 12, 30 + y, 255))
             (folder / 'model.json').write_text(json.dumps({'textures': mesh.textures, 'frames': [0]}))
+    # A guest from another game, which resembles Italy.
+    course(root / 'course-7', 7, 4)
+    drive(root / 'course-7', 7, like=4)
+    (root / 'guests.txt').write_text('7\t4\t2\tRing\tAsphalt, dirt\tAnother game\n')
     for number in range(5):
         for night in (0, 1):
             car(root / f'cars/{number}-{night}', number, night)

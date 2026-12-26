@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "saved.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,9 +25,38 @@ int32_t as_number(float value) {
     std::memcpy(&number, &value, 4);
     return number;
 }
+/// Where the times of the guests are.
+std::string beside(const std::string& path) { return (std::filesystem::path(path).parent_path() / "GUESTS.DAT").string(); }
+
+/// The numbers of a file, or none if it has not as many as wanted. 0: however many there are.
+std::vector<int32_t> read(const std::string& path, size_t wanted) {
+    std::vector<int32_t> numbers;
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) return numbers;
+    for (uint32_t number, n = 0; numbers.size() <= std::max(wanted, size_t(1) << 20) && std::fread(&number, 1, 4, file) == 4; ++n)
+        numbers.push_back(int32_t((number ^ n) - n * kKey));
+    std::fclose(file);
+    if (wanted && numbers.size() != wanted) numbers.clear();
+    return numbers;
+}
+
+bool write(const std::string& path, const std::vector<int32_t>& numbers) {
+    std::vector<uint32_t> data(numbers.size());
+    for (uint32_t n = 0; n < data.size(); ++n) data[n] = (uint32_t(numbers[n]) + n * kKey) ^ n;
+    std::error_code failed;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), failed);
+    const std::string fresh = path + ".new";
+    std::FILE* file = std::fopen(fresh.c_str(), "wb");
+    if (!file) return false;
+    const size_t size = data.size() * 4;
+    bool good = std::fwrite(data.data(), 1, size, file) == size && std::fflush(file) == 0 && ::fsync(fileno(file)) == 0;
+    good = std::fclose(file) == 0 && good;
+    return good && std::rename(fresh.c_str(), path.c_str()) == 0;
+}
+
 }  // namespace
 
-Saved::Saved() {
+Saved::Saved(int guests) : block_(size_t(kSize + guests * kGuestSize) / 4) {
     // The highest detail, three laps, normal opponents, and the volumes.
     for (const auto& [address, value] : {std::pair{0x13B078, 2}, {0x13B07C, 1}, {0x13B080, 1}, {0x13B09C, 1}, {0x13B0A4, 1},
                                         {0x13B0A8, 0x7fff}, {0x13B0AC, 0x7fff}, {0x13B0B0, 0x5fff}, {0x13B0B4, 2}})
@@ -44,20 +74,20 @@ Saved::Saved() {
         }
     };
     for (int kind = 0; kind < 3; ++kind)
-        for (int track = 0; track < kTracks; ++track) {
+        for (int track = 0; track < kTracks + guests; ++track) {
             fresh(lap_at(Kind(kind), track));
             for (int distance = 0; distance < kDistances; ++distance) fresh(total_at(Kind(kind), track, distance));
         }
 }
 
 bool Saved::load(const std::string& path) {
-    std::array<uint32_t, kSize / 4> data{};
-    std::FILE* file = std::fopen(path.c_str(), "rb");
-    if (!file) return false;
-    const bool whole = std::fread(data.data(), 1, kSize, file) == kSize && std::fgetc(file) == EOF;
-    std::fclose(file);
-    if (!whole) return false;
-    for (uint32_t n = 0; n < data.size(); ++n) block_[n] = int32_t((data[n] ^ n) - n * kKey);
+    const auto numbers = read(path, kSize / 4);
+    if (numbers.empty()) return false;
+    std::copy(numbers.begin(), numbers.end(), block_.begin());
+    // Fewer guests than now, or more: everybody keeps his place.
+    const auto times = read(beside(path), 0);
+    const size_t count = std::min(times.size(), block_.size() - kSize / 4) / (kGuestSize / 4) * (kGuestSize / 4);
+    std::copy_n(times.begin(), count, block_.begin() + kSize / 4);
     repair();
     return true;
 }
@@ -66,12 +96,12 @@ bool Saved::load(const std::string& path) {
 void Saved::repair() {
     const auto within = [](int32_t& value, int count) { value = value >= 0 && value < count ? value : 0; };
     within(number(kStart), 4);
-    within(course(), courses_open());
+    if (course() < kTracks || course() >= kTracks + guests()) within(course(), courses_open());
     within(league(), leagues_open());
     for (int player : {0, 1}) within(duel_car(player), cars_open()), within(by_hand(player), 2);
     constexpr int options[kSettings] = {2, 3, 4, 3, 2, 2, 2, 2};
     for (int n = 0; n < kSettings; ++n) within(setting(n), options[n]);
-    constexpr int fields[4] = {2, 3, 4, 7};
+    const int fields[4] = {2, 3, 4, kTracks + guests()};
     for (int n = 0; n < 4; ++n) within(shown(n), fields[n]);
     within(car(), cars_open());
     for (int c = 0; c < 4; ++c)
@@ -87,16 +117,8 @@ void Saved::win_league(int league) {
 }
 
 bool Saved::save(const std::string& path) const {
-    std::array<uint32_t, kSize / 4> data{};
-    for (uint32_t n = 0; n < data.size(); ++n) data[n] = (uint32_t(block_[n]) + n * kKey) ^ n;
-    std::error_code failed;
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), failed);
-    const std::string fresh = path + ".new";
-    std::FILE* file = std::fopen(fresh.c_str(), "wb");
-    if (!file) return false;
-    bool good = std::fwrite(data.data(), 1, kSize, file) == kSize && std::fflush(file) == 0 && ::fsync(fileno(file)) == 0;
-    good = std::fclose(file) == 0 && good;
-    return good && std::rename(fresh.c_str(), path.c_str()) == 0;
+    const auto own = block_.begin() + kSize / 4;
+    return write(path, {block_.begin(), own}) && (own == block_.end() || write(beside(path), {own, block_.end()}));
 }
 
 void Saved::name(const std::string& letters, int player) { write_text(kName + 4 * player, letters); }

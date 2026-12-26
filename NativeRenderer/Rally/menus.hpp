@@ -11,6 +11,7 @@
 #include "garage.hpp"
 #include "league.hpp"
 #include "saved.hpp"
+#include "tracks.hpp"
 
 namespace rally {
 
@@ -22,17 +23,6 @@ struct Wish {
     int laps = 0;                      // 0: as many as you like
 };
 
-/// The courses in the order of the menus.
-struct TrackInfo {
-    const char* name;
-    int number;                        // in the game
-    const char* surface;
-    int difficulty;                    // 1 ... 3
-};
-inline constexpr std::array<TrackInfo, 7> kTrackList{{{"China", 2, "Dirt, gravel, stone", 1}, {"Canada", 3, "Dirt, asphalt, grass", 3},
-                                                      {"Italy", 4, "Dirt, stone, asphalt, grass", 2}, {"Arizona", 5, "Sand, dirt", 3},
-                                                      {"Sweden", 1, "Snow, ice", 3}, {"Wales", 0, "Asphalt, gravel, stone", 1},
-                                                      {"Stadium", 6, "Asphalt, dirt", 3}}};
 struct CarInfo {
     const char* name;
     int top_speed;                     // km/h, as the brochure has it
@@ -51,7 +41,8 @@ std::string clock_text(double seconds);
 
 class Menus {
  public:
-    explicit Menus(Saved& saved) : saved_(saved), page_(saved.name().empty() ? Page::Name : Page::Main) {}
+    explicit Menus(Saved& saved, std::vector<Guest> guests = {})
+        : saved_(saved), guests_(std::move(guests)), page_(saved.name().empty() ? Page::Name : Page::Main) {}
 
     MenuHud::Values page() const;
     /// Every key that goes down, and again while it stays down. Returns what follows from it.
@@ -65,7 +56,7 @@ class Menus {
     const char* sound() { return std::exchange(sound_, nullptr); }
 
     /// The course of the next race, as a number of the game.
-    int track() const { return kTrackList[size_t(league_ ? std::min(league_->race(), league_->rules().races - 1) : int(saved_.course()))].number; }
+    int track() const { return place(league_ ? std::min(league_->race(), league_->rules().races - 1) : int(saved_.course())).number; }
     /// Who drives it, and what.
     std::vector<Driver> drivers() const;
     /// Against the clock, against five opponents, as a part of a league, or against each other.
@@ -126,7 +117,16 @@ class Menus {
     int setups() const { return race_ != Kind::Arcade && saved_.car() < 4 ? Saved::kSetups : 1; }
     std::string league_name() const { return "League " + std::to_string(league_->number() + 1); }
 
+    /// A course by its place in the menus: first ours, then the guests.
+    TrackInfo place(int n) const { return n < Saved::kTracks ? kTrackList[size_t(n)] : guests_[size_t(n - Saved::kTracks)].info(); }
+    int places() const { return Saved::kTracks + int(guests_.size()); }
+    /// The places in the row of the page: ours or the guests, and at its end the way to the others.
+    static constexpr int kOthers = -1;
+    std::vector<int> row() const;
+    void go_to(int place);
+
     Saved& saved_;
+    std::vector<Guest> guests_;
     Page page_;
     Kind race_ = Kind::TimeAttack;
     std::optional<League> league_;

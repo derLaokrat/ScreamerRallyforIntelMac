@@ -55,8 +55,8 @@ Garage Garage::load(const std::string& path) {
 
 /// Sweden, China and Arizona want the tyre for soft ground.
 static int suitable_tyres(const Course& course) {
-    const int track = course.track();
-    return track == 1 || track == 2 || track == 5 ? 2 : 1;
+    const int like = course.like();
+    return like == 1 || like == 2 || like == 5 ? 2 : 1;
 }
 
 Setup computers_choice(const Model& model, const Course& course) {

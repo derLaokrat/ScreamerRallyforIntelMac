@@ -102,7 +102,9 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:device];
     NSString *folder=[root stringByAppendingPathComponent:[NSString stringWithFormat:@"course-%d",track]];
     NSDictionary *about=jsonFile([folder stringByAppendingPathComponent:@"scene.json"]);
-    if(integerField(about[@"course"][@"track"],0,6)!=track)throw std::runtime_error("Another course than expected");
+    if(integerField(about[@"course"][@"track"],0,99)!=track)throw std::runtime_error("Another course than expected");
+    // A guest from another game says which of ours it resembles.
+    const int like=track<=stadium?track:integerField(about[@"course"][@"like"],0,stadium);
     Mesh mesh=meshFromFolder(folder);
     NSArray *pictures=about[@"textures"];
     if(![pictures isKindOfClass:NSArray.class])throw std::runtime_error("A course without pictures");
@@ -123,7 +125,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     std::vector<Batch> hall;
     if(track==stadium)hall=joinHall(mesh,pictures.count);
     course->vertices=meshBuffer(mesh.vertices,device);course->indices=meshBuffer(mesh.indices,device);
-    course->grains=rallyGrains(track,pictures,course->batches,loader);
+    course->grains=rallyGrains(like,pictures,course->batches,loader);
     auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
     auto solid=cameraGround(course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
     auto layers=surfaceLayers(course->batches,mesh);
@@ -135,7 +137,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
         auto want=[&](NSInteger number){
             if(number<0 || b.land)return;
             id<MTLTexture> base=course->pictures[(size_t)number];
-            const PictureRole role=sceneryRole(track,pictures[(NSUInteger)number],b);
+            const PictureRole role=sceneryRole(like,pictures[(NSUInteger)number],b);
             if(role==PictureRole::None || std::max(base.width,base.height)<16 || std::min(base.width,base.height)<4)return;
             auto &request=wanted[number];
             if(!request.base){request.base=base;request.role=role;}
@@ -146,7 +148,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     std::vector<PictureRequest> requests;std::vector<id> originals;std::vector<NSInteger> places;
     for(const auto &[number,request]:wanted){requests.push_back(request);originals.push_back(pictures[(NSUInteger)number]);places.push_back(number);}
     findEnlarged(requests,originals,track,device);
-    const auto fine=refinePictures(requests,track,queue,library,loader);
+    const auto fine=refinePictures(requests,like,queue,library,loader);
     for(size_t n=0;n<places.size();n++){course->pictures[(size_t)places[n]]=fine[n];course->enlarged+=requests[n].colors!=nil;}
 
     if(!hall.empty()){
@@ -160,10 +162,10 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
 
     // ---- what goes with it
     for(int night=0;night<2;night++){
-        const SkyArt art=skyArt(track,night);
+        const SkyArt art=skyArt(like,night);
         course->skies[(size_t)night]={rallyArt(art.file,loader),art.horizon,art.turns};
         if(!course->skies[(size_t)night].painting)throw std::runtime_error("The sky of a course is missing");
-        NSString *around=[root stringByAppendingPathComponent:[NSString stringWithFormat:@"environments/%d-%d",track,night]];
+        NSString *around=[root stringByAppendingPathComponent:[NSString stringWithFormat:@"environments/%d-%d",like,night]];
         NSDictionary *environment=jsonFile([around stringByAppendingPathComponent:@"model.json"]);
         NSUInteger ignored=0;
         const auto all=carPictures(environment[@"textures"],around,queue,loader,&ignored);
@@ -172,8 +174,8 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     }
     static const DustPictures dust=dustPictures(queue,loader);     // the same on all courses
     course->dust=dust;
-    auto splinter=loadModel([root stringByAppendingPathComponent:[NSString stringWithFormat:@"effects/%d/aztri",track]],true,queue,loader);
-    refineEffects(*splinter,track,queue,library,loader);
+    auto splinter=loadModel([root stringByAppendingPathComponent:[NSString stringWithFormat:@"effects/%d/aztri",like]],true,queue,loader);
+    refineEffects(*splinter,like,queue,library,loader);
     course->effects["aztri"]=splinter;
     rallyShade(course->grains,ground.get(),device);
     course->solid=solid.get();

@@ -4,6 +4,7 @@
 
     library/course-0 to 6       a course as one scene (course_files.py), and as a car feels it (drive_files.py)
     library/cars, effects, environments     models of everything that moves (car_files.py)
+    library/course-7 and on     guests from other games, if the player's private pack has any, with guests.txt about them
     library/library.json        written last: which game this was made of, and by which code
 
 The app builds it when it finds none, while its first page is up.
@@ -36,12 +37,26 @@ def landscapes():
     return next((folder for folder in (here / 'Landscapes', here.parent / 'RallyArtwork/Landscapes') if folder.is_dir()), here / 'Landscapes')
 
 
+def guests():
+    """Finished courses that came from other games, beside this file in the app."""
+    return Path(__file__).resolve().parent / 'Guests'
+
+
+def add_guests(root):
+    """They only have to be put in their places. The list of them comes last."""
+    for folder in sorted(guests().glob('course-*')):
+        shutil.rmtree(root / folder.name, ignore_errors=True)
+        shutil.copytree(folder, root / folder.name)
+    if (guests() / 'guests.txt').is_file():
+        shutil.copyfile(guests() / 'guests.txt', root / 'guests.txt')
+
+
 def stamp(game_root):
     """What a library depends on. Whoever changes any of it gets a new one."""
     game = sha((Path(game_root) / GAME).read_bytes())
     require(game in KNOWN_GAMES, 'Another version of the game')
     made_by = hashlib.sha256()
-    for path in [Path(__file__).resolve().parent / name for name in CODE] + sorted(landscapes().glob('*.*')):
+    for path in [Path(__file__).resolve().parent / name for name in CODE] + sorted(landscapes().glob('*.*')) + sorted(guests().rglob('*.*')):
         made_by.update(f'{path.name}\0'.encode() + path.read_bytes())
     return {'game': game, 'made_by': made_by.hexdigest()}
 
@@ -110,6 +125,7 @@ class Building:
             self.running[part] = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--game-root', str(self.game_root), '--output', str(self.root), '--part', str(part)],
                                                   start_new_session=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
         if self.done() and not self.error and not (self.root / 'library.json').is_file():
+            add_guests(self.root)
             (self.root / 'library.json').write_text(json.dumps(self.stamp) + '\n')
             (self.root / 'building.json').unlink(missing_ok=True)
         return self.done()

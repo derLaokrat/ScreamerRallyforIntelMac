@@ -120,6 +120,8 @@ class Course {
     const std::vector<Note>& notes() const { return notes_; }
     const std::vector<Stand>& stands() const { return stands_; }
     int track() const { return track_; }
+    /// The one of our own courses that it resembles: itself, but for a guest from another game.
+    int like() const { return like_; }
     int best_pressure(int tyres) const { return best_pressure_[tyres]; }
 
  private:
@@ -160,7 +162,7 @@ class Course {
     Line line_;
     std::vector<Note> notes_;
     std::vector<Stand> stands_;
-    int track_ = 0;
+    int track_ = 0, like_ = 0;
     std::vector<int32_t> best_pressure_;   // for each kind of tyre
 };
 

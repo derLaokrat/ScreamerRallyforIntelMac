@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "menus.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -188,7 +189,7 @@ Values Menus::settings_page() const {
 
 Values Menus::scores_page() const {
     const int lap = saved_.shown(0), mode = saved_.shown(1), distance = saved_.shown(2), place = saved_.shown(3);
-    const TrackInfo& course = kTrackList[size_t(place)];
+    const TrackInfo course = this->place(place);
     Values v = titled("High scores", "", course.number, true);
     v.screen = "scores";
     const char* modes[] = {"Arcade", "Championship", "Time attack"};
@@ -208,15 +209,35 @@ Values Menus::scores_page() const {
     return v;
 }
 
+std::vector<int> Menus::row() const {
+    const bool ours = saved_.course() < Saved::kTracks;
+    std::vector<int> places;
+    for (int n = ours ? 0 : Saved::kTracks; n < (ours ? int(Saved::kTracks) : this->places()); ++n) places.push_back(n);
+    if (!guests_.empty()) places.insert(ours ? places.end() : places.begin(), kOthers);
+    return places;
+}
+
+/// From the last open one of ours the way leads to the first guest.
+void Menus::go_to(int place) {
+    if (place == saved_.course()) return;
+    saved_.course() = place;
+    changed_ = true;
+    sound("move");
+}
+
 Values Menus::trial_page() const {
     const int chosen = saved_.course(), open = saved_.courses_open();
-    const TrackInfo& course = kTrackList[size_t(chosen)];
+    const TrackInfo course = place(chosen);
     const bool clock = race_ == Kind::TimeAttack;
     const int distance = clock ? 1 : saved_.setting(Saved::Laps);
     Values v = titled("Track", say(mode_name(race_)), course.number, false);
     v.screen = "trial";
-    for (int n = 0; n < int(kTrackList.size()); ++n) v.rows.push_back({say(kTrackList[size_t(n)].name), "", n >= open});
-    v.selected = chosen, v.course = v.across = true;
+    const auto places = row();
+    for (int n : places) {
+        if (n == kOthers) v.rows.push_back({chosen < Saved::kTracks ? guests_.front().origin + " ›" : "‹ Screamer Rally", "", false});
+        else v.rows.push_back({say(place(n).name), "", n >= open && n < Saved::kTracks});
+    }
+    v.selected = int(std::find(places.begin(), places.end(), chosen) - places.begin()), v.course = v.across = true;
     v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1}};
     const auto best = [&](const std::string& label, const BestTime& time) {
         v.facts.push_back({label, clock_text(time.seconds), time.name, 0, -1});
@@ -420,7 +441,13 @@ bool Menus::select(int item) {
         case Page::Main: return set(card_, kModeCount);
         case Page::Settings: return set(row_, int(choices().size()) + 2);
         case Page::Scores: return set(field_, 4);
-        case Page::Trial: return keep(saved_.course(), saved_.courses_open());
+        case Page::Trial: {
+            const auto places = row();
+            const int before = saved_.course(), open = saved_.courses_open(), n = item >= 0 && item < int(places.size()) ? places[size_t(item)] : before;
+            if (n == kOthers) go_to(before < Saved::kTracks ? int(Saved::kTracks) : open - 1);
+            else if (n < open || n >= Saved::kTracks) go_to(n);
+            return saved_.course() != before;
+        }
         case Page::Car: return keep(saved_.car(), saved_.cars_open());
         case Page::Duel: return keep(saved_.duel_car(whose_ - 1), saved_.cars_open());
         case Page::Leagues: return keep(saved_.league(), saved_.leagues_open());
@@ -497,7 +524,8 @@ void Menus::press_settings(Key key) {
 }
 
 void Menus::press_scores(Key key) {
-    constexpr int kFields = 4, kCounts[kFields] = {2, 3, 4, 7}, kDistance = 2;
+    constexpr int kFields = 4, kDistance = 2;
+    const int counts[kFields] = {2, 3, 4, places()};
     if (key == Key::Left || key == Key::Right) {
         const int by = step_of(key, Key::Left, Key::Right);
         move(field_, by, kFields);
@@ -507,7 +535,7 @@ void Menus::press_scores(Key key) {
         move(row_, step_of(key, Key::Up, Key::Down), Saved::kLines);
     } else if (key == Key::Enter) {
         int32_t& value = saved_.shown(field_);
-        value = (value + 1) % kCounts[field_];
+        value = (value + 1) % counts[field_];
         row_ = 0;
         changed_ = true;
         sound("move");
@@ -520,7 +548,10 @@ void Menus::press_scores(Key key) {
 
 void Menus::press_trial(Key key) {
     if (key == Key::Left || key == Key::Right) {
-        choose(saved_.course(), step_of(key, Key::Left, Key::Right), saved_.courses_open());
+        const int now = saved_.course(), by = step_of(key, Key::Left, Key::Right), open = saved_.courses_open();
+        if (now == open - 1 && by > 0) go_to(guests_.empty() ? now : int(Saved::kTracks));
+        else if (now == Saved::kTracks && by < 0) go_to(open - 1);
+        else go_to(std::clamp(now + by, 0, now < Saved::kTracks ? open - 1 : places() - 1));
     } else if (key == Key::Enter) {
         sound("choose");
         whose_ = 1;

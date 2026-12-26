@@ -36,7 +36,7 @@ CASES = {
     'night': (AUTO + 'night ' + CLOCK + GO, None, True), 'fog': (AUTO + 'fog ' + CLOCK + GO, None, True),
     'bonnet': (AUTO + CLOCK + 'f2 ' + GO, None, True), 'cockpit-night': (AUTO + 'night ' + CLOCK + 'f1 ' + GO, None, True),
     'mirror': (AUTO + ARCADE + 'm f3 ' + GO, None, True), 'beside': (AUTO + ARCADE + 'f9 ' + GO, None, True), 'free': (AUTO + 'enter ' * 4 + 'right enter ' + GO * 2, None, True),
-    'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'wales': (AUTO + 'enter ' + 'right ' * 5 + 'enter ' * 4 + GO, None, True), 'stadium-night': (AUTO + 'night enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True),
+    'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'wales': (AUTO + 'enter ' + 'right ' * 5 + 'enter ' * 4 + GO, None, True), 'guest': (AUTO + 'enter ' + 'right ' * 7 + 'enter ' * 4 + GO, None, True), 'trial-guest': ('enter ' + 'right ' * 7, 'trial', False), 'stadium-night': (AUTO + 'night enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True),
     'arcade': (AUTO + ARCADE + GO, None, True), 'pause': (AUTO + ARCADE + 'm ' + GO + 'escape', 'pause', True), 'keys': (CLOCK + '. . +up . . +left . -left . . .', None, True),
     # The pause offers other weather: from day to night, and from there to fog.
     'weather-night': (AUTO + CLOCK + GO + 'escape down down right . . . .', 'pause', True), 'weather-fog': (AUTO + CLOCK + GO + 'escape down down right right . . . .', 'pause', True),
