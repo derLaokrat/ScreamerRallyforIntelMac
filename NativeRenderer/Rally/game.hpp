@@ -73,6 +73,7 @@ class Game {
     /// The track of the CD that belongs to this moment, 0 for silence.
     int music() const;
     bool racing() const { return phase_ == Phase::Driving; }
+    const std::vector<Guest>& guests() const { return guests_; }
     const Race* race() const { return race_.get(); }
 
  private:

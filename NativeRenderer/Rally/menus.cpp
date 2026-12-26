@@ -234,8 +234,9 @@ Values Menus::trial_page() const {
     v.screen = "trial";
     const auto places = row();
     for (int n : places) {
-        if (n == kOthers) v.rows.push_back({chosen < Saved::kTracks ? guests_.front().origin + " ›" : "‹ Screamer Rally", "", false});
-        else v.rows.push_back({say(place(n).name), "", n >= open && n < Saved::kTracks});
+        if (n != kOthers) v.rows.push_back({say(place(n).name), "", n >= open && n < Saved::kTracks});
+        else if (chosen < Saved::kTracks) v.rows.push_back({guests_.front().origin, "", false, 1});
+        else v.rows.push_back({"Screamer Rally", "", false, 3});
     }
     v.selected = int(std::find(places.begin(), places.end(), chosen) - places.begin()), v.course = v.across = true;
     v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1}};

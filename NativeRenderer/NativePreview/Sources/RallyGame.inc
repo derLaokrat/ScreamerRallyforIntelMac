@@ -102,8 +102,11 @@ static NSTask *libraryTask(const Places &places) {
 
 static std::unique_ptr<rally::Game> makeGame(const Places &places,NSString *library) {
     auto at=[](NSString *folder,NSString *name){return std::string([folder stringByAppendingPathComponent:name].fileSystemRepresentation);};
-    return std::make_unique<rally::Game>(rally::Game::Files{library.fileSystemRepresentation,
+    auto game=std::make_unique<rally::Game>(rally::Game::Files{library.fileSystemRepresentation,
         at(places.support,@"GameData/Game/SR/CONFIG/CHOICE.DAT"),at(places.support,@"GameData/Drives"),at(places.resources,@"Sounds")},44100);
+    MenuHud::names.clear();
+    for(const auto &guest:game->guests())MenuHud::names.push_back(guest.name);
+    return game;
 }
 
 // ---- what there is to hear -------------------------------------------------

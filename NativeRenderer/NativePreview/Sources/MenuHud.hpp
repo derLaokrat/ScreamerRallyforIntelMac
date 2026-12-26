@@ -11,7 +11,7 @@
 namespace MenuHud {
 using RaceHud::Color;using RaceHud::Painter;using RaceHud::white;using RaceHud::ink;using RaceHud::hot;
 
-struct Row { std::string text,value; bool locked=false; };
+struct Row { std::string text,value; bool locked=false; int way=-1; };      // way: it leads to other rows, there is an arrow beside it
 struct Fact { std::string label,value,note; int stars=0; double level=-1; };    // level: 0 to 1, or none
 struct Card { std::string icon,text,note; };
 struct Hint { std::vector<std::string> keys; std::string text; };
@@ -47,6 +47,9 @@ struct Frame { float x=0,y=0,width=0,height=0,radius=0; bool shown=false; };
 struct Target { float x=0,y=0,width=0,height=0; int item=-1; std::string key; };
 struct Page { std::vector<RaceHud::Quad> quads; Frame window; std::vector<Target> targets; };
 
+// The names of courses that only the library of this player has. They have to be here before the first page.
+inline std::vector<std::string> names;
+
 enum Style { Title, Over, Big, RowText, RowValue, Name, Label, Data, Note, Key, HintText, CardText, Mode, Letter, Typed, StyleCount };
 inline const RaceHud::Fonts &fonts(){
     static const RaceHud::Face faces[StyleCount]={{76,800,-.03f,false,true},{23,600,0,false,true},{150,800,-.035f,false,true},
@@ -64,6 +67,7 @@ inline const RaceHud::Fonts &fonts(){
     static const auto either=[](const std::vector<std::string> &english,const std::vector<std::string> &german,std::vector<std::string> same){
         const auto &own=RaceHud::german?german:english;same.insert(same.end(),own.begin(),own.end());return same;
     };
+    static const auto large=[]{std::vector<std::string> all={"China","Arizona","Wales"};all.insert(all.end(),names.begin(),names.end());return all;};
     static const std::vector<std::string> tokens[StyleCount]={
         letters(either({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","League","Congratulations","Better luck next time","Standings",
                         "Setup","Multiplayer","Result","Canada","Italy","Sweden","Stadium"},
@@ -71,7 +75,7 @@ inline const RaceHud::Fonts &fonts(){
                         "Abstimmung","Zu mehreren","Ergebnis","Kanada","Italien","Schweden","Stadion"},
                        {"Pause","China","Arizona","Wales","Motrail","Skendell","Kino","Sonell","Shield"})),
         letters({}),either({"Canada","Italy","Sweden","Stadium","1","2nd","3rd","4th","5th","6th"},
-                           {"Kanada","Italien","Schweden","Stadion","1","Platz 2","Platz 3","Platz 4","Platz 5","Platz 6"},{"China","Arizona","Wales"}),
+                           {"Kanada","Italien","Schweden","Stadion","1","Platz 2","Platz 3","Platz 4","Platz 5","Platz 6"},large()),
         letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),capitals(),capitals()};
     static const RaceHud::Fonts set={faces,tokens,StyleCount};
     return set;
@@ -98,7 +102,8 @@ public:
     // Shorten a text that does not fit.
     std::string fit(std::string s,int style,float width)const{
         if(length(s,style)<=width)return s;
-        while(!s.empty() && length(s+"…",style)>width)do s.pop_back();while(!s.empty() && (s.back()&0xc0)==0x80);
+        // A letter may consist of several bytes, of which the first one goes last.
+        while(!s.empty() && length(s+"…",style)>width){while(s.size()>1 && (s.back()&0xc0)==0x80)s.pop_back();s.pop_back();}
         return s+"…";
     }
     void lock(float x,float y,Color c){box(x-9,y-3,18,14,3.5f,c);arc(x,y-3,6,2.6f,pi,pi,c);}
@@ -167,9 +172,11 @@ public:
         for(size_t n=0;n<rows.size();n++){
             const auto &row=rows[n];const float middle=x+12+(n+.5f)*step;const Color c=row.locked?white(.36f):white();
             if(!row.locked)reach(middle-.5f*step,y,step,height+24,(int)n);
-            const std::string s=fit(row.text,RowText,step-(row.locked?64:28));const float size=length(s,RowText);
-            centred(middle-(row.locked?16:0),y+12+.5f*height,s,RowText,c,.5f);
+            const bool way=row.way>=0;const float side=row.locked || way?(row.way==3?16.f:-16.f):0;
+            const std::string s=fit(row.text,RowText,step-(side!=0?60:28));const float size=length(s,RowText);
+            centred(middle+side,y+12+.5f*height,s,RowText,c,.5f);
             if(row.locked)lock(middle+.5f*size+4,y+12+.5f*height,white(.36f));
+            if(way)arrow(middle-(side>0?1:-1)*(.5f*size+4),y+13+.5f*height,row.way,white(.8f));
         }
     }
 
@@ -244,7 +251,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     if(v.screen=="loading" || v.screen=="start"){
         const bool start=v.screen=="start";     // of the game, not of a race
         s.text(margin+4,h-(start?204:250),v.over,Over,white(.9f));
-        s.text(margin-(start?2:4),h-120,v.title,start?Title:Big,white());
+        s.text(margin-(start?2:4),h-120,v.title,start || !sheet.find(Big,v.title)?Title:Big,white());
         // Nobody knows how long it takes: a light that runs along a line.
         const float length=420,part=110,x=(float)std::fmod(v.time*.55,1.)*(length+part)-part;
         s.line(margin+4,h-78,margin+4+length,h-78,5,white(.24f));

@@ -327,7 +327,7 @@ int main(int, char **words) {
         assert(rows.size() == 8 && !rows[size_t(p.page().selected)].locked && (p.page().selected == 6 || rows[size_t(p.page().selected) + 1].locked) && p.last.like == p.last.track);
         p.game.click(7);
         p.look(.05);
-        assert(p.chosen() == "Ring" && p.page().rows[0].text == "‹ Screamer Rally");
+        assert(p.chosen() == "Ring" && p.page().rows[0].text == "Screamer Rally");
         for (const char *key : {"enter", "enter", "enter", "enter"}) p.tap(key);
         p.look(1);
         assert(p.game.racing() && p.game.music() == 2);
