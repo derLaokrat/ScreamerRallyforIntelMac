@@ -41,7 +41,7 @@ struct State {
 
     bool scripted()const {return !script.empty() || !scriptKey.empty();}
     // Whether the last picture had everything that its moment asked for.
-    bool complete=false;
+    bool complete=false,loading=false;      // everything is there; the page before a race shows
     bool settled()const {return complete && showing!=Showing::Nothing;}
 };
 
@@ -258,14 +258,16 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     s.haze=texture(hazeFormat,(target.width+1)/2,(target.height+1)/2,MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead);
 }
 // The painting behind a page. The last one stays until the next is ready.
-- (void)requestPainting:(int)like night:(bool)night {
+- (void)requestPainting:(int)track like:(int)like night:(bool)night {
     State &s=*state;
-    NSString *name=[NSString stringWithFormat:@"%d/%d",like,night];
+    NSString *name=[NSString stringWithFormat:@"%d/%d",track,night];
     if([s.pages.wanted isEqual:name])return;
     s.pages.wanted=name;
-    id<MTLDevice> device=s.device;__weak PreviewRenderer *weakSelf=self;
+    id<MTLDevice> device=s.device;NSString *library=s.library;__weak PreviewRenderer *weakSelf=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
-        id<MTLTexture> art=rallyArt(skyArt(like,night).file,[[MTKTextureLoader alloc] initWithDevice:device]);
+        MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:device];
+        NSString *own=ownSky(library,track,night);
+        id<MTLTexture> art=own?pictureFile(own,loader):rallyArt(skyArt(like,night).file,loader);
         dispatch_async(dispatch_get_main_queue(),^{
             PreviewRenderer *r=weakSelf;
             if(r && art && [r->state->pages.wanted isEqual:name])r->state->pages.show(art,MenuPages::painting(like,night,art));
@@ -317,12 +319,12 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         else if(page.course && course && course->line.size()>2)showing=Showing::Flight;
     }
     s.showing=showing;
-    const bool waiting=moment.menu && moment.menu->screen=="loading";       // for its race to be painted
-    s.complete=s.gameMoments && (racing?showing==Showing::Race && !waiting:page.stage>=0?showing==Showing::Stage && course:page.course?showing==Showing::Flight:true) &&
+    s.loading=moment.menu && moment.menu->screen=="loading";
+    s.complete=s.gameMoments && (racing?showing==Showing::Race && !s.loading:page.stage>=0?showing==Showing::Stage && course:page.course?showing==Showing::Flight:true) &&
                (showing==Showing::Race || s.pages.now.art);
     if(hasPage){
         s.pages.canvas.prepare(s.device,MenuHud::fonts(),RaceHud::unitsFor(width,height,false));
-        if(showing!=Showing::Race)[self requestPainting:moment.like night:page.night];
+        if(showing!=Showing::Race)[self requestPainting:moment.track like:moment.like night:page.night];
     }
     if(racing)s.race.prepare(s.device,width,height,moment.split);
     if(showing==Showing::Race && (moment.race!=s.shownRace || moment.cameraMode!=s.shownCamera || moment.cuts!=s.shownCuts)){

@@ -14,6 +14,14 @@ static SkyArt skyArt(int track,bool night) {
     return (night?nights:days)[track];
 }
 
+static constexpr int stadium=6;
+
+// A guest from another game may bring a painting of its own, beside its pictures.
+static NSString *ownSky(NSString *library,int track,bool night) {
+    NSString *file=[library stringByAppendingPathComponent:[NSString stringWithFormat:@"course-%d/sky-%@.jpg",track,night?@"night":@"day"]];
+    return track>stadium && [NSFileManager.defaultManager fileExistsAtPath:file]?file:nil;
+}
+
 struct Course {
     int track=-1;
     id<MTLBuffer> vertices=nil,indices=nil,layers=nil;
@@ -70,7 +78,6 @@ static std::vector<float4x4> placementFrames(NSArray *frames) {
 }
 
 // ---- the hall around the stadium (RallyHall.hpp)
-static constexpr int stadium=6;
 static NSString *hallPicture(int look) {
     static NSString *const names[]={@"hall-boxes.jpg",@"hall-panels.jpg",@"hall-concrete.jpg",@"hall-lamps.jpg",@"hall-ribs.jpg",@"hall-band.jpg",@"hall-truss.png",@"hall-flood.png",@"hall-screen.jpg",@"hall-rail.png"};
     static_assert(std::size(names)==RallyHall::Looks-1,"Everything but the stands has a picture");
@@ -163,7 +170,10 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     // ---- what goes with it
     for(int night=0;night<2;night++){
         const SkyArt art=skyArt(like,night);
-        course->skies[(size_t)night]={rallyArt(art.file,loader),art.horizon,art.turns};
+        if(NSString *own=ownSky(root,track,night)){
+            NSDictionary *sky=about[@"course"][@"sky"];              // its horizon in thousandths of the height
+            course->skies[(size_t)night]={pictureFile(own,loader),integerField(sky[@"horizon"],1,999)/1000.f,(float)integerField(sky[@"turns"],1,8)};
+        }else course->skies[(size_t)night]={rallyArt(art.file,loader),art.horizon,art.turns};
         if(!course->skies[(size_t)night].painting)throw std::runtime_error("The sky of a course is missing");
         NSString *around=[root stringByAppendingPathComponent:[NSString stringWithFormat:@"environments/%d-%d",like,night]];
         NSDictionary *environment=jsonFile([around stringByAppendingPathComponent:@"model.json"]);

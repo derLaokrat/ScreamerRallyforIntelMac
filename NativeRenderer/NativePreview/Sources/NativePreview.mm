@@ -115,9 +115,9 @@ static int drawOffscreen(PreviewRenderer *renderer,NSString *path,NSUInteger wid
         if(!s.scripted())left--;
         else if(s.steadyTime>1200)throw std::runtime_error("It never came to the next key: "+(s.script.empty()?s.scriptKey:s.script.front()));
     }
-    // Time stands still until everything is there, or cannot be.
-    double deadline=nowSeconds()+60;
-    while(!s.settled() && nowSeconds()<deadline){draw();if(!s.shelf.problem().empty())deadline=std::min(deadline,nowSeconds()+3);}
+    // Time stands still until everything is there, or cannot be. Only a race that is about to begin needs its clock.
+    double deadline=nowSeconds()+120;
+    while(!s.settled() && nowSeconds()<deadline){if(s.loading)s.steadyTime+=1/rate;draw();if(!s.shelf.problem().empty())deadline=std::min(deadline,nowSeconds()+3);}
     savePNG(target,path);[renderer writeMetrics:[renderer metrics]];
     return s.settled()?0:2;
 }

@@ -96,7 +96,7 @@ class Mesh:
 
     def course(self, track, line, like):
         self.files()
-        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like}, 'batches': self.batches, 'textures': self.textures, 'line': line}))
+        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like, 'sky': {'horizon': 600, 'turns': 2}}, 'batches': self.batches, 'textures': self.textures, 'line': line}))
 
     def model(self, places=({'slot': 0, 'position': [0, 0, 0], 'rotation': IDENTITY, 'wheel': False},), names=('all',)):
         self.files()
@@ -271,8 +271,9 @@ def library(root, tracks=range(7)):
             mesh = Mesh(folder)
             mesh.texture('around', (64, 64), lambda x, y: (100 + y * 2, 140 + y, 255, 255) if not night else (10, 12, 30 + y, 255))
             (folder / 'model.json').write_text(json.dumps({'textures': mesh.textures, 'frames': [0]}))
-    # A guest from another game, which resembles Italy.
+    # A guest from another game, which resembles Italy. By day it has a sky of its own: yellow, and red below the horizon.
     course(root / 'course-7', 7, 4)
+    png(root / 'course-7/sky-day.jpg', 128, 64, lambda x, y: (250, 220, 40 + x, 255) if y < 38 else (180, 40, 30, 255))
     drive(root / 'course-7', 7)
     (root / 'guests.txt').write_text('7\t4\t2\tRing\tAsphalt, dirt\tAnother game\n')
     for number in range(5):
