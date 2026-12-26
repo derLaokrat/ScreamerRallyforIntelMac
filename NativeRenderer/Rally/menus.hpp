@@ -120,9 +120,6 @@ class Menus {
     /// A course by its place in the menus: first ours, then the guests.
     TrackInfo place(int n) const { return n < Saved::kTracks ? kTrackList[size_t(n)] : guests_[size_t(n - Saved::kTracks)].info(); }
     int places() const { return Saved::kTracks + int(guests_.size()); }
-    /// The places in the row of the page: ours or the guests, and at its end the way to the others.
-    static constexpr int kOthers = -1;
-    std::vector<int> row() const;
     void go_to(int place);
 
     Saved& saved_;

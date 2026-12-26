@@ -162,12 +162,21 @@ public:
         }
     }
     // The same side by side, with equal gaps between the texts, or if there is no room, each as wide as the others.
-    void strip(const std::vector<Row> &rows,int selected,double at,float x,float y,float width,float height=76){
+    void strip(const std::vector<Row> &rows,int selected,double at,float x,float y,float width,float height=76,int before=0){
         const size_t count=std::max<size_t>(rows.size(),1);const float all=width-24;
         const auto more=[](const Row &row){return row.locked || row.way>=0?32.f:0.f;};      // for the lock, or the arrow
         std::vector<float> wide(count,0.f),edge(count+1,x+12);float used=0;
         for(size_t n=0;n<rows.size();n++)used+=wide[n]=length(rows[n].text,RowText)+more(rows[n]);
         const float gap=(all-used)/count;const bool equal=gap<24;
+        const int shown=7;
+        if(gap<20 && selected>=0 && (int)rows.size()>shown){
+            // Not all of them have room: here are those around the chosen one, and an arrow says that there are more.
+            const int first=std::clamp(selected-shown/2,0,(int)rows.size()-shown);
+            std::vector<Row> some(rows.begin()+first,rows.begin()+first+shown);
+            if(first>0 && !some.front().locked)some.front().way=3;
+            if(first+shown<(int)rows.size() && !some.back().locked)some.back().way=1;
+            return strip(some,selected-first,at<0?at:at-first,x,y,width,height,first);
+        }
         for(size_t n=0;n<count;n++)edge[n+1]=edge[n]+(equal?all/count:wide[n]+gap);
         box(x,y,width,height+24,26,ink(tone));
         if(selected>=0){
@@ -177,7 +186,7 @@ public:
         }
         for(size_t n=0;n<rows.size();n++){
             const auto &row=rows[n];const float step=edge[n+1]-edge[n],middle=edge[n]+.5f*step,line=y+12+.5f*height;const Color c=row.locked?white(.36f):white();
-            if(!row.locked)reach(edge[n],y,step,height+24,(int)n);
+            if(!row.locked)reach(edge[n],y,step,height+24,before+(int)n);
             const bool back=row.way==3;const float side=.5f*more(row)*(back?1:-1);
             const std::string s=fit(row.text,RowText,step-more(row)-28);const float size=length(s,RowText);
             centred(middle+side,line,s,RowText,c,.5f);

@@ -209,14 +209,6 @@ Values Menus::scores_page() const {
     return v;
 }
 
-std::vector<int> Menus::row() const {
-    const bool ours = saved_.course() < Saved::kTracks;
-    std::vector<int> places;
-    for (int n = ours ? 0 : Saved::kTracks; n < (ours ? int(Saved::kTracks) : this->places()); ++n) places.push_back(n);
-    if (!guests_.empty()) places.insert(ours ? places.end() : places.begin(), kOthers);
-    return places;
-}
-
 /// From the last open one of ours the way leads to the first guest.
 void Menus::go_to(int place) {
     if (place == saved_.course()) return;
@@ -232,13 +224,9 @@ Values Menus::trial_page() const {
     const int distance = clock ? 1 : saved_.setting(Saved::Laps);
     Values v = titled("Track", say(mode_name(race_)), course.number, false);
     v.screen = "trial";
-    const auto places = row();
-    for (int n : places) {
-        if (n != kOthers) v.rows.push_back({say(place(n).name), "", n >= open && n < Saved::kTracks});
-        else if (chosen < Saved::kTracks) v.rows.push_back({guests_.front().origin, "", false, 1});
-        else v.rows.push_back({"Screamer Rally", "", false, 3});
-    }
-    v.selected = int(std::find(places.begin(), places.end(), chosen) - places.begin()), v.course = v.across = true;
+    // Ours and those that a player has brought stand side by side.
+    for (int n = 0; n < places(); ++n) v.rows.push_back({say(place(n).name), "", n >= open && n < Saved::kTracks});
+    v.selected = chosen, v.course = v.across = true;
     v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1}};
     const auto best = [&](const std::string& label, const BestTime& time) {
         v.facts.push_back({label, clock_text(time.seconds), time.name, 0, -1});
@@ -443,10 +431,8 @@ bool Menus::select(int item) {
         case Page::Settings: return set(row_, int(choices().size()) + 2);
         case Page::Scores: return set(field_, 4);
         case Page::Trial: {
-            const auto places = row();
-            const int before = saved_.course(), open = saved_.courses_open(), n = item >= 0 && item < int(places.size()) ? places[size_t(item)] : before;
-            if (n == kOthers) go_to(before < Saved::kTracks ? int(Saved::kTracks) : open - 1);
-            else if (n < open || n >= Saved::kTracks) go_to(n);
+            const int before = saved_.course(), open = saved_.courses_open(), n = item >= 0 && item < places() ? item : before;
+            if (n < open || n >= Saved::kTracks) go_to(n);
             return saved_.course() != before;
         }
         case Page::Car: return keep(saved_.car(), saved_.cars_open());

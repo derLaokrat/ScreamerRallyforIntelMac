@@ -314,20 +314,20 @@ int main(int, char **words) {
         printf("against the ghost %s, at most %.2f s apart\n", p.fact("Total time").c_str(), p.gap);
         assert(p.fact("Total time") == total && p.gap < .01);
     }
-    // A guest from another game comes after our last course, and leads back to it. He has times of his own.
+    // A guest from another game stands beside our own courses, after the last one. He has times of his own.
     {
         Robot p(words[1], words[2], words[3]);
         p.choose("Time attack");
         p.choose("Ring");
         p.tap("escape");                 // from the car back to the course
-        assert(p.page().track == 7 && p.last.like == 4 && p.page().rows.size() == 2 && p.fact("Best lap") != lap);
+        assert(p.page().track == 7 && p.last.like == 4 && p.page().rows.size() == 8 && p.fact("Best lap") != lap);
         p.tap("left");
         // Our last course that is open yet.
         const auto &rows = p.page().rows;
         assert(rows.size() == 8 && !rows[size_t(p.page().selected)].locked && (p.page().selected == 6 || rows[size_t(p.page().selected) + 1].locked) && p.last.like == p.last.track);
         p.game.click(7);
         p.look(.05);
-        assert(p.chosen() == "Ring" && p.page().rows[0].text == "Screamer Rally");
+        assert(p.chosen() == "Ring" && p.page().rows[7].text == "Ring");
         for (const char *key : {"enter", "enter", "enter", "enter"}) p.tap(key);
         p.look(1);
         assert(p.game.racing() && p.game.music() == 2);
