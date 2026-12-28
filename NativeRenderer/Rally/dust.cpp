@@ -10,7 +10,7 @@ namespace rally {
 namespace {
 constexpr double kSlipping = 0.93;            // the traction below which a tyre slips
 constexpr float kGravity = float(9.81 * kMetre), kGrow = 2.8f;     // how fast a cloud spreads
-constexpr float kClouds = 48, kClods = 28;    // of one wheel in a second, at most
+constexpr float kClouds = 48, kClods = 9;     // of one wheel in a second, at most
 constexpr uint32_t kSmoke = 0xd6d8da;         // of a tyre on a hard road
 
 /// How much a ground gives: behind a wheel that rolls and one that slides, and how much of it are clods.
@@ -102,9 +102,9 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             g.speed = Vec3{speed.x * along + chance(-aside, aside), float(kMetre) * chance(0.1f, 0.3f + 0.5f * much),
                            speed.z * along + chance(-aside, aside)};
             g.lasts = chance(0.7f, 1.3f);
-            g.size = chance(60, 100), g.grown = chance(170, 280) + 130 * much;
+            g.size = chance(60, 100), g.grown = chance(150, 240) + 90 * much;
             g.place.y += 0.55f * g.size;
-            g.thick = (0.2f + 0.4f * much) * (close_by ? 1 : 1.2f);
+            g.thick = 0.11f + 0.21f * much;
             g.color = ground.smoke ? ground.color : paler(ground.color, ground.snow ? 0.75f : 0.3f);
         }
         const float clods = share * ground.clods * std::min(0.3f * fast * fast + slides * (0.3f + 0.7f * fast), 1.0f);
@@ -112,9 +112,9 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             Grain& g = start(ground.snow ? Grain::kSnow : Grain::kEarth);
             const float along = chance(0.45f, 0.97f), aside = 1.6f * float(kMetre), up = float(kMetre) * chance(1.2f, 2.6f + 2.4f * slides);
             g.speed = Vec3{speed.x * along + chance(-aside, aside), up, speed.z * along + chance(-aside, aside)};
-            // Many small ones, and a few that one can see from afar.
+            // Grit, and hardly a stone.
             const float big = chance();
-            g.size = g.grown = 2.5f + (ground.snow ? 10.0f : 8.5f) * big * big * big;
+            g.size = g.grown = 1.2f + (ground.snow ? 3.6f : 2.6f) * big * big * big;
             g.lasts = 2 * up / kGravity;                 // until it is on the ground again
             g.thick = 1;
             g.color = ground.snow ? paler(ground.color, 0.6f) : ground.color;

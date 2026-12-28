@@ -38,8 +38,8 @@ inline Air seen(const std::vector<rally::Grain> &all,double clock,rally::Vec3 ey
         const rally::Vec3 at=g.place_at(clock)-eye;
         const float distance=at.x*ahead.x+at.y*ahead.y+at.z*ahead.z,size=g.size_at(clock);
         if(distance<nearest)continue;
-        // What would cover half of the view thins out, a clod much earlier. Nobody wants to look through it, and it costs the most.
-        const float most=g.cloud()?.34f:.022f,wide=std::clamp((size/distance/most-1)/.95f,0.f,1.f),room=1-wide*wide*(3-2*wide);
+        // What would cover a good part of the view thins out, and so does a clod that would look like a rock. Nobody wants to look through it, and it costs the most.
+        const float most=g.cloud()?.2f:.004f,wide=std::clamp((size/distance/most-1)/.95f,0.f,1.f),room=1-wide*wide*(3-2*wide);
         if(room<.02f)continue;
         Own own{g.number*2654435761u+1};
         const bool snow=g.look==rally::Grain::kPowder || g.look==rally::Grain::kSnow;

@@ -24,7 +24,7 @@ int main() {
         run(s,card,6000);
         assert(s.scale()==1 && s.changes()==0);
         s.cut();
-        assert(s.scale()<1 && card.at(s.scale())<.8*1000/60);
+        assert(s.scale()<1 && card.at(s.scale())<.6*1000/60);
         for(int n=0;n<20;n++){run(s,card,300);s.cut();}
         assert(s.changes()==1);
     }
@@ -36,8 +36,8 @@ int main() {
     {   // An easy course after a hard one gets its pixels back, one step at every cut.
         SceneScale s;
         run(s,{3,40},3000);
-        assert(s.scale()==.7 && s.lowest()==.7);
-        for(int n=0;n<3;n++){run(s,{1,6},300);s.cut();}
+        assert(s.scale()==.6 && s.lowest()==.6);
+        for(int n=0;n<4;n++){run(s,{1,6},300);s.cut();}
         assert(s.scale()==1);
     }
     {   // Pictures from before a change do not count, and neither do strange times.
