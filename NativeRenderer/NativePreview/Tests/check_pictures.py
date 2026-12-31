@@ -28,18 +28,18 @@ AUTO, GO = 'autopilot ', '. ' * 24
 # What is pressed, the page that has to be there at the end (or None), whether there is a race, and further options.
 CASES = {
     'main': ('', 'main', False), 'settings': ('right right enter', 'settings', False), 'scores': ('right right enter ' + 'down ' * 9 + 'enter', 'scores', False), 'volume': ('right right enter ' + 'down ' * 5 + 'left left left', 'settings', False),
-    'leave': ('escape', 'main', False), 'trial': ('enter', 'trial', False), 'trial-sweden': ('enter ' + 'right ' * 4, 'trial', False), 'laps': ('enter enter right', 'laps', False), 'car': ('enter enter enter right', 'garage', False),
+    'leave': ('escape', 'main', False), 'trial': ('enter', 'trial', False), 'trial-sweden': ('enter ' + 'right ' * 4, 'trial', False), 'laps': ('enter enter right', 'laps', False), 'laps-rain': ('enter enter up right right right . .', 'laps', False), 'car': ('enter enter enter right', 'garage', False),
     'setups': ('enter ' * 4 + 'down', 'garage', False), 'start': ('enter ' * 4 + 'down enter right', 'garage', False), 'tuning': ('enter ' * 4 + 'down enter right enter', 'tuning', False),
     'leagues': ('left enter down down', 'leagues', False), 'league-laps': ('left enter enter', 'laps', False), 'league-race': ('left enter enter enter', 'league_race', False), 'league-go-on': ('left enter enter enter escape enter', 'leagues', False),
     'name-2': ('right enter enter', 'name', False), 'car-2': ('right ' + 'enter ' * 5 + 'down', 'garage', False),
     'race': (AUTO + CLOCK + GO, None, True), 'race-large': (AUTO + CLOCK + GO, None, True, '--width', '3840', '--height', '2160'),
-    'night': (AUTO + 'night ' + CLOCK + GO, None, True), 'fog': (AUTO + 'fog ' + CLOCK + GO, None, True),
+    'night': (AUTO + 'night ' + CLOCK + GO, None, True), 'fog': (AUTO + 'fog ' + CLOCK + GO, None, True), 'rain': (AUTO + 'rain ' + CLOCK + GO, None, True),
     'bonnet': (AUTO + CLOCK + 'f2 ' + GO, None, True), 'cockpit-night': (AUTO + 'night ' + CLOCK + 'f1 ' + GO, None, True),
     'mirror': (AUTO + ARCADE + 'm f3 ' + GO, None, True), 'beside': (AUTO + ARCADE + 'f9 ' + GO, None, True), 'free': (AUTO + 'enter enter right right right enter enter enter ' + GO * 2, None, True),
     'sweden': (AUTO + 'enter ' + 'right ' * 4 + 'enter ' * 4 + GO, None, True), 'wales': (AUTO + 'enter ' + 'right ' * 5 + 'enter ' * 4 + GO, None, True), 'guest': (AUTO + 'enter ' + 'right ' * 7 + 'enter ' * 4 + GO, None, True), 'trial-guest': ('enter ' + 'right ' * 7, 'trial', False), 'stadium-night': (AUTO + 'night enter ' + 'right ' * 6 + 'enter ' * 4 + GO, None, True),
     'arcade': (AUTO + ARCADE + GO, None, True), 'pause': (AUTO + ARCADE + 'm ' + GO + 'escape', 'pause', True), 'keys': (CLOCK + '. . +up . . +left . -left . . .', None, True),
-    # The pause offers other weather: from day to night, and from there to fog.
-    'weather-night': (AUTO + CLOCK + GO + 'escape down down right . . . .', 'pause', True), 'weather-fog': (AUTO + CLOCK + GO + 'escape down down right right . . . .', 'pause', True),
+    # The pause offers other weather: from day to night, from there to fog, and to rain.
+    'weather-night': (AUTO + CLOCK + GO + 'escape down down right . . . .', 'pause', True), 'weather-fog': (AUTO + CLOCK + GO + 'escape down down right right . . . .', 'pause', True), 'weather-rain': (AUTO + CLOCK + GO + 'escape down down right right right . . . .', 'pause', True),
     'pause-volume': (AUTO + CLOCK + GO + 'escape down down down left left left left down . . . .', 'pause', True),
     # A click on a card, two on a course, one on the distance and one on the car that is there already.
     'mouse': (AUTO + '@.135,.55 . @.21,.844 . @.21,.844 . @.2,.844 . @.145,.844 ' + GO, None, True),
@@ -51,7 +51,7 @@ CASES = {
     'two': (AUTO + TWO + GO, None, True), 'two-night': (AUTO + 'night ' + TWO + 'f1 ' + GO, None, True), 'two-pause': (AUTO + TWO + GO + 'escape', 'pause', True),
     'two-result': (AUTO + TWO + '?result', 'result', True),
 }
-QUICK = ('main', 'car', 'trial', 'race', 'arcade', 'pause', 'two', 'mouse')
+QUICK = ('main', 'car', 'trial', 'race', 'rain', 'arcade', 'pause', 'two', 'mouse')
 
 
 def build(output):
