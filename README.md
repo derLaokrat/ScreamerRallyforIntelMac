@@ -14,8 +14,8 @@ A Mac app of today, written in C++, Objective-C++ and Metal, at the full resolut
 - **Replays** after a race, from beside the course or from any other camera.
 - **New sounds.** Each of the five cars has the engine of a real rally car, cut out of a recording cycle by cycle, and you hear your opponents come closer. There are new crashes, skids and grounds, too. The music stays the one on your CD.
 - **Courses and cars** are read once from your game files, right after the import, and turned into scenes of the app. Walls and grounds have a finer grain, wheels are round, and the sheet metal is softer than in 1997.
-- **New skies** behind all seven courses, by day and by night, painted to match the country they stand for. Around the stadium stands a real hall, with thousands of people in its seats.
-- **Day, night and fog** can be chosen in the pause of any race outdoors. That only changes the look, not the handling.
+- **New skies** behind all seven courses, by day, by night and in the rain, painted to match the country they stand for. Around the stadium stands a real hall, with thousands of people in its seats.
+- **Day, night, fog and rain** can be chosen before any race outdoors, and again in its pause. Night and fog only change the look. In the rain the clouds hang low, the road shines and has less grip, for your opponents as well as for you. It never rains in Sweden and Arizona.
 - **A little dust, tire smoke and snow** behind every car, in the color of the ground it drives on.
 - **Menus and instruments** in one plain look, set in [Manrope](https://github.com/sharanda/manrope), over the whole width of the screen and with the colored arrows of the original. All pages work with the keyboard and with the mouse. Entries that lead nowhere on a Mac are gone: the CD player, the detail level, network games and serial cables.
 - **Names, settings and best times** are kept as soon as they change.
@@ -63,7 +63,7 @@ Your files stay untouched. The imported copy, names, times and settings live in 
 
 ## Status
 
-Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: on a made-up course the app plays itself through every page and every kind of race, by day, at night and in fog, and nothing may be missing in a picture. That Mac only has a virtual graphics card, so a real one can still behave differently. The game core is tested with the real courses and cars on Linux, from the first page to the end of a championship.
+Experimental. GitHub builds every version on an Intel Mac and tests it there without any game files: on a made-up course the app plays itself through every page and every kind of race, by day, at night, in fog and in the rain, and nothing may be missing in a picture. That Mac only has a virtual graphics card, so a real one can still behave differently. The game core is tested with the real courses and cars on Linux, from the first page to the end of a championship.
 
 Should a graphics driver crash on a Mac with two graphics cards, the next start uses the integrated one, until you install another version. The window title then shows its name.
 

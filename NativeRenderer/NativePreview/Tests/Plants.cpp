@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <set>
+#include <tuple>
 
 using namespace RallyPlants;
 
@@ -43,19 +44,21 @@ int main() {
         }
         assert(look({{0,0,3000,1,0,1,0,2}}).places.empty());
     }
-    {   // one group for each kind and way, the closest first, and every plant in one of them
+    {   // one group for each kind and way in a ring, the closest first, ring after ring, and every plant in one of them
         std::vector<Plant> plants;
         for(int n=0;n<400;n++)plants.push_back({(float)(n*37%3000-1500),0,-(float)(500+n*61%24000),1,.1f*n,1,0,(float)(n%2)});
         const auto all=look(plants);
-        std::set<std::pair<size_t,bool>> known;size_t next=0;
+        std::set<std::tuple<size_t,size_t,bool>> known;size_t next=0,last=0;
+        const auto away=[&](uint32_t n){const Place &p=all.places[n];return std::hypot(p.x,p.y,p.z);};
         for(const auto &group:all.groups){
-            assert(known.insert({group.kind,group.afar}).second && group.first==next && group.count);
-            next+=group.count;
-            for(uint32_t n=group.first+1;n<group.first+group.count;n++){
-                const auto away=[&](const Place &p){return std::hypot(p.x,p.y,p.z);};
-                assert(away(all.places[n-1])<=away(all.places[n])+.01f);
-            }
+            size_t ring=0;
+            while(ring<std::size(rings) && away(group.first)>=rings[ring])ring++;
+            assert(ring>=last && known.insert({ring,group.kind,group.afar}).second && group.first==next && group.count);
+            next+=group.count;last=ring;
+            for(uint32_t n=group.first+1;n<group.first+group.count;n++)assert(away(n-1)<=away(n)+.01f);
+            assert(ring==std::size(rings) || away(group.first+group.count-1)<rings[ring]);
         }
+        assert(last==2);
         assert(next==all.places.size() && all.places.size()>200);
     }
     {   // too many: those farthest away are left out

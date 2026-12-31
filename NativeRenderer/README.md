@@ -21,10 +21,11 @@ The app is one program: a window with a renderer, and a game core that knows not
 
 - The course, sorted by material, with a first pass for the depth alone. Walls and grounds get a grain of the same material that lies in the world in fixed sizes, so it stays where it is while the camera moves (`RallySurfaces.inc`). Things that lie on each other in one plane have an order, so they never flicker (`RallyLayers.hpp`).
 - The land around the course, if there is one, which blends into the painted sky (`RallyCourse.inc`).
-- Plants with a shape of their own, on a course from another game that brings some. Close by each is a model, farther away a picture of it from the side it is seen from, and trees darken the ground below them (`RallyPlants.hpp`).
+- Plants with a shape of their own, on a course from another game that brings some. Close by each is a model, farther away a picture of it from the side it is seen from, and trees darken the ground below them (`RallyPlants.hpp`). They are drawn from the closest ones on, before the course gets its grain, so that no pixel is painted for nothing.
 - Cars with round wheels, wheel wells and straight sides, which reflect their surroundings (`RallyShape.hpp`, `RallyCars.inc`). Every tire stands on the road below it, and wheels blur as they turn. The shade below a car belongs to the ground.
 - The hall around the stadium: rows of seats with people in them, a roof with its girders and lamps, walls and screens, built from a few measures (`RallyHall.hpp`).
 - Dust, smoke, snow and clods behind the wheels. The game core says where each begins, and from that follows where it is at any moment (`Rally/dust.hpp`). Clouds change while they fly, and thin out where they touch something (`RallyDust.hpp`).
+- Rain: a sky of its own, less light, drops that become longer the faster the car is, and a road that mirrors the clouds at a flat angle and has puddles in its hollows (`RallyView.inc`, `World.metal`). How much grip is left on which ground says `Rally/tyres.cpp`.
 - Instruments and menus as letters and boxes at the full resolution of the display (`RaceHud.hpp`, `MenuHud.hpp`).
 
 Depth is stored the other way round, 1 close by and 0 where nothing ends. So a number says as much far away as in front of the hood, and nothing has to be cut off in the distance.

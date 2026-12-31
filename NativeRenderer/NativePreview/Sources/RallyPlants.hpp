@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <vector>
 
 // The plants of a course that brings some with a shape of their own. Close by
@@ -34,6 +35,7 @@ struct Seen { std::vector<Place> places;std::vector<Group> groups; };
 
 constexpr size_t most=16384;                    // in one look
 constexpr float crossing=.15f;                  // the last part of the way to the edge, where shape and picture take turns
+constexpr float rings[]={5112,12780,29820};     // what stands within 12, 30 and 70 meters comes first, whatever kind it is
 
 // What is in front of an eye. toScreen has four columns of four numbers, for
 // places relative to the eye, as the card gets them.
@@ -48,7 +50,7 @@ inline Seen seen(const std::vector<Plant> &plants,const std::vector<Kind> &kinds
         const float length=std::sqrt(side[0]*side[0]+side[1]*side[1]+side[2]*side[2]);
         if(length>0)for(float &value:side)value/=length;
     }
-    struct Found { uint32_t group;float distance;Place place; };
+    struct Found { uint32_t ring,group;float distance;Place place; };
     std::vector<Found> found;
     for(const Plant &p:plants){
         const auto number=(size_t)p.kind;
@@ -62,26 +64,27 @@ inline Seen seen(const std::vector<Plant> &plants,const std::vector<Kind> &kinds
         for(const auto &side:sides)outside|=side[0]*x+side[1]*middle+side[2]*z+side[3]<-radius;
         if(outside)continue;
         const float shape=kind.crowd?0:std::clamp((edge-distance)/(crossing*edge),0.f,1.f);
+        const auto ring=(uint32_t)(std::upper_bound(std::begin(rings),std::end(rings),distance)-rings);
         const Place here={p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,shape};
         if(kind.afar<0){
             // It gets lower towards its end.
             Place low=here;low.scale*=shape*(2-shape);low.share=1;
-            found.push_back({(uint32_t)(2*number),distance,low});
+            found.push_back({ring,(uint32_t)(2*number),distance,low});
             continue;
         }
-        if(shape>0)found.push_back({(uint32_t)(2*number),distance,here});
-        if(shape<1)found.push_back({(uint32_t)(2*number+1),distance,here});
+        if(shape>0)found.push_back({ring,(uint32_t)(2*number),distance,here});
+        if(shape<1)found.push_back({ring,(uint32_t)(2*number+1),distance,here});
     }
-    // What is closest matters most, and it hides what is behind it.
+    // What is closest matters most, and it hides what is behind it. So the kinds of
+    // one ring come after each other, and then those of the next one.
     const auto closer=[](const Found &a,const Found &b){return a.distance<b.distance;};
     if(found.size()>most){std::nth_element(found.begin(),found.begin()+most,found.end(),closer);found.resize(most);}
-    std::sort(found.begin(),found.end(),[&](const Found &a,const Found &b){return a.group!=b.group?a.group<b.group:closer(a,b);});
+    std::sort(found.begin(),found.end(),[&](const Found &a,const Found &b){return a.ring!=b.ring?a.ring<b.ring:a.group!=b.group?a.group<b.group:closer(a,b);});
     Seen result;
     result.places.reserve(found.size());
-    for(const Found &f:found){
-        const size_t kind=f.group/2;const bool afar=f.group%2;
-        if(result.groups.empty() || result.groups.back().kind!=kind || result.groups.back().afar!=afar)
-            result.groups.push_back({kind,afar,(uint32_t)result.places.size(),0});
+    for(size_t n=0;n<found.size();n++){
+        const Found &f=found[n];
+        if(!n || found[n-1].ring!=f.ring || found[n-1].group!=f.group)result.groups.push_back({f.group/2,f.group%2==1,(uint32_t)n,0});
         result.groups.back().count++;result.places.push_back(f.place);
     }
     return result;

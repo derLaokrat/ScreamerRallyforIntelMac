@@ -34,7 +34,7 @@ struct Pipelines {
     id<MTLComputePipelineState> capture;
     id<MTLDepthStencilState> solid,nearer,mixedDepth,behind,flat;
     id<MTLDepthStencilState> gear,decal,overReflection,besideReflection;
-    id<MTLSamplerState> clamped,smooth,tiles,wrapped;
+    id<MTLSamplerState> clamped,smooth,tiles,leaves,wrapped;
 };
 
 static void configureBlend(MTLRenderPipelineColorAttachmentDescriptor *color,BlendMode mode) {
@@ -144,7 +144,7 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
         return [device newSamplerStateWithDescriptor:d];
     };
     p.clamped=sampler(MTLSamplerAddressModeClampToEdge,1);p.smooth=sampler(MTLSamplerAddressModeClampToEdge,8);
-    p.wrapped=sampler(MTLSamplerAddressModeRepeat,1);p.tiles=sampler(MTLSamplerAddressModeRepeat,8);
+    p.wrapped=sampler(MTLSamplerAddressModeRepeat,1);p.tiles=sampler(MTLSamplerAddressModeRepeat,8);p.leaves=sampler(MTLSamplerAddressModeRepeat,2);
     return p;
 }
 
@@ -406,7 +406,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
                 [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:group.count];
             }else for(const auto &part:kind.parts){
                 plant.frame.w=part.cut;
-                brush.use(pipes.plant);brush.sample(pipes.tiles);show(part.picture);
+                brush.use(pipes.plant);brush.sample(pipes.leaves);show(part.picture);
                 [brush.e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.count indexType:MTLIndexTypeUInt32 indexBuffer:course->indices
                              indexBufferOffset:(NSUInteger)part.first*4 instanceCount:group.count];
             }
@@ -473,12 +473,13 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         brush.vertices=nil;
     }
     if(course){
-        // The depth of everything solid first. Then each pixel gets its grain once.
+        // The depth of everything solid first, and the plants before it, from the closest
+        // on. Then what one sees of the course gets its grain, each pixel once.
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,true);
+        drawPlants();
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,false);
         for(const auto &b:course->batches)if(b.open)drawBack(b);
         for(const auto &b:course->batches)if(b.alphaTest)drawCourse(b,false);
-        drawPlants();
         // What is left is the sky.
         brush.use(pipes.sky);brush.test(pipes.behind,0);brush.sides(true);brush.nearest(false);
         [brush.e setVertexBytes:&heaven length:sizeof(heaven) atIndex:0];[brush.e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:0];
