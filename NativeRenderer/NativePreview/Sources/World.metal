@@ -773,8 +773,9 @@ static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,f
     const float small=terrainNoise(noise,tile,top,land.sizes[1].z,float2(.7f,.1f)),middle=terrainNoise(noise,tile,top,land.sizes[1].z*.135f,float2(.3f,.6f)),
         wide=terrainNoise(noise,tile,top,land.sizes[1].w,float2(0.f,0.f));
     // How much of each cover lies here. Each one hides what came before it.
+    // Where nothing of it was sown, chance does not bring it either.
     float4 share;
-    for(int k=0;k<4;k++)share[k]=land.edges[k].w*smoothstep(.25f,.75f,cover[k]+dot(land.edges[k].xyz,float3(small,middle,wide)));
+    for(int k=0;k<4;k++)share[k]=land.edges[k].w*smoothstep(.25f,.75f,cover[k]+saturate(6.f*cover[k])*dot(land.edges[k].xyz,float3(small,middle,wide)));
     const float open=(1.f-share.z)*(1.f-share.w),high=smoothstep(.25f,.75f,light.z+.09f*middle+.06f*wide);
     float3 color=0.f;
     if(open>.004f){

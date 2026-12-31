@@ -42,7 +42,7 @@ const std::map<std::string, std::string>& words() {
         {"Top speed", "Spitze"}, {"Total time", "Gesamtzeit"}, {"Track", "Strecke"}, {"Transmission", "Getriebe"},
         {"Two cars on a split screen", "Zwei Autos auf geteiltem Bildschirm"}, {"Two players", "Zu zweit"},
         {"Type", "Tippen"}, {"Won", "Gewonnen"}, {"Yes", "Ja"}, {"Your name", "Dein Name"}, {"asphalt", "Asphalt"}, {"dirt", "Erde"},
-        {"grass", "Gras"}, {"gravel", "Schotter"}, {"ice", "Eis"}, {"stone", "Stein"},
+        {"grass", "Gras"}, {"gravel", "Schotter"}, {"ice", "Eis"}, {"snow", "Schnee"}, {"stone", "Stein"},
     };
     return all;
 }
