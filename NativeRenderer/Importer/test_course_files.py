@@ -132,11 +132,19 @@ class CourseTests(unittest.TestCase):
             (guests / 'course-7/textures').mkdir(parents=True)
             (guests / 'course-7/course.rally').write_bytes(b'road')
             (guests / 'guests.txt').write_text('7\t4\t2\tRing\tAsphalt\tAnother game\n')
-            root.mkdir()
+            # Other looks for one of ours, and somebody has even left a road in them.
+            (guests / 'course-1').mkdir()
+            (guests / 'course-1/scene.json').write_text('painted anew')
+            (guests / 'course-1/course.rally').write_bytes(b'another road')
+            (root / 'course-1').mkdir(parents=True)
+            (root / 'course-1/scene.json').write_text('as it was')
+            (root / 'course-1/course.rally').write_bytes(b'the road of the game')
             with patch.object(library, 'guests', return_value=guests):
                 library.add_guests(root)
                 library.add_guests(root)
             self.assertEqual((root / 'course-7/course.rally').read_bytes(), b'road')
+            self.assertEqual((root / 'course-1/scene.json').read_text(), 'painted anew')
+            self.assertEqual((root / 'course-1/course.rally').read_bytes(), b'the road of the game')
             self.assertTrue((root / 'guests.txt').is_file())
 
 

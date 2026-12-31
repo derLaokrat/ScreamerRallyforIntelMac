@@ -4,7 +4,8 @@
 
     library/course-0 to 6       a course as one scene (course_files.py), and as a car feels it (drive_files.py)
     library/cars, effects, environments     models of everything that moves (car_files.py)
-    library/course-7 and on     guests from other games, if the player's private pack has any, with guests.txt about them
+    library/course-7 and on     guests from other games, if the player's private pack has any, with guests.txt about them.
+                                It may also have other looks for our own courses: how they drive stays that of the game
     library/library.json        written last: which game this was made of, and by which code
 
 The app builds it when it finds none, while its first page is up.
@@ -43,10 +44,19 @@ def guests():
 
 
 def add_guests(root):
-    """They only have to be put in their places. The list of them comes last."""
+    """They only have to be put in their places. The list of them comes last.
+
+    A folder for one of our own courses has only looks: the road, the walls and the line of the
+    opponents always come from the player's copy of the game.
+    """
     for folder in sorted(guests().glob('course-*')):
-        shutil.rmtree(root / folder.name, ignore_errors=True)
-        shutil.copytree(folder, root / folder.name)
+        place, road = root / folder.name, None
+        if int(folder.name.split('-')[1]) < COURSES:
+            road = (place / 'course.rally').read_bytes()
+        shutil.rmtree(place, ignore_errors=True)
+        shutil.copytree(folder, place)
+        if road:
+            (place / 'course.rally').write_bytes(road)
     if (guests() / 'guests.txt').is_file():
         shutil.copyfile(guests() / 'guests.txt', root / 'guests.txt')
 
