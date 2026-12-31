@@ -176,7 +176,7 @@ def course(folder, track, like=None):
 
 
 def plants(mesh, wood, length, hill):
-    """Trees with a stem and three crossed crowns, which are balls from afar, one color for each of their eight sides; and tufts of grass."""
+    """Trees with a stem and three crossed crowns, which are balls from afar, one color for each of their eight sides; tufts of grass; and people."""
     def part(build, texture, **fields):
         first = len(mesh.indices)
         build()
@@ -199,17 +199,21 @@ def plants(mesh, wood, length, hill):
     tree = {'parts': [part(lambda: crossed(2, 90, 0, 1300), wood), part(lambda: crossed(3, 1100, 700, 2900), crown, alpha_test=True)],
             'afar': afar, 'near': 9000, 'half': 1130, 'top': 2950, 'foot': 0}
     grass = {'parts': [part(lambda: crossed(2, 260, 0, 380), blades, alpha_test=True)], 'near': 6000, 'end': 6000, 'half': 270, 'top': 390, 'foot': 0}
+    # One arm of each is up, so that one sees who stands the other way round.
+    shape = lambda x, y: math.hypot(x - 15.5, y - 6) < 5 or (abs(x - 15.5) < 5 and 10 < y < 62) or (20 <= x < 28 and abs(y - 34 + 2 * x - 40) < 6)
+    crowd = mesh.texture('crowd', (128, 128), lambda x, y: (*sides[x // 32 + y // 64 * 4], 255 if shape(x % 32, y % 64) else 0))
+    people = {'parts': [], 'crowd': True, 'afar': crowd, 'half': 190, 'top': 770, 'foot': 0}
     places = []
     for n in range(length // 700):
         for side in (-1, 1):
-            for kind, x in ((0, 6200 + 900 * (n % 3)), (1, 3050 + 330 * (n % 2))):
-                if kind == 0 and n % 5:
+            for kind, x in ((0, 6200 + 900 * (n % 3)), (1, 3050 + 330 * (n % 2)), (2, 2900)):
+                if kind == 0 and n % 5 or kind == 2 and n % 7 > 3:
                     continue
                 at = mesh.bend((side * x, hill(side * x, -n * 700), -n * 700))
-                places.append((*at, .8 + .05 * (n % 9), n * .7 + side, 1, .02 * side, kind))
+                places.append((*at, .8 + .05 * (n % 9), n % 16 if kind == 2 else n * .7 + side, 1, .02 * side, kind))
     mesh.folder.mkdir(parents=True, exist_ok=True)
     (mesh.folder / 'plants.bin').write_bytes(b''.join(struct.pack('<8f', *p) for p in places))
-    mesh.plants = {'file': 'plants.bin', 'kinds': [tree, grass]}
+    mesh.plants = {'file': 'plants.bin', 'kinds': [tree, grass, people]}
 
 
 def parts(spin=0.):

@@ -10,7 +10,7 @@ struct SkyUniforms { float4 painting,right,up,ahead; };
 struct QuadUniforms { float4 destination,source; };
 struct CarShade { float4 right,up,ahead,middle,wheels[4]; };
 struct Shades { float4 count;CarShade cars[6]; };
-struct PlantUniforms { float4 frame; };         // half as wide, up to here, from here; 1 for a model that is cut out
+struct PlantUniforms { float4 frame; };         // half as wide, up to here, from here; 1 for a model that is cut out, or for a crowd
 
 static constexpr MTLPixelFormat colorFormat=MTLPixelFormatBGRA8Unorm,hazeFormat=MTLPixelFormatRGBA16Float,depthFormat=MTLPixelFormatDepth32Float_Stencil8;
 
@@ -381,6 +381,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
                 [brush.e setFragmentTexture:course->pictures[(size_t)picture] atIndex:0];result.draws++;
             };
             if(group.afar){
+                plant.frame.w=kind.crowd;
                 brush.use(pipes.farPlant);brush.sample(pipes.clamped);show(kind.afar);
                 [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:group.count];
             }else for(const auto &part:kind.parts){

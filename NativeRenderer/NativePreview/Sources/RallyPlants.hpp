@@ -9,8 +9,9 @@
 // The plants of a course that brings some with a shape of their own. Close by
 // each of them is drawn as its model. Farther away it is a picture, from the one
 // of eight sides that it is seen from. Where the two take turns, they share the
-// pixels. Grass has no such picture: it gets lower and ends. Nothing of the
-// system here.
+// pixels. Grass has no such picture: it gets lower and ends. People stand on a
+// course in the same way: a crowd is a picture of eight of them that always turn
+// to the eye. Nothing of the system here.
 namespace RallyPlants {
 
 // As plants.bin has them: the foot, how large, which way round, how light and
@@ -22,6 +23,7 @@ struct Part { uint32_t first=0,count=0;int picture=-1;bool cut=false; };        
 struct Kind {
     std::vector<Part> parts;
     int afar=-1;                                // the picture with its eight sides, or none
+    bool crowd=false;                           // eight people instead: a place's turn says which one, from 8 on the other way round
     float near=0,end=0;                         // where its shape ends, and where it does; 0: never
     float half=0,top=0,foot=0;                  // the frame of these sides: half as wide, up to here, from here
 };
@@ -59,7 +61,7 @@ inline Seen seen(const std::vector<Plant> &plants,const std::vector<Kind> &kinds
         bool outside=false;
         for(const auto &side:sides)outside|=side[0]*x+side[1]*middle+side[2]*z+side[3]<-radius;
         if(outside)continue;
-        const float shape=std::clamp((edge-distance)/(crossing*edge),0.f,1.f);
+        const float shape=kind.crowd?0:std::clamp((edge-distance)/(crossing*edge),0.f,1.f);
         const Place here={p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,shape};
         if(kind.afar<0){
             // It gets lower towards its end.

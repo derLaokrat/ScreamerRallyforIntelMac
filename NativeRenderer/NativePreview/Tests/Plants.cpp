@@ -13,7 +13,8 @@ int main() {
     const float eye[3]={0,0,0},toScreen[16]={1,0,0,0, 0,1,0,0, 0,0,0,-1, 0,0,128,0};
     Kind tree;tree.parts={{0,30,0,false},{30,60,1,true}};tree.afar=2;tree.near=10000;tree.half=1000;tree.top=3000;
     Kind grass;grass.parts={{90,6,3,true}};grass.near=4000;grass.end=4200;grass.half=200;grass.top=400;
-    const std::vector<Kind> kinds={tree,grass};
+    Kind people;people.afar=4;people.crowd=true;people.half=200;people.top=800;
+    const std::vector<Kind> kinds={tree,grass,people};
     const auto look=[&](const std::vector<Plant> &plants){return seen(plants,kinds,eye,toScreen);};
 
     {   // close by the shape alone, far away the picture alone, and both on the last part of the way
@@ -34,6 +35,13 @@ int main() {
         const auto full=look({{0,0,-2000,1,0,1,0,1}}),low=look({{0,0,-3700,1,0,1,0,1}});
         assert(full.places[0].scale==1 && low.places[0].scale>.3f && low.places[0].scale<.9f && low.places[0].share==1);
         assert(look({{0,0,-4100,1,0,1,0,1}}).places.empty());
+    }
+    {   // people are pictures wherever they stand, and keep who they are
+        for(float away:{200.f,3000.f,60000.f}){
+            const auto one=look({{0,0,-away,1,11,1,0,2}});
+            assert(one.groups.size()==1 && one.groups[0].afar && one.places[0].share==0 && one.places[0].turn==11);
+        }
+        assert(look({{0,0,3000,1,0,1,0,2}}).places.empty());
     }
     {   // one group for each kind and way, the closest first, and every plant in one of them
         std::vector<Plant> plants;
@@ -57,5 +65,5 @@ int main() {
         assert(all.places.size()==most);
         for(const auto &p:all.places)assert(p.z>=-1000-(float)most);
     }
-    puts("Plants: shape and picture, sides of the view, grass, groups, most of them passed");
+    puts("Plants: shape and picture, sides of the view, grass, people, groups, most of them passed");
 }

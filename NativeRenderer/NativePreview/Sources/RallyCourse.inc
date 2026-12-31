@@ -90,31 +90,35 @@ static void readPlants(Course &course,NSDictionary *about,NSString *folder,const
         return [value floatValue];
     };
     for(NSDictionary *j in about[@"kinds"]){
-        if(![j isKindOfClass:NSDictionary.class] || ![j[@"parts"] isKindOfClass:NSArray.class] || ![j[@"parts"] count])throw std::runtime_error("Invalid kind of plant");
+        if(![j isKindOfClass:NSDictionary.class] || ![j[@"parts"] isKindOfClass:NSArray.class])throw std::runtime_error("Invalid kind of plant");
         RallyPlants::Kind kind;
+        kind.crowd=[j[@"crowd"] isEqual:@YES];
+        if(kind.crowd?!j[@"afar"]:![j[@"parts"] count])throw std::runtime_error("A plant without a shape");
         for(NSDictionary *k in j[@"parts"]){
             const Batch b=batchFromJSON(k,mesh,pictures);
             if(b.texture<0)throw std::runtime_error("A plant without a picture");
             kind.parts.push_back({b.first,b.count,(int)b.texture,b.alphaTest>0});
         }
         if(j[@"afar"])kind.afar=integerField(j[@"afar"],0,(int32_t)pictures-1);
-        kind.near=length(j,@"near",1);kind.end=j[@"end"]?length(j,@"end",0):0;kind.half=length(j,@"half",1);kind.top=length(j,@"top",1);kind.foot=length(j,@"foot",-1e6f);
+        kind.near=kind.crowd?0:length(j,@"near",1);kind.end=j[@"end"]?length(j,@"end",0):0;kind.half=length(j,@"half",1);kind.top=length(j,@"top",1);kind.foot=length(j,@"foot",-1e6f);
         course.plantKinds.push_back(std::move(kind));
     }
     course.plants=numbersFromFile<RallyPlants::Plant>(assetPath(folder,about[@"file"]));
     for(const auto &p:course.plants){
         for(float value:{p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,p.kind})if(!std::isfinite(value))throw std::runtime_error("Invalid plant");
         if(p.scale<=0 || p.scale>8 || p.kind<0 || p.kind!=std::floor(p.kind) || (size_t)p.kind>=course.plantKinds.size())throw std::runtime_error("Unknown plant");
-        for(const auto &part:course.plantKinds[(size_t)p.kind].parts)course.triangles+=part.count/3;
+        const auto &kind=course.plantKinds[(size_t)p.kind];
+        if(kind.crowd && (p.turn<0 || p.turn>15 || p.turn!=std::floor(p.turn)))throw std::runtime_error("Nobody of this number in a crowd");
+        for(const auto &part:kind.parts)course.triangles+=part.count/3;
     }
 }
-// What stands higher than a man takes light from the ground around its foot, a little to the side of the sun.
+// What stands higher than a man takes light from the ground around its foot, a little to the side of the sun. A man does it where he stands.
 static std::vector<RallyGround::Shade> plantShades(const Course &course) {
     std::vector<RallyGround::Shade> shades;
     for(const auto &p:course.plants){
         const auto &kind=course.plantKinds[(size_t)p.kind];
-        const float high=kind.top*p.scale,wide=kind.half*p.scale;
-        if(kind.afar>=0 && high>300)shades.push_back({p.x-.22f*high,p.y,p.z-.25f*high,.92f*wide,std::min(.55f+high/5000,.95f)});
+        const float high=kind.top*p.scale,wide=kind.half*p.scale,aside=kind.crowd?0:high;
+        if(kind.afar>=0 && high>300)shades.push_back({p.x-.22f*aside,p.y,p.z-.25f*aside,.92f*wide,std::min(.55f+high/5000,.95f)});
     }
     return shades;
 }

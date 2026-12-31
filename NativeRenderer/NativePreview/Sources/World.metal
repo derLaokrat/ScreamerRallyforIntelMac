@@ -643,7 +643,7 @@ fragment float4 rallyLandFragment(VertexOut v [[stage_in]],constant View &view [
 // that a tree looks round and the picture of one from afar gets the same light.
 struct PlantCorner { packed_float3 place;packed_float2 uv;packed_float3 normal;float open; };
 struct PlantPlace { packed_float3 foot;float scale,turn,light,warm,share; };
-struct Plant { float4 frame; };         // half as wide, up to here, from here; 1 for a model that is cut out
+struct Plant { float4 frame; };         // half as wide, up to here, from here; 1 for a model that is cut out, or for a crowd
 struct PlantOut {
     float4 position [[position]];
     float2 uv;
@@ -651,7 +651,7 @@ struct PlantOut {
     float open,viewDepth;
     float2 tint [[flat]];               // light, warmth
     float share [[flat]];               // how much of the shape is there
-    float side [[flat]];                // from afar: which side one sees, in eighths of a turn
+    float side [[flat]];                // from afar: which side one sees, in eighths of a turn, or which one of a crowd
 };
 static float3 plantColor(float3 rgb,PlantOut v,constant View &view) {
     const float3 sun=float3(.46011f,.72017f,.52012f);
@@ -695,7 +695,7 @@ fragment float4 rallyPlantFragment(PlantOut v [[stage_in]],constant View &view [
     if(plantOrder(v.position)>v.share || (plant.frame.w>0.f && !plantThere(color.a,across*size,down*size)))discard_fragment();
     return float4(plantColor(color.rgb,v,view),1.f);
 }
-// From afar: a picture that turns to the eye around the stem.
+// From afar: a picture that turns to the eye around the stem. Each of a crowd is one of its people, from 8 on the other way round.
 vertex PlantOut rallyFarPlantVertex(uint id [[vertex_id]],uint number [[instance_id]],constant View &view [[buffer(1)]],
                                     const device PlantPlace *places [[buffer(2)]],constant Plant &plant [[buffer(4)]]) {
     const float2 corners[6]={float2(0,1),float2(1,1),float2(1,0),float2(0,1),float2(1,0),float2(0,0)};
@@ -708,14 +708,15 @@ vertex PlantOut rallyFarPlantVertex(uint id [[vertex_id]],uint number [[instance
     o.uv=uv;o.normal=float3(toward.x,0.f,toward.y);o.open=1.f;o.viewDepth=o.position.w;
     o.tint=float2(here.light,here.warm);o.share=here.share;
     const float side=(atan2(toward.y,toward.x)-here.turn)*1.27323954f;
-    o.side=side-8.f*floor(side/8.f);
+    o.side=plant.frame.w>0.f?here.turn:side-8.f*floor(side/8.f);
     return o;
 }
 fragment float4 rallyFarPlantFragment(PlantOut v [[stage_in]],constant View &view [[buffer(1)]],
                                       texture2d<float> sides [[texture(0)]],sampler picture [[sampler(0)]]) {
     // Four sides beside each other in two rows. The two next to the eye's mix.
     const float2 cell=float2(.25f,.5f);const float rim=1.f/128.f;
-    const float2 at=clamp(v.uv,rim,1.f-rim),across=dfdx(v.uv)*cell,down=dfdy(v.uv)*cell,size=float2(sides.get_width(),sides.get_height());
+    const float2 turned=float2(v.side<8.f?v.uv.x:1.f-v.uv.x,v.uv.y);
+    const float2 at=clamp(turned,rim,1.f-rim),across=dfdx(turned)*cell,down=dfdy(turned)*cell,size=float2(sides.get_width(),sides.get_height());
     const uint one=uint(v.side)&7u,two=(one+1u)&7u;
     const float4 a=sides.sample(picture,(float2(one&3u,one>>2)+at)*cell,gradient2d(across,down)),
                  b=sides.sample(picture,(float2(two&3u,two>>2)+at)*cell,gradient2d(across,down));
