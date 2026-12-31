@@ -555,7 +555,7 @@ int main(int, char **words) {
                     league.enter({1, 0, 2, 3, 4, 5});
                 }
                 assert(same && races == int(courses.size()) && races == (number == 0 ? 4 : number == 2 ? known : known == 12 ? 8 : 4));
-                assert(dark == std::min(league.rules().dark, known == 7 && number == 1 ? 2 : 99) && !league.won() && league.table()[1].driver == 0);
+                assert(dark == league.rules().dark && !league.won() && league.table()[1].driver == 0);
             }
     home(p);
 

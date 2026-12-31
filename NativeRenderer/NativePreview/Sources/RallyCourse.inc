@@ -16,10 +16,10 @@ static SkyArt skyArt(int track,bool night) {
 
 static constexpr int stadium=6;
 
-// A guest from another game may bring a painting of its own, beside its pictures.
+// A course may bring a painting of its own, beside its pictures.
 static NSString *ownSky(NSString *library,int track,bool night) {
     NSString *file=[library stringByAppendingPathComponent:[NSString stringWithFormat:@"course-%d/sky-%@.jpg",track,night?@"night":@"day"]];
-    return track>stadium && [NSFileManager.defaultManager fileExistsAtPath:file]?file:nil;
+    return [NSFileManager.defaultManager fileExistsAtPath:file]?file:nil;
 }
 
 struct Course {

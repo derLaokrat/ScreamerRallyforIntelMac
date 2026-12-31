@@ -8,8 +8,8 @@ namespace rally {
 namespace {
 constexpr std::array<int, League::kDrivers> kPoints{10, 6, 3, 1, 0, 0};
 constexpr int kMostLaps = 10;
-/// Arizona and the stadium are always bright.
-constexpr bool always_bright(int course) { return course == 5 || course == 6; }
+/// There are lamps in the stadium, so it is always bright there.
+constexpr int kStadium = 6;
 }  // namespace
 
 const std::array<LeagueRules, 3>& leagues() {
@@ -40,7 +40,7 @@ void League::draw() {
     lights_.assign(courses_.size(), Light::Day);
     std::vector<size_t> left;
     for (size_t race = 0; race < courses_.size(); ++race)
-        if (!always_bright(courses_[race])) left.push_back(race);
+        if (courses_[race] != kStadium) left.push_back(race);
     Light next = roll(2) ? Light::Fog : Light::Night;
     for (int n = 0; n < rules().dark && !left.empty(); ++n) {
         const auto race = left.begin() + long(roll(left.size()));
