@@ -28,6 +28,7 @@ struct Values {
     std::vector<Hint> hints;
     int selected=-1,choice=-1,tile=-1;
     bool across=false,editing=false;    // rows side by side; the chosen tile is being changed
+    bool upper=false;                   // choices above such rows: the keys move them, not the rows
     std::optional<Grid> grid;
     std::optional<Table> table;
     std::optional<Dialog> dialog;
@@ -35,7 +36,7 @@ struct Values {
     std::vector<std::array<float,2>> map;       // the way around it, in a square from 0 to 1
     double along=-1;                    // where on this way the flight is, from 0 to 1
     int stage=-1;                       // the car on show
-    int track=2;bool night=true;        // the painting behind it all
+    int track=2,light=1;                // the painting behind it all, and the course in the window: by day, by night, in fog or in the rain
     double time=0;                      // seconds, for what moves by itself
     double at=-1;                       // where the marker of the list is on its way to the selected row
     double laurel=0;                    // how much of the wreath around a first place has grown
@@ -69,9 +70,9 @@ inline const RaceHud::Fonts &fonts(){
     };
     static const auto large=[]{std::vector<std::string> all={"China","Arizona","Wales"};all.insert(all.end(),names.begin(),names.end());return all;};
     static const std::vector<std::string> tokens[StyleCount]={
-        letters(either({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","Laps","Championship","Congratulations","Better luck next time","Standings",
+        letters(either({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","Laps","Laps and weather","Championship","Congratulations","Better luck next time","Standings",
                         "Setup","Multiplayer","Result","Canada","Italy","Sweden","Stadium"},
-                       {"Hauptmenü","Dein Name","Strecke","Auto","Getriebe","Einstellungen","Bestzeiten","Runden","Meisterschaft","Glückwunsch","Nächstes Mal mehr Glück","Zwischenstand",
+                       {"Hauptmenü","Dein Name","Strecke","Auto","Getriebe","Einstellungen","Bestzeiten","Runden","Runden und Wetter","Meisterschaft","Glückwunsch","Nächstes Mal mehr Glück","Zwischenstand",
                         "Abstimmung","Zu mehreren","Ergebnis","Kanada","Italien","Schweden","Stadion"},
                        {"Pause","China","Arizona","Wales","Motrail","Skendell","Kino","Sonell","Shield"})),
         letters({}),either({"Canada","Italy","Sweden","Stadium","1","2nd","3rd","4th","5th","6th"},
@@ -173,7 +174,7 @@ public:
         }
     }
     // The same side by side, with equal gaps between the texts, or if there is no room, each as wide as the others.
-    void strip(const std::vector<Row> &rows,int selected,double at,float x,float y,float width,float height=76,int before=0){
+    void strip(const std::vector<Row> &rows,int selected,double at,float x,float y,float width,float height=76,int before=0,bool keys=true){
         const size_t count=std::max<size_t>(rows.size(),1);const float all=width-24;
         const auto more=[](const Row &row){return row.locked || row.way>=0?32.f:0.f;};      // for the lock, or the arrow
         std::vector<float> wide(count,0.f),edge(count+1,x+12);float used=0;
@@ -186,14 +187,14 @@ public:
             std::vector<Row> some(rows.begin()+first,rows.begin()+first+shown);
             if(first>0 && !some.front().locked)some.front().way=3;
             if(first+shown<(int)rows.size() && !some.back().locked)some.back().way=1;
-            return strip(some,selected-first,at<0?at:at-first,x,y,width,height,first);
+            return strip(some,selected-first,at<0?at:at-first,x,y,width,height,before+first,keys);
         }
         for(size_t n=0;n<count;n++)edge[n+1]=edge[n]+(equal?all/count:wide[n]+gap);
         box(x,y,width,height+24,26,ink(tone));
         if(selected>=0){
             const float n=(float)std::clamp(at<0?(double)selected:at,0.,(double)count-1);const size_t from=std::min((size_t)n,count-1),to=std::min(from+1,count-1);
             const float t=n-from,left=edge[from]+t*(edge[to]-edge[from]),right=edge[from+1]+t*(edge[to+1]-edge[from+1]);
-            box(left+3,y+12,right-left-6,height,17,hot());
+            box(left+3,y+12,right-left-6,height,17,keys?hot():white(.20f));
         }
         for(size_t n=0;n<rows.size();n++){
             const auto &row=rows[n];const float step=edge[n+1]-edge[n],middle=edge[n]+.5f*step,line=y+12+.5f*height;const Color c=row.locked?white(.36f):white();
@@ -364,7 +365,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     else if(v.across || (v.rows.empty() && shows))s.facts(v.facts,margin,top,620,2);
     else s.facts(v.facts,right-column,top+tall,column,2);
     if(!v.rows.empty()){
-        if(v.across)s.strip(v.rows,v.selected,v.at,margin,foot-150,w-2*margin);
+        if(v.across)s.strip(v.rows,v.selected,v.upper?-1:v.at,margin,foot-150,w-2*margin,76,0,!v.upper);
         else {
             const bool values=std::any_of(v.rows.begin(),v.rows.end(),[](const Row &r){return !r.value.empty() || r.level>=0;});
             const float room=foot-70-top-24,step=std::min(84.f,room/v.rows.size());
@@ -414,6 +415,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     if(!v.choices.empty()){
         // Above a list of scores these are its headings, elsewhere they are what to do next.
         if(v.table && !result)s.strip(v.choices,v.choice,v.at,margin,top,w-2*margin,70);
+        else if(!v.rows.empty())s.strip(v.choices,v.choice,v.upper?v.at:-1,margin,foot-266,w-2*margin,76,(int)v.rows.size(),v.upper);
         else s.strip(v.choices,v.choice,v.at,margin,foot-150,std::min(w-2*margin,360.f*v.choices.size()));
     }
     s.hints(v.hints,margin,foot);

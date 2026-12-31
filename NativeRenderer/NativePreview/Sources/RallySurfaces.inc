@@ -4,26 +4,26 @@
 
 enum class Stuff { Plain,Asphalt,Gravel,Dirt,Sand,Grass,Heath,Snow,Ice,Paving,Masonry,Rock,Sandstone,Wood,Plaster };
 
-struct StuffLook { NSString *grain; float tile,relief,contrast,gloss,uneven; };    // the tile in units of the game, 256 a metre
+struct StuffLook { NSString *grain; float tile,relief,contrast,gloss,uneven,wet; };    // the tile in units of the game; how it shines, and how much more so in the rain
 static StuffLook stuffLook(Stuff stuff) {
     switch(stuff){
-        case Stuff::Asphalt:return {@"grain-asphalt.png",640,.52f,.24f,.10f,.60f};
-        case Stuff::Gravel:return {@"grain-gravel.png",900,.52f,.13f,.03f,.50f};
-        case Stuff::Dirt:return {@"grain-dirt.png",760,.72f,.15f,.02f,.55f};
-        case Stuff::Sand:return {@"grain-sand.png",820,.62f,.12f,.02f,.55f};
-        case Stuff::Grass:return {@"grain-grass.png",780,.80f,.24f,0,.55f};
-        case Stuff::Heath:return {@"grain-heath.png",900,.85f,.24f,0,.55f};
-        case Stuff::Snow:return {@"grain-snow.png",560,.46f,.08f,.12f,.50f};
-        case Stuff::Ice:return {@"grain-snow.png",900,.22f,.05f,.34f,.40f};
-        case Stuff::Paving:return {@"grain-stone.png",620,.36f,.10f,.05f,.22f};
-        case Stuff::Masonry:return {@"grain-stone.png",560,.34f,.10f,.02f,.18f};
-        case Stuff::Rock:return {@"grain-stone.png",1100,.80f,.18f,.02f,.55f};
-        case Stuff::Sandstone:return {@"grain-sandstone.png",1150,.75f,.16f,.01f,.55f};
-        case Stuff::Wood:return {@"grain-wood.png",480,.32f,.13f,.03f,.25f};
-        case Stuff::Plaster:return {@"grain-gravel.png",420,.12f,.04f,0,.15f};
+        case Stuff::Asphalt:return {@"grain-asphalt.png",640,.52f,.24f,.10f,.60f,1};
+        case Stuff::Gravel:return {@"grain-gravel.png",900,.52f,.13f,.03f,.50f,.70f};
+        case Stuff::Dirt:return {@"grain-dirt.png",760,.72f,.15f,.02f,.55f,.75f};
+        case Stuff::Sand:return {@"grain-sand.png",820,.62f,.12f,.02f,.55f,.35f};
+        case Stuff::Grass:return {@"grain-grass.png",780,.80f,.24f,0,.55f,.10f};
+        case Stuff::Heath:return {@"grain-heath.png",900,.85f,.24f,0,.55f,.10f};
+        case Stuff::Snow:return {@"grain-snow.png",560,.46f,.08f,.12f,.50f,0};
+        case Stuff::Ice:return {@"grain-snow.png",900,.22f,.05f,.34f,.40f,0};
+        case Stuff::Paving:return {@"grain-stone.png",620,.36f,.10f,.05f,.22f,.90f};
+        case Stuff::Masonry:return {@"grain-stone.png",560,.34f,.10f,.02f,.18f,.30f};
+        case Stuff::Rock:return {@"grain-stone.png",1100,.80f,.18f,.02f,.55f,.35f};
+        case Stuff::Sandstone:return {@"grain-sandstone.png",1150,.75f,.16f,.01f,.55f,.25f};
+        case Stuff::Wood:return {@"grain-wood.png",480,.32f,.13f,.03f,.25f,.60f};
+        case Stuff::Plaster:return {@"grain-gravel.png",420,.12f,.04f,0,.15f,.20f};
         case Stuff::Plain:break;
     }
-    return {nil,1,0,0,0,0};
+    return {nil,1,0,0,0,0,0};
 }
 
 // The library says what the largest surfaces of every course are made of, and
@@ -65,7 +65,7 @@ static RallyGrain rallyGrain(int track,Stuff stuff,const StuffLook &look,const S
     const float3 sun=simd_normalize(track==6?(float3){.2f,.95f,.2f}:(float3){.46f,.72f,.52f});
     RallyGrain grain;grain.stuff=stuff;grain.one=one;grain.two=two;
     grain.look={grainValues(look),grainValues(cover),(float4){sun.x,sun.y,sun.z,track==6?.2f:.55f},
-                (float4){track==1?2.f:bare?0.f:1.f,look.uneven,cover.uneven,0},(float4){},(float4){}};
+                (float4){track==1?2.f:bare?0.f:1.f,look.uneven,cover.uneven,look.wet},(float4){},(float4){}};
     return grain;
 }
 

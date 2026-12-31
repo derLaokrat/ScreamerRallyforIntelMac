@@ -17,7 +17,7 @@ constexpr float kLasting = 0.42f;              // what never ends stays behind w
 constexpr float kSpeedOfSound = 343 * float(kMetre);
 constexpr float kPlace = 0.35f;               // the part of a cycle in which another one takes over
 constexpr const char* kLoopNames[] = {"asphalt", "sand", "stone", "wood", "grass", "gravel", "gravel-fast",
-                                      "sand", "snow", "slide", "squeal", "scrape", "wind"};
+                                      "sand", "snow", "slide", "squeal", "scrape", "wind", "wet", "rain", "rain", "rain-roof"};
 
 std::vector<float> read_wave(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
@@ -116,6 +116,8 @@ const Sound* Sounds::find(std::string_view name) const {
 
 Mixer::Mixer(const Sounds& sounds, double rate) : sounds_(sounds), rate_(rate) {
     for (int i = 0; i < kLoops; ++i) loops_[size_t(i)].sound = sounds.find(kLoopNames[i]);
+    // On the right the same rain is at another place of its recording, so it falls all around.
+    if (const Sound* rain = loops_[kRainRight].sound) loops_[kRainRight].at = double(rain->samples.size()) / 2;
     constexpr double seconds[] = {0.0397, 0.0533, 0.0671, 0.0829};
     for (size_t i = 0; i < echoes_.size(); ++i) echoes_[i].line.assign(size_t(seconds[i] * rate), 0.0f);
     near_.assign(size_t(0.05 * rate), 0.0f);
@@ -215,10 +217,24 @@ void Mixer::hear(const Race& race) {
     }
     for (size_t n = 0; n < race.players().size(); ++n) hear_player(race, n, scene);
     hear_others(race, scene);
+    hear_rain(race, scene);
     if (const Happened& now = race.happened(); now.countdown) play(now.started ? "go" : "count");
 
     const std::lock_guard held(lock_);
     wish_ = scene;
+}
+
+/// It falls around everybody, inside a car on its roof, and in a tunnel on nobody.
+void Mixer::hear_rain(const Race& race, Scene& scene) {
+    if (!race.rains()) return;
+    const float each = 1 / float(race.players().size());
+    float open = 0, roof = 0;
+    for (size_t n = 0; n < race.players().size(); ++n) {
+        const View view = race.camera(n).view();
+        if (race.own(n).in_tunnel && view != View::Beside) continue;
+        open += each * (view == View::Inside ? 0.15f : 0.6f), roof += view == View::Inside ? 0.75f * each : 0;
+    }
+    scene.loops[kRainLeft] = {open, 0.25f * open, 1}, scene.loops[kRainRight] = {0.25f * open, open, 1}, scene.loops[kRainRoof] = {roof, roof, 1};
 }
 
 void Mixer::hear_player(const Race& race, size_t number, Scene& scene) {
@@ -269,7 +285,7 @@ void Mixer::hear_player(const Race& race, size_t number, Scene& scene) {
         level.pitch = (level.pitch * before + pitch * more) / (before + more);
     };
     // Each wheel rolls and slides on what is below it.
-    const float rolling = smooth(speed * 1.8f), slide = float(race.own(number).skid) / 100;
+    const float rolling = smooth(speed * 1.8f), slide = float(race.own(number).skid) / 100, wet = race.wet();
     for (int i = 0; i < kCorners; ++i) {
         const Wheel& wheel = m.wheel[i];
         if (m.grounded <= 0 || !wheel.over_ground) continue;
@@ -282,26 +298,24 @@ void Mixer::hear_player(const Race& race, size_t number, Scene& scene) {
             add(kGravel, left * (1 - fast) * share, right * (1 - fast) * share, pitch);
             add(kGravelFast, left * fast * share, right * fast * share, pitch);
         };
-        // The game names six kinds of ground, and four of sliding on it.
-        switch (road.rolling_sound) {
-            case 0:
-                if (road.skid_sound == 1) add(kAsphalt, left * 0.9f, right * 0.9f, pitch);
-                else add(kDirt, left * 0.8f, right * 0.8f, pitch * 0.9f);
-                break;
-            case 1: add(kStone, left, right, pitch); break;
-            case 2: add(kWood, left * 1.2f, right * 1.2f, pitch); break;
-            case 3:
-                if (road.dust_spread < 32) add(kGrass, left * 1.1f, right * 1.1f, pitch);
-                else gravel(1);
-                break;
-            case 4:
+        switch (road.ground()) {
+            case Ground::Asphalt: add(kAsphalt, left * 0.9f, right * 0.9f, pitch); break;
+            case Ground::Dirt: add(kDirt, left * 0.8f, right * 0.8f, pitch * 0.9f); break;
+            case Ground::Stone: add(kStone, left, right, pitch); break;
+            case Ground::Wood: add(kWood, left * 1.2f, right * 1.2f, pitch); break;
+            case Ground::Grass: add(kGrass, left * 1.1f, right * 1.1f, pitch); break;
+            case Ground::Gravel: gravel(1); break;
+            case Ground::Sand:
                 add(kSand, left * 0.8f, right * 0.8f, pitch);
                 gravel(0.4f);
                 break;
-            default: add(kSnow, left * 1.2f, right * 1.2f, pitch);
+            case Ground::Snow: add(kSnow, left * 1.2f, right * 1.2f, pitch); break;
         }
+        if (wet > 0) add(kWet, 1.4f * left * wet * fast, 1.4f * right * wet * fast, 0.75f + 0.45f * speed);
         if (slide <= 0 || is_front(i)) continue;
-        const float force = slide * smooth(speed * 3) * 0.5f;
+        // On water tyres hardly scream.
+        const float loud = slide * smooth(speed * 3) * 0.5f, force = loud * (road.hard() ? 1 - 0.75f * wet : 1);
+        if (wet > 0) add(kWet, 0.5f * loud * wet, 0.5f * loud * wet, 1);
         switch (road.skid_sound) {
             case 0: break;
             case 1: add(kSqueal, force, force, 0.86f + 0.2f * slide + 0.12f * speed); break;
@@ -329,8 +343,8 @@ void Mixer::hear_player(const Race& race, size_t number, Scene& scene) {
     if (now.landed > 0) {
         const float force = smooth(now.landed / 3000);
         play(chance() < 0.5f ? "land-1" : "land-2", (0.3f + 0.7f * force) * gain, 0.85f + 0.2f * chance(), pan);
-        const int below = race.course().kind(m.wheel[0].road).rolling_sound;
-        if (below != 0 && below != 2) play(chance() < 0.5f ? "dirt-1" : "dirt-2", (0.15f + 0.45f * force) * gain, 1, pan);
+        const Ground below = race.course().kind(m.wheel[0].road).ground();
+        if (below != Ground::Asphalt && below != Ground::Dirt && below != Ground::Wood) play(chance() < 0.5f ? "dirt-1" : "dirt-2", (0.15f + 0.45f * force) * gain, 1, pan);
     }
     // The watch. Only who drives alone, or in a race with a list, can beat a record.
     if (alone && (now.record_lap || now.record_total)) play("best");
@@ -506,7 +520,7 @@ void Mixer::render(float* left, float* right, int frames) {
                 if (!v.sound || v.left + v.right < 1e-4f) continue;
                 const float s = kLasting * sample_at(v.sound->samples, v.at);
                 l += s * v.left, r += s * v.right;
-                v.at += v.pitch * now_.doppler * resample;
+                v.at += v.pitch * (n < kRainLeft ? now_.doppler : 1) * resample;
                 const double size = double(v.sound->samples.size());
                 while (v.at >= size) v.at -= size;
             }

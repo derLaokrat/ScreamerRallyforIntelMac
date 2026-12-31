@@ -26,6 +26,7 @@ struct State {
     Conditions::Light shownLight=Conditions::Light::Day;            // in the last picture of a race
     // Whether the labelled cars can be seen: the card counts, four rooms for the pictures on their way, and the labels follow.
     id<MTLBuffer> sight=nil;NSUInteger sightRoom=0;std::array<bool,2> inSight={};std::array<float,2> labelled={};double labelledAt=0;
+    std::array<float,2> shelter={1,1};double shelteredAt=0;     // how much of the rain reaches both eyes: none in a tunnel
     std::array<RallyArm::Arm,2> arms;                           // what the cameras behind the cars hang on
     SceneScale sceneScale;
     NSUInteger width=0,height=0;bool fullScreen=false;double fixedTime=-1;
@@ -171,7 +172,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
 }
 // The keys of a test, one after another. Those with a plus stay down, a dot waits a moment
 // and "?result" until that page is there. "@.5,.4" clicks at this place, and
-// "autopilot" lets the computer drive. "night" and "fog" are the light of the races to come.
+// "autopilot" lets the computer drive. "night", "fog" and "rain" are the light of the races to come.
 - (void)pressNext {
     State &s=*state;
     if(!s.scriptKey.empty()){s.game->key(s.scriptKey,false);s.scriptKey.clear();return;}
@@ -180,7 +181,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     s.script.pop_front();
     if(key=="." || key[0]=='?')return;
     if(key=="autopilot"){s.game->autopilot(true);return;}
-    if(key=="night" || key=="fog"){s.game->wish(key=="fog"?rally::Light::Fog:rally::Light::Night);return;}
+    if(key=="night" || key=="fog" || key=="rain"){s.game->wish(key=="fog"?rally::Light::Fog:key=="rain"?rally::Light::Rain:rally::Light::Night);return;}
     if(key[0]=='@'){double x=0,y=0;if(sscanf(key.c_str(),"@%lf,%lf",&x,&y)==2)[self clickAt:NSMakePoint(x,y)];return;}
     const bool stays=key.size()>1 && key[0]=='+';if(stays)key.erase(0,1);
     s.game->key(key,true);if(!stays)s.scriptKey=key;
@@ -258,19 +259,20 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     s.haze=texture(hazeFormat,(target.width+1)/2,(target.height+1)/2,MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead);
 }
 // The painting behind a page. The last one stays until the next is ready.
-- (void)requestPainting:(int)track like:(int)like night:(bool)night {
+- (void)requestPainting:(int)track like:(int)like light:(Conditions::Light)light {
     State &s=*state;
-    NSString *name=[NSString stringWithFormat:@"%d/%d",track,night];
+    const size_t sky=skyOf(light);
+    NSString *name=[NSString stringWithFormat:@"%d/%zu",track,sky];
     if([s.pages.wanted isEqual:name])return;
     s.pages.wanted=name;
     id<MTLDevice> device=s.device;NSString *library=s.library;__weak PreviewRenderer *weakSelf=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
         MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:device];
-        NSString *own=ownSky(library,track,night);
-        id<MTLTexture> art=own?pictureFile(own,loader):rallyArt(skyArt(like,night).file,loader);
+        NSString *own=ownSky(library,track,sky);
+        id<MTLTexture> art=own?pictureFile(own,loader):rallyArt(skyArt(like,sky).file,loader);
         dispatch_async(dispatch_get_main_queue(),^{
             PreviewRenderer *r=weakSelf;
-            if(r && art && [r->state->pages.wanted isEqual:name])r->state->pages.show(art,MenuPages::painting(like,night,art));
+            if(r && art && [r->state->pages.wanted isEqual:name])r->state->pages.show(art,MenuPages::painting(like,sky==0,art));
         });
     }});
 }
@@ -291,7 +293,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     // ---- what is there to draw it with
     const bool racing=moment.race>0;
     using Conditions::Light;
-    Light light=racing?moment.light:moment.night && moment.track!=stadium?Light::Night:Light::Day;      // the hall has its lamps on
+    Light light=racing?moment.light:moment.menu?(Light)moment.menu->light:Light::Day;
     if(s.library)s.shelf.root=s.library.fileSystemRepresentation;
     // By night the cars have pictures of their own. They are fetched while the pause offers another light.
     s.shelf.want(moment.track,light==Light::Night || (racing && moment.menu && moment.menu->screen=="pause" && moment.track!=stadium));
@@ -313,7 +315,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     }else{
         if(!hasPage){
             page=MenuHud::Values();page.screen="start";page.title="Screamer Rally";page.over=say(@"One moment …",@"Einen Moment …").UTF8String;
-            page.track=moment.track<0?2:moment.track;page.night=moment.track<0 || moment.night;hasPage=true;
+            page.track=moment.track<0?2:moment.track;page.light=(int)(moment.track<0?Light::Night:light);hasPage=true;
         }
         if(page.stage>=0 && s.shelf.car(page.stage,false))showing=Showing::Stage;
         else if(page.course && course && course->line.size()>2)showing=Showing::Flight;
@@ -324,7 +326,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
                (showing==Showing::Race || s.pages.now.art);
     if(hasPage){
         s.pages.canvas.prepare(s.device,MenuHud::fonts(),RaceHud::unitsFor(width,height,false));
-        if(showing!=Showing::Race)[self requestPainting:moment.track like:moment.like night:page.night];
+        if(showing!=Showing::Race)[self requestPainting:moment.track like:moment.like light:(Light)page.light];
     }
     if(racing)s.race.prepare(s.device,width,height,moment.split);
     if(showing==Showing::Race && (moment.race!=s.shownRace || moment.cameraMode!=s.shownCamera || moment.cuts!=s.shownCuts)){
@@ -367,17 +369,30 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
             camera.rotation=simd_matrix3x3(simd_slerp(simd_quaternion(from.rotation),simd_quaternion(to.rotation),share));
             return camera;
         };
+        // How fast an eye moves, in units a second. A cut is no movement.
+        auto speed=[&](const ViewCamera &from,const ViewCamera &to){
+            const float3 way=to.eye-from.eye;
+            return span>0 && from.valid && to.valid && simd_length(way)<3000.f?way/(float)span:(float3){0,0,0};
+        };
         auto look=[&](const ViewCamera &camera,MTLViewport viewport,int mode,const std::set<std::string> &hidden,bool mirror){
             Look l;
             l.eye=eyeOf(camera,(float)(viewport.width/viewport.height),mirror);l.eye.beside=mode==1;
-            l.viewport=viewport;l.course=l.around=course;l.night=night;l.fog=light==Light::Fog;l.clock=now.animationClock;
-            l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1);
-            l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
+            l.viewport=viewport;l.course=l.around=course;l.light=light;l.clock=now.animationClock;
             l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.rooms=&s.rooms;l.haze=s.haze;
+            l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1,moment.wet,l.moment);
+            const size_t second=!mirror && viewport.originY==0?0:1;
+            l.speed=second?speed(a.rear,b.rear):speed(a.main,b.main);l.rain=s.shelter[second];
+            l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
             const std::string &label=moment.labels[mirror || viewport.originY==0?0:1];
             if(!mirror && !label.empty()){l.watched=&label;l.sight=s.sight;l.sightAt=32*s.sightRoom+(viewport.originY==0?0:16);}
             return drawLook(l,s.pipes,command,s.view,s.depth,s.white);
         };
+        // It does not rain in a tunnel. At its mouth the drops come and go within a moment.
+        for(size_t n=0;n<2;n++){
+            const float step=(float)(std::clamp(shown-s.shelteredAt,0.,.1)/.2);
+            s.shelter[n]=std::clamp(s.shelter[n]+(moment.covered[n]?-step:step),0.f,1.f);
+        }
+        s.shelteredAt=shown;
         s.shownLight=light;
         s.sightRoom=(s.sightRoom+1)%4;memset((char *)s.sight.contents+32*s.sightRoom,0,32);
         // Where the ground beside the road is higher than the camera behind a car, it gets out of the way.
@@ -466,8 +481,9 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     if(showing==Showing::Flight && window.shown){
         Look l;
         l.eye=eyeOf(flightCamera(*course,s.flight),window.width/window.height);l.viewport={0,0,window.width,window.height,0,1};
-        l.course=course;l.rooms=&s.rooms;l.night=page.night && moment.track!=stadium;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
-        l.conditions=Conditions::makeUniforms(l.night?Light::Night:Light::Day,course->track==stadium);
+        l.course=course;l.rooms=&s.rooms;l.light=(Light)page.light;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
+        l.moment=s.flightAt;l.speed=-(float)(38*256)*(float3){l.eye.turn.columns[0].z,l.eye.turn.columns[1].z,l.eye.turn.columns[2].z};
+        l.conditions=Conditions::makeUniforms(l.light,course->track==stadium,false,l.light==Light::Rain?1:0,l.moment);
         s.looks[0]=drawLook(l,s.pipes,command,s.view,s.depth,s.white);
     }
 

@@ -12,6 +12,7 @@ constexpr int kTunnelRoad = 11;
 constexpr double kShortest = 0.005;      // seconds of a step that are still worth driving
 constexpr float kPressed = 4;            // how far the weight of a car presses its tyres flat
 constexpr float kDeepest = 50;           // how far a wheel goes up into its arch
+constexpr float kSoaks = 15, kDries = 40;    // seconds until rain has made a road wet, and until it is dry again
 }  // namespace
 
 Race::Race(const Course& course, const Garage& garage, const Options& options, const Records& records, const Ghost* ghost)
@@ -20,7 +21,9 @@ Race::Race(const Course& course, const Garage& garage, const Options& options, c
       options_(options),
       players_(options.players.size()),
       records_(records),
-      ghost_(ghost && !ghost->poses.empty() ? ghost : nullptr) {
+      ghost_(ghost && !ghost->poses.empty() ? ghost : nullptr),
+      rains_(options.rain),
+      wet_(options.rain ? 1 : 0) {
     // Afterwards nobody moves any more: the cars know where their data are.
     racers_.reserve(options.players.size() + options.opponents.size());
     for (const Driver& driver : options.players) enter(driver, false);
@@ -115,7 +118,9 @@ void Race::step(const Controls& first, const Controls& second) {
         player.happened.countdown = clock_ < kCountdown + 1 && int(clock_) != before;
     }
 
+    wet_ = std::clamp(wet_ + float(kTick) / (rains_ ? kSoaks : -kDries), 0.0f, 1.0f);
     Step step(course_, kMovement, kTick);
+    step.wet = wet_;
     step.started = started_;
     step.damages = options_.damages;
     step.damage_factor = garage_.rules.damage[size_t(options_.level)];
@@ -164,7 +169,7 @@ void Race::meet(const Step& step) {
         const float left = float((1 - blow->when) * step.time);
         if (left > kShortest) {
             Step rest(course_, left, step.clock);
-            rest.started = step.started, rest.damages = step.damages, rest.damage_factor = step.damage_factor;
+            rest.wet = step.wet, rest.started = step.started, rest.damages = step.damages, rest.damage_factor = step.damage_factor;
             Events events;
             for (Car* car : cars_) keep_on_road(*car, rest, events), stand_on_ground(*car, rest);
             for (Racer& racer : racers_)

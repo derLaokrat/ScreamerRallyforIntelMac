@@ -56,9 +56,9 @@ constexpr Kind kKinds[] = {Kind::Arcade, Kind::League, Kind::TimeAttack};    // 
 MenuHud::Hint hint(std::vector<std::string> keys, const char* text) { return {std::move(keys), say(text)}; }
 const std::vector<std::string> kUpDown{"up", "down"}, kLeftRight{"left", "right"}, kEnter{"enter"}, kEscape{"escape"}, kArrows{"arrows"};
 
-Values titled(const char* title, const std::string& over, int track, bool night) {
+Values titled(const char* title, const std::string& over, int track, Light light) {
     Values v;
-    v.title = say(title), v.over = over, v.track = track, v.night = night;
+    v.title = say(title), v.over = over, v.track = track, v.light = int(light);
     return v;
 }
 
@@ -181,7 +181,7 @@ Values Menus::page() const {
 }
 
 Values Menus::name_page() const {
-    Values v = titled(whose_ ? "Name" : "Your name", "", track(), true);
+    Values v = titled(whose_ ? "Name" : "Your name", "", track(), Light::Night);
     if (whose_) v.title += " " + std::to_string(whose_), v.over = say("Two players");
     v.screen = "name";
     MenuHud::Grid grid;
@@ -193,7 +193,7 @@ Values Menus::name_page() const {
 }
 
 Values Menus::main_page() const {
-    Values v = titled("Main menu", "", track(), true);
+    Values v = titled("Main menu", "", track(), Light::Night);
     v.screen = "main";
     for (const Mode& mode : kModes) v.cards.push_back({mode.icon, say(mode.text), say(mode.note)});
     v.selected = card_;
@@ -203,7 +203,7 @@ Values Menus::main_page() const {
 }
 
 Values Menus::settings_page() const {
-    Values v = titled("Settings", "", track(), true);
+    Values v = titled("Settings", "", track(), Light::Night);
     v.screen = "settings";
     for (const Choice& c : choices()) v.rows.push_back({say(c.text), say(c.values[size_t(saved_.setting(c.number))]), false});
     for (const auto which : {Saved::Music, Saved::Sounds}) v.rows.push_back(volume_row(which));
@@ -217,7 +217,7 @@ Values Menus::settings_page() const {
 Values Menus::scores_page() const {
     const int lap = saved_.shown(0), mode = saved_.shown(1), distance = std::max(int(saved_.shown(2)), 1), place = saved_.shown(3);
     const TrackInfo course = this->place(place);
-    Values v = titled("High scores", "", course.number, true);
+    Values v = titled("High scores", "", course.number, Light::Night);
     v.screen = "scores";
     const char* modes[] = {"Arcade", "Championship", "Time attack"};
     v.choices = {{say(lap ? "Lap time" : "Total time"), "", false}, {say(modes[mode]), "", false},
@@ -247,7 +247,7 @@ void Menus::go_to(int place) {
 Values Menus::trial_page() const {
     const int chosen = saved_.course(), open = saved_.courses_open();
     const TrackInfo course = place(chosen);
-    Values v = titled("Track", say(mode_name(race_)), course.number, false);
+    Values v = titled("Track", say(mode_name(race_)), course.number, Light::Day);
     v.screen = "trial";
     // Ours and those that a player has brought stand side by side.
     for (int n = 0; n < places(); ++n) v.rows.push_back({say(place(n).name), "", n >= open && n < Saved::kTracks});
@@ -265,24 +265,32 @@ Values Menus::laps_page() const {
     const LeagueRules& rules = leagues()[size_t(saved_.league())];
     const auto races = League::courses_of(saved_.league(), places());
     const TrackInfo course = league ? this->course(races.front()) : place(saved_.course());
-    Values v = titled("Laps", say(league ? rules.title : mode_name(race_)) + (league ? "" : ", " + say(course.name)), course.number, false);
+    const auto weather = lights();
+    Values v = titled(weather.empty() ? "Laps" : "Laps and weather", say(league ? rules.title : mode_name(race_)) + (league ? "" : ", " + say(course.name)),
+                      course.number, weather.empty() ? Light::Day : light());
     v.screen = "laps";
+    for (const Light one : weather) {
+        if (one == light()) v.choice = int(v.choices.size());
+        v.choices.push_back({say(name_of(one)), "", false});
+    }
+    v.upper = above_;
     for (int row = 0; row < distances(); ++row) v.rows.push_back({say(distance_name(row)), "", false});
     v.selected = laps_, v.course = v.across = true;
     if (league) {
         v.facts = {{say("Races"), std::to_string(races.size()), "", 0, -1}, {say("Opponents"), say(kLevelNames[size_t(rules.level)]), "", 0, -1},
-                   {say("Night or fog"), say(std::to_string(rules.dark) + (rules.dark == 1 ? " race" : " races")), "", 0, -1}};
+                   {say("Rain"), say(std::to_string(rules.wet) + (rules.wet == 1 ? " race" : " races")), "", 0, -1}};
+        if (rules.dark) v.facts.push_back({say("Night or fog"), say(std::to_string(rules.dark) + (rules.dark == 1 ? " race" : " races")), "", 0, -1});
     } else if (race_ != Kind::Duel) {
         v.facts = best_times(race_, course.number, free_run() ? 0 : laps_ + 1);
     }
-    v.hints = {hint(kLeftRight, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
+    v.hints = {hint(weather.empty() ? kLeftRight : kArrows, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
     return v;
 }
 
 Values Menus::garage_page() const {
     const int car = saved_.car();
     const CarInfo& info = kCarList[size_t(car)];
-    Values v = titled("Car", say(mode_name(race_)), track(), false);
+    Values v = titled("Car", say(mode_name(race_)), track(), light());
     v.screen = "garage", v.stage = car, v.facts = car_facts(car);
     if (page_ == Page::Car) {
         for (int n = 0; n < int(kCarList.size()); ++n) v.rows.push_back({kCarList[size_t(n)].name, "", n >= saved_.cars_open()});
@@ -309,7 +317,7 @@ Values Menus::garage_page() const {
 /// One after the other chooses a car, and how to change gears.
 Values Menus::duel_page() const {
     const int player = whose_ - 1, car = saved_.duel_car(player);
-    Values v = titled("Car", say("Two players") + ", " + saved_.name(player), track(), false);
+    Values v = titled("Car", say("Two players") + ", " + saved_.name(player), track(), light());
     v.screen = "garage", v.stage = car, v.facts = car_facts(car);
     v.facts.push_back({say("Transmission"), say(saved_.by_hand(player) ? "Manual" : "Automatic"), "", 0, -1});
     for (int n = 0; n < int(kCarList.size()); ++n) v.rows.push_back({kCarList[size_t(n)].name, "", n >= saved_.cars_open()});
@@ -328,7 +336,7 @@ std::vector<MenuHud::Fact> Menus::races_of(int league) const {
 
 Values Menus::leagues_page() const {
     const int chosen = saved_.league();
-    Values v = titled("Championship", "", League::courses_of(chosen, places()).front(), false);
+    Values v = titled("Championship", "", League::courses_of(chosen, places()).front(), Light::Day);
     v.screen = "leagues";
     for (int n = 0; n < Saved::kLeagues; ++n) {
         const bool locked = n >= saved_.leagues_open();
@@ -347,7 +355,7 @@ Values Menus::leagues_page() const {
 Values Menus::next_race_page() const {
     const TrackInfo course = this->course(track());
     const Light light = league_->light();
-    Values v = titled(course.name, say(league_->rules().title) + ", " + say(race_name()), course.number, light == Light::Night);
+    Values v = titled(course.name, say(league_->rules().title) + ", " + say(race_name()), course.number, light);
     v.screen = "league_race", v.course = true;
     v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1},
                {say("Conditions"), say(name_of(light)), "", 0, -1}, {say("Distance"), say(std::to_string(league_->laps()) + " laps"), "", 0, -1}};
@@ -362,7 +370,7 @@ Values Menus::next_race_page() const {
 
 Values Menus::standings_page() const {
     const int races = league_->races(), driven = league_->race();
-    Values v = titled("Standings", say(league_->rules().title) + ", " + say(std::to_string(driven) + " of " + std::to_string(races) + " races"), league_->course(driven - 1), false);
+    Values v = titled("Standings", say(league_->rules().title) + ", " + say(std::to_string(driven) + " of " + std::to_string(races) + " races"), league_->course(driven - 1), Light::Day);
     v.screen = "league_report";
     MenuHud::Table table;
     for (const League::Line& line : league_->table()) {
@@ -378,7 +386,7 @@ Values Menus::standings_page() const {
 /// The car that has won the championship, or lost it, stands on the turntable.
 Values Menus::league_end_page() const {
     const bool won = league_->won();
-    Values v = titled(won ? "Congratulations" : "Better luck next time", say(league_->rules().title), track(), !won);
+    Values v = titled(won ? "Congratulations" : "Better luck next time", say(league_->rules().title), track(), won ? Light::Day : Light::Night);
     v.screen = "league_report", v.stage = saved_.car();
     if (!prize_.empty()) v.facts = {{say("Open now"), say(prize_), "", 0, -1}};
     v.hints = {hint(kEnter, "Continue")};
@@ -387,7 +395,7 @@ Values Menus::league_end_page() const {
 
 Values Menus::tuning_page() const {
     const int car = saved_.car();
-    Values v = titled("Setup", std::string(kCarList[size_t(car)].name) + ", " + say(kSetupNames[setup_]), track(), false);
+    Values v = titled("Setup", std::string(kCarList[size_t(car)].name) + ", " + say(kSetupNames[setup_]), track(), light());
     v.screen = "tuning", v.stage = car;
     v.tiles = parts(edited_);
     v.tiles.push_back({"", say("Save"), "", 0, -1});
@@ -493,7 +501,18 @@ bool Menus::select(int item) {
             if (n < open || n >= Saved::kTracks) go_to(n);
             return saved_.course() != before;
         }
-        case Page::Laps: return set(laps_, distances());
+        case Page::Laps: {
+            // Below lie the distances, above them the weather.
+            const auto weather = lights();
+            const int above = item - distances();
+            if (above < 0) return above_ = false, set(laps_, distances());
+            if (above >= int(weather.size())) return false;
+            above_ = true;
+            if (weather[size_t(above)] == light()) return false;
+            wished_ = weather[size_t(above)];
+            sound("move");
+            return true;
+        }
         case Page::Car: return keep(saved_.car(), saved_.cars_open());
         case Page::Duel: return keep(saved_.duel_car(whose_ - 1), saved_.cars_open());
         case Page::Leagues: return keep(saved_.league(), saved_.leagues_open());
@@ -505,10 +524,13 @@ bool Menus::select(int item) {
 }
 
 void Menus::point(int item) {
+    // On its way to the distances the mouse does not change the weather.
+    if (page_ == Page::Laps && item >= distances()) return;
     if (!shows() && !editing_) select(item);
 }
 
 Wish Menus::click(int item) {
+    if (page_ == Page::Laps && item >= distances()) return select(item), Wish{};
     const bool other = select(item);
     if (other && shows()) return {};
     if (other && editing_) editing_ = false;       // another part of the setup
@@ -612,12 +634,29 @@ void Menus::press_trial(Key key) {
 /// The distance of the last race lies below the marker.
 void Menus::ask_laps() {
     laps_ = saved_.setting(Saved::Laps) - 1;
+    above_ = false;
     open(Page::Laps);
+}
+
+std::vector<Light> Menus::lights() const {
+    std::vector<Light> all;
+    if (race_ == Kind::League) return all;
+    for (int n = 0; n < int(Light::Count); ++n)
+        if (has(place(saved_.course()).number, Light(n))) all.push_back(Light(n));
+    return all.size() > 1 ? all : std::vector<Light>{};
 }
 
 void Menus::press_laps(Key key) {
     const bool league = race_ == Kind::League;
-    if (key == Key::Left || key == Key::Right) {
+    const auto weather = lights();
+    if (key == Key::Up || key == Key::Down) {
+        const bool above = !weather.empty() && key == Key::Up;
+        if (std::exchange(above_, above) != above) sound("move");
+    } else if ((key == Key::Left || key == Key::Right) && above_) {
+        int one = int(std::find(weather.begin(), weather.end(), light()) - weather.begin());
+        move(one, step_of(key, Key::Left, Key::Right), int(weather.size()));
+        wished_ = weather[size_t(one)];
+    } else if (key == Key::Left || key == Key::Right) {
         move(laps_, step_of(key, Key::Left, Key::Right), distances());
     } else if (key == Key::Escape) {
         sound("back");

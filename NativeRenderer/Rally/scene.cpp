@@ -55,7 +55,7 @@ Scene scene_of(const Race& race, bool mirror) {
     Scene scene;
     for (size_t n = 0; n < race.players().size(); ++n) {
         const Camera& camera = race.camera(n);
-        scene.sights.push_back({eye_of(camera.pose()), camera.view(), camera.cuts(), car_name(n)});
+        scene.sights.push_back({eye_of(camera.pose()), camera.view(), camera.cuts(), car_name(n), race.own(n).in_tunnel && camera.view() != View::Beside});
     }
     if (mirror && race.players().size() == 1 && race.camera().view() != View::Beside) scene.mirror = eye_of(mirror_pose(race.car()));
     for (size_t n = 0; n < race.racers().size(); ++n) {

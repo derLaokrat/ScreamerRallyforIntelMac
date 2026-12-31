@@ -117,6 +117,7 @@ class Race {
         bool demo = false;                           // the computer drives
         View view = View::Behind;
         Level level = Level::Normal;
+        bool rain = false;                           // from the beginning, so the road is wet
     };
 
     /// The course, the garage and the ghost have to outlive the race.
@@ -125,6 +126,10 @@ class Race {
     /// The next step of the game.
     void step(const Controls& first, const Controls& second = {});
     void look(View view);
+    /// From now on it rains, or it stops. The road takes its time.
+    void rain(bool falls) { rains_ = falls; }
+    bool rains() const { return rains_; }
+    float wet() const { return wet_; }
 
     const Course& course() const { return course_; }
     const Garage& garage() const { return garage_; }
@@ -192,7 +197,8 @@ class Race {
     double clock_ = 0;
     float beat_ = 0;                                 // the same as the original counts it: the computer drivers go by it
     float direction_ = 0;                            // of the road, as the last car was told
-    bool started_ = false;
+    bool started_ = false, rains_ = false;
+    float wet_ = 0;                                  // the road, 0 ... 1
     int made_ = 0;
     uint32_t seed_ = 1;
 };

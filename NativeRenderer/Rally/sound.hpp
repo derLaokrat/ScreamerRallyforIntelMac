@@ -101,7 +101,7 @@ class Mixer {
  private:
     static constexpr size_t kMostCars = 6;
     enum Loop { kAsphalt, kDirt, kStone, kWood, kGrass, kGravel, kGravelFast, kSand, kSnow, kSlide, kSqueal,
-                kScrape, kWind, kLoops };
+                kScrape, kWind, kWet, kRainLeft, kRainRight, kRainRoof, kLoops };
     struct Voice {             // a loop
         const Sound* sound = nullptr;
         double at = 0;
@@ -133,6 +133,7 @@ class Mixer {
     /// The car of a player, from the driver's seat or from beside the course.
     void hear_player(const Race& race, size_t number, Scene& scene);
     void hear_others(const Race& race, Scene& scene);
+    void hear_rain(const Race& race, Scene& scene);
     void room(float in, float& left, float& right);
     float chance();
 

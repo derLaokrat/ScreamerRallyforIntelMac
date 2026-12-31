@@ -47,6 +47,7 @@ struct Sight {
     View view = View::Behind;
     int cuts = 0;            // nothing is blended across a cut
     std::string car;         // the name of the player's own among the things
+    bool covered = false;    // the eye is in a tunnel with it, where no rain falls
 };
 
 struct Scene {

@@ -16,12 +16,12 @@ struct MenuPages {
     NSString *wanted=nil;
     uint64_t parts=0;
 
-    // The sky of a course by day or by night, darker than above the course. For the stadium a look into its hall.
-    static MenuPainting painting(int track,bool night,id<MTLTexture> art) {
+    // The sky of a course, darker than above the course by day. For the stadium a look into its hall.
+    static MenuPainting painting(int track,bool bright,id<MTLTexture> art) {
         MenuPainting p;
         const float inset=.01f,height=1-2*inset;
         p.part=(float4){inset,height,(float)art.width/(art.height*height),track==6?.7f:.6f};
-        p.look=(float4){track==6?.95f:night?.92f:.78f,0,1,0};
+        p.look=(float4){track==6?.95f:bright?.78f:.92f,0,1,0};
         return p;
     }
     void show(id<MTLTexture> art,MenuPainting next) {
@@ -30,8 +30,8 @@ struct MenuPages {
 
     // The marker of a list needs a moment for its way.
     double follow(const MenuHud::Values &v) {
-        const int aim=!v.rows.empty()?v.selected:v.choice;
-        const std::string list=v.screen+v.title+std::to_string(v.rows.size())+"/"+std::to_string(v.choices.size());
+        const int aim=v.rows.empty() || v.upper?v.choice:v.selected;
+        const std::string list=v.screen+v.title+std::to_string(v.rows.size())+"/"+std::to_string(v.choices.size())+(v.upper?"^":"");
         const double time=nowSeconds(),gone=time-last;last=time;
         if(aim<0 || list!=marked || marker<0 || gone>.5)marker=aim;
         else marker+=(aim-marker)*(1-exp(-gone/.045));

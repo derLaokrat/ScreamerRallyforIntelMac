@@ -168,8 +168,11 @@ struct Step {
     bool started = false;      // the lights are out
     bool damages = false;
     float damage_factor = 1;
+    float wet = 0;             // the road: 0 dry ... 1 after a while of rain
     Smoothing smooth;
     Step(const Course& c, float movement, float watch) : course(c), time(movement), clock(watch), smooth(movement) {}
+    /// What a tyre holds on this road, dry or wet.
+    float grip(int road, int tyres) const;
 };
 
 // One step, in this order.

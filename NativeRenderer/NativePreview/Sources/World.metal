@@ -9,6 +9,7 @@ struct ConditionsUniforms {
     float4 fogColor;
     float4 nightTable[16];
     float4 fogTable[16];
+    float4 rain;                // how wet the ground is, 1 while it rains, seconds for what moves in it
 };
 // The same for everything in one view.
 struct View {
@@ -92,8 +93,14 @@ float originalFogAmount(float depth, constant float4 *table) {
     float wb=exp2(3.0+float(b/4u))/float(8u-b%4u);
     return mix(table[a/4u][a%4u],table[b/4u][b%4u],saturate((w-wa)/(wb-wa)));
 }
+constant float3 rainLight=float3(.68f,.71f,.74f),rainFar=float3(.627f,.651f,.675f);
 float3 conditionsWorldRGB(float3 color, float viewDepth, constant ConditionsUniforms &conditions) {
     float night=saturate(conditions.weights.x),fog=saturate(conditions.weights.y),haze=saturate(conditions.weights.z);
+    if(conditions.rain.y>0){
+        // Under the clouds the light is weak and has little color. Far away there is nothing but rain.
+        color=mix(float3(dot(color,float3(.30f,.59f,.11f))),color,.58f)*rainLight;
+        return mix(color,rainFar,.90f*(1.f-exp(-viewDepth/190000.f)));
+    }
     if(night<=0 && fog<=0 && haze<=0)return color;
     if(haze>0)color=mix(color,float3(.243f,.259f,.282f),haze*(1.f-exp(-viewDepth/60000.f)));
     if(night>0)color*=1-originalFogAmount(viewDepth,conditions.nightTable)*night;
@@ -103,6 +110,7 @@ float3 conditionsWorldRGB(float3 color, float viewDepth, constant ConditionsUnif
     }
     return color;
 }
+static float everywhere(constant ConditionsUniforms &conditions) {return saturate(conditions.weights.x+conditions.weights.y+conditions.rain.y);}
 float3 conditionsSkyRGB(float3 color,constant ConditionsUniforms &conditions) {
     // In fog the original draws no sky, but one color.
     return conditions.weights.y>0.f?float3(184.f,188.f,184.f)/255.f:color;
@@ -243,6 +251,41 @@ fragment float4 rallyClodFragment(RallyGrainOut v [[stage_in]],constant View &vi
     const float3 rgb=mix(own,v.color.rgb*(.25f+1.05f*dot(own,float3(.30f,.59f,.11f))),.65f);
     const float alpha=clod.a*v.color.a;
     return float4(conditionsWorldRGB(rgb,v.viewDepth,view.conditions)*alpha,alpha);
+}
+
+// ---- rain ----------------------------------------------------------------------
+// The drops fill a box around the eye. In the world each has its own place, and one that the eye
+// leaves behind comes in again on the other side. What one sees of it is a line: its way past the
+// eye in a moment.
+struct RallyRain {
+    float4 size,offset;         // of the box; how far the drops have come, in boxes
+    float4 streak;              // the way past the eye; how much of all of it is there, 0 in a tunnel
+    float4 pixels;              // half of the view; how wide a drop is, and the least that can be drawn
+};
+struct RallyRainOut { float4 position [[position]];float2 uv;float viewDepth;float alpha [[flat]]; };
+vertex RallyRainOut rallyRainVertex(uint id [[vertex_id]],uint which [[instance_id]],constant RallyRain &rain [[buffer(0)]],constant View &view [[buffer(1)]]) {
+    uint3 chance=which*uint3(747796405u,2891336453u,1597334677u)+uint3(277803737u,3812015801u,2654435769u);
+    chance^=chance>>15u;chance*=0x2c1b3c6du;chance^=chance>>12u;chance*=0x297a2d39u;chance^=chance>>15u;
+    const float3 place=fract(float3(chance>>8u)/16777216.f+rain.offset.xyz)-.5f;
+    const float4 head=view.toScreen*float4(place*rain.size.xyz,1.f),tail=view.toScreen*float4(place*rain.size.xyz-rain.streak.xyz,1.f);
+    const float2 side=float2((0x32u>>id)&1u?1.f:-1.f,(0x2cu>>id)&1u?1.f:0.f);
+    RallyRainOut o;
+    o.uv=side;o.alpha=0.f;o.viewDepth=0.f;o.position=float4(0.f,0.f,-1.f,1.f);
+    if(min(head.w,tail.w)<120.f)return o;
+    const float2 a=head.xy/head.w*rain.pixels.xy,b=tail.xy/tail.w*rain.pixels.xy,way=b-a;
+    const float2 beside=float2(-way.y,way.x)/max(length(way),1.f);
+    const float real=rain.pixels.z*rain.pixels.x/head.w,wide=max(real,rain.pixels.w);
+    const float4 end=mix(head,tail,side.y);
+    o.position=end;o.position.xy+=beside*side.x*wide/rain.pixels.xy*end.w;
+    o.viewDepth=end.w;
+    // Near the walls of the box they fade, so nobody sees one come in.
+    o.alpha=rain.streak.w*(1.f-smoothstep(.62f,1.f,2.f*length(place.xz)))*smoothstep(150.f,700.f,head.w)*min(real/wide,1.f);
+    return o;
+}
+fragment float4 rallyRainFragment(RallyRainOut v [[stage_in]],depth2d<float,access::read> scene [[texture(0)]]) {
+    if(rallyRoom(scene,v.position.xy,v.viewDepth)<=0.f)discard_fragment();
+    const float alpha=v.alpha*(1.f-v.uv.x*v.uv.x)*(1.f-.75f*v.uv.y);
+    return float4(float3(.80f,.84f,.88f)*alpha,alpha);
 }
 
 // ---- flat things on the screen ------------------------------------------------
@@ -535,7 +578,7 @@ static float carShade(float3 p,constant Shades &shades) {
 struct RallySurface {
     float4 first,second;    // two grains: tiles per unit, relief, contrast, sheen
     float4 sun;             // where the light comes from, and its share
-    float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are
+    float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are; how the first one shines in the rain
     float4 map,heights;     // RallyGround.hpp: its place, points per unit, a step off a wall in points; lowest, range, 1 with a map, -
 };
 static float rallyLight(float3 n,float4 sun) {
@@ -579,6 +622,12 @@ static float rallyContact(texture2d<float> above,constant RallySurface &s,float3
     }
     return 1.f-dark/all;
 }
+// How much of the second grain is there: the picture shows where plants or snow lie.
+static float rallyCover(float3 albedo,constant RallySurface &s) {
+    if(s.rules.x>1.5f)return smoothstep(.50f,.72f,min(albedo.r,albedo.b));
+    if(s.rules.x>.5f)return smoothstep(-.045f,.03f,albedo.g-albedo.r)*smoothstep(.015f,.14f,albedo.g-albedo.b);
+    return 0.f;
+}
 // The color of a solid surface at a place in the world. n is its own direction.
 static float3 rallyRelief(float3 albedo,float3 place,float3 toward,float3 right,float3 below,float3 n,
         texture2d<float> one,texture2d<float> two,sampler tile,constant RallySurface &s,constant View &view) {
@@ -589,27 +638,49 @@ static float3 rallyRelief(float3 albedo,float3 place,float3 toward,float3 right,
     const float3 down=ground?float3(-.6f,0.f,.8f):float3(0.f,-1.f,0.f);
     const float2 at=float2(dot(place,across),dot(place,down));
     const float2 dx=float2(dot(right,across),dot(right,down)),dy=float2(dot(below,across),dot(below,down));
-    float share=0.f;
-    if(s.rules.x>1.5f)share=smoothstep(.50f,.72f,min(albedo.r,albedo.b));
-    else if(s.rules.x>.5f)share=smoothstep(-.045f,.03f,albedo.g-albedo.r)*smoothstep(.015f,.14f,albedo.g-albedo.b);
+    const float share=rallyCover(albedo,s);
     const float4 look=mix(s.first,s.second,share);
     float3 grain=0.f;
     if(share<.98f)grain+=(1.f-share)*rallyGrain(one,tile,at,dx,dy,s.first.x,s.rules.y);
     if(share>.02f)grain+=share*rallyGrain(two,tile,at,dx,dy,s.second.x,s.rules.z);
     // Left at its length, the bent normal keeps the average brightness.
     const float3 bent=n+look.y*(grain.r*across+grain.g*down);
-    // At night and in fog the light comes from everywhere.
-    const float4 sun=float4(s.sun.xyz,s.sun.w*(1.f-.6f*saturate(view.conditions.weights.x+view.conditions.weights.y)));
+    // At night, in fog and in the rain the light comes from everywhere.
+    const float4 sun=float4(s.sun.xyz,s.sun.w*(1.f-.6f*everywhere(view.conditions)));
     const float lit=clamp(rallyLight(bent,sun)/max(rallyLight(n,sun),.05f),.45f,1.7f);
     float3 rgb=albedo*lit*(1.f+look.z*grain.b);
     // Wet or icy ground shines as a whole. A light on each grain would glitter.
     if(ground && look.w>0.f)rgb+=.35f*look.w*powr(1.f-saturate(-dot(n,toward)),5.f);
     return rgb;
 }
+// Drops draw rings on water. p: in cells of a hand's breadth, each of which has a beat of its own.
+static float2 rallyRings(float2 p,float seconds) {
+    const float2 cell=floor(p);
+    const float own=fract(sin(dot(cell,float2(12.9898f,78.233f)))*43758.547f),time=1.9f*seconds+7.f*own,beat=floor(time),age=time-beat;
+    const float2 middle=.34f+.32f*fract(sin(beat*float2(12.99f,78.23f)+own*float2(41.3f,97.1f))*4375.85f),way=fract(p)-middle;
+    const float far=length(way),ring=(far-.32f*age)*28.f;
+    return way/max(far,.01f)*exp(-ring*ring)*ring*(1.f-age);
+}
+// Rain on the ground: it is darker, and at a flat angle a road shines with the sky. In its hollows
+// water stands. All of that has its place in the world. gloss: 1 asphalt, next to nothing for grass.
+static float3 rallyWet(float3 rgb,float3 place,float3 toward,float3 n,float depth,float gloss,float wet,float seconds,texture2d<float> painting,constant RallySky &sky) {
+    if(n.y<.62f)return rgb*(1.f-.14f*wet);
+    const float2 at=place.xz/900.f;
+    const float2 bent=at+float2(1.3f*sin(.71f*at.y+.9f),1.1f*sin(.83f*at.x));
+    const float hollow=.62f*sin(bent.x)*sin(1.07f*bent.y)+.38f*sin(2.9f*bent.x+1.7f*sin(at.y))*sin(3.1f*bent.y+1.1f);
+    const float water=saturate(1.6f*gloss)*wet*smoothstep(.17f,.40f,hollow)*smoothstep(.93f,.985f,n.y);
+    float3 up=n;
+    if(water>0.f && depth<4200.f){const float2 rings=rallyRings(place.xz/70.f,seconds);up=normalize(n+.35f*(1.f-depth/4200.f)*float3(rings.x,0.f,rings.y));}
+    const float flat=powr(1.f-saturate(-dot(up,toward)),5.f);
+    const float shine=wet*(.03f+.97f*flat)*mix(.72f*gloss,.95f,water);
+    // The light of the clouds comes on top of it (conditionsWorldRGB), and the sky has it already.
+    const float3 mirrored=sky.painting.z>0.f?rallySky(painting,sky,reflect(toward,up),mix(.09f,.012f,water)):rainFar;
+    return mix(rgb*(1.f-wet*mix(.16f+.18f*gloss,.50f,water)),mirrored/rainLight,shine);
+}
 fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],
         texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
-        texture2d<float> above [[texture(3)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
-        constant Shades &shades [[buffer(3)]],constant RallySurface &s [[buffer(4)]]) {
+        texture2d<float> above [[texture(3)]],texture2d<float> painting [[texture(4)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
+        constant Shades &shades [[buffer(3)]],constant RallySurface &s [[buffer(4)]],constant RallySky &sky [[buffer(6)]]) {
     const float3 albedo=base.sample(picture,v.uv).rgb,place=v.relativeWorld+view.eye.xyz,toward=normalize(v.relativeWorld);
     const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
     float3 n=cross(right,below);
@@ -617,6 +688,7 @@ fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant View &vie
     if(dot(n,toward)>0.f)n=-n;
     float3 rgb=v.color.rgb*rallyRelief(albedo,place,toward,right,below,n,one,two,tile,s,view);
     rgb*=rallyContact(above,s,place,n);
+    if(view.conditions.rain.x>0.f)rgb=rallyWet(rgb,place,toward,n,v.viewDepth,s.rules.w*(1.f-rallyCover(albedo,s)),view.conditions.rain.x,view.conditions.rain.z,painting,sky);
     if(abs(n.y)>.62f)rgb*=carShade(place,shades);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
 }
@@ -628,7 +700,7 @@ fragment float4 rallyLandFragment(VertexOut v [[stage_in]],constant View &view [
         constant RallySky &sky [[buffer(6)]],constant RallySurface &s [[buffer(4)]]) {
     const float3 place=v.relativeWorld+view.eye.xyz,toward=normalize(v.relativeWorld);
     const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
-    const float3 rgb=rallyRelief(base.sample(picture,v.uv).rgb,place,toward,right,below,normalize(v.color.rgb*2.f-1.f),one,two,tile,s,view);
+    const float3 rgb=(1.f-.18f*view.conditions.rain.x)*rallyRelief(base.sample(picture,v.uv).rgb,place,toward,right,below,normalize(v.color.rgb*2.f-1.f),one,two,tile,s,view);
     float3 color=conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions);
     if(v.color.a<1.f && sky.painting.z>0.f){
         const float pixel=length(right)/length(v.relativeWorld);
@@ -656,9 +728,8 @@ struct PlantOut {
 static float3 plantColor(float3 rgb,PlantOut v,constant View &view) {
     const float3 sun=float3(.46011f,.72017f,.52012f);
     const float facing=saturate(.5f+.5f*dot(normalize(v.normal),sun));
-    // At night and in fog the light comes from everywhere.
-    const float everywhere=.6f*saturate(view.conditions.weights.x+view.conditions.weights.y);
-    const float light=v.tint.x*v.open*mix(.50f+.58f*powr(facing,1.4f),.80f,everywhere);
+    // At night, in fog and in the rain the light comes from everywhere.
+    const float light=v.tint.x*v.open*mix(.50f+.58f*powr(facing,1.4f),.80f,.6f*everywhere(view.conditions));
     return conditionsWorldRGB(saturate(rgb*light*float3(1.f+v.tint.y,1.f,1.f-v.tint.y)),v.viewDepth,view.conditions);
 }
 // Thin leaves would vanish in the smaller copies of a picture. There less of them is enough.

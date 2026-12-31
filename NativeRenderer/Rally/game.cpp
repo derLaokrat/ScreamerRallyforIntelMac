@@ -200,9 +200,17 @@ void Game::choose(int way) {
 
 void Game::change_light(int way) {
     constexpr int count = int(Light::Count);
-    light_ = Light((int(light_) + way + count) % count);
-    if (kind_ != Kind::League) wished_ = light_;    // a league goes on as it has drawn its races
+    do light_ = Light((int(light_) + way + count) % count);
+    while (!has(course_number_, light_));
+    if (kind_ != Kind::League) menus_.wish(light_);    // a league goes on as it has drawn its races
+    const bool rain = light_ == Light::Rain;
+    if (race_->rains() != rain) race_->rain(rain), showers_.push_back(driven_.size());
     mixer_.click("move");
+}
+
+Light Game::light() const {
+    if (!replay_) return light_;
+    return replay_->rains() ? Light::Rain : light_ == Light::Rain ? Light::Day : light_;
 }
 
 void Game::press_pause(Key key) {
@@ -317,11 +325,12 @@ void Game::begin(int laps) {
     options.damages = saved_.setting(Saved::Damages) == 1;
     options.view = view_;
     options.level = menus_.league() ? menus_.league()->rules().level : Level(2 - saved_.setting(Saved::Opponents));
+    light_ = menus_.light();
+    options.rain = light_ == Light::Rain;
     const bool with_ghost = laps > 0 && saved_.setting(Saved::GhostCar) == 0 && !ghost_.poses.empty();
     race_ = std::make_unique<Race>(*course_, garage_, options, records, with_ghost ? &ghost_ : nullptr);
-    light_ = course_number_ == kHall ? Light::Day : menus_.league() ? menus_.league()->light() : wished_;
     before_ = records;
-    driven_.clear();
+    driven_.clear(), showers_.clear();
     ++race_number_;
     reached_ = -1, measured_ = 0;
     messages_ = {};
@@ -418,7 +427,10 @@ Controls Game::controls(size_t player) {
 void Game::step() {
     Race& race = replay_ ? *replay_ : *race_;
     Controls first, second;
-    if (replay_ && replayed_ < driven_.size()) first = driven_[replayed_++];
+    if (replay_ && replayed_ < driven_.size()) {
+        if (std::count(showers_.begin(), showers_.end(), replayed_) % 2) replay_->rain(!replay_->rains());
+        first = driven_[replayed_++];
+    }
     if (phase_ == Phase::Driving) {
         first = controls(0), second = controls(1);
         if (kind_ != Kind::Duel) driven_.push_back(first);
@@ -495,14 +507,14 @@ void Game::show(double at) {
         case Phase::Driving:
         case Phase::Replay: break;
     }
-    if (p.page) p.track = p.page->track, p.night = p.page->night;
+    if (p.page) p.track = p.page->track;
     p.like = like(p.track);
     if (race_) {
         const Race& race = seen();
         p.race = race_number_;
         p.scene = scene_of(race, mirror_);
         p.clock = race.clock();
-        p.light = light_;
+        p.light = light(), p.wet = race.wet();
         const double rounds = p.clock * kMovingSpeed;
         p.moving = uint16_t((rounds - std::floor(rounds)) * 65535);
         const size_t players = race.players().size();
@@ -568,7 +580,7 @@ void Game::calm(RaceHud::Values& v) {
 MenuHud::Values Game::loading_page() const {
     MenuHud::Values v;
     v.screen = "loading", v.title = say(course_name(course_number_)), v.over = say("Loading");
-    v.track = course_number_, v.night = light_ == Light::Night;
+    v.track = course_number_, v.light = int(light_);
     return v;
 }
 
@@ -576,7 +588,7 @@ MenuHud::Values Game::pause_page() const {
     MenuHud::Values v;
     v.screen = "pause", v.title = say("Pause");
     v.rows = choice_rows();
-    v.selected = choice_, v.track = course_number_, v.night = light_ == Light::Night;
+    v.selected = choice_, v.track = course_number_, v.light = int(light_);
     const Choice chosen = choices()[size_t(choice_)];
     const bool sideways = chosen == Choice::Weather || chosen == Choice::Music || chosen == Choice::Sounds;
     v.hints = {{kUpDown, say("Choose")}, sideways ? MenuHud::Hint{kLeftRight, say("Change")} : MenuHud::Hint{kEnter, say("Select")}};
@@ -596,7 +608,7 @@ std::vector<MenuHud::Fact> Game::result_facts() const {
 MenuHud::Values Game::finish_page() const {
     MenuHud::Values v;
     const auto facts = result_facts();
-    v.screen = "finish", v.track = course_number_, v.night = false;
+    v.screen = "finish", v.track = course_number_, v.light = int(light_);
     if (kind_ == Kind::TimeAttack) {
         v.title = facts[0].value, v.over = facts[0].label, v.facts = {facts[1]};
     } else {
@@ -654,7 +666,7 @@ MenuHud::Values Game::result_page() const {
     v.screen = "result";
     v.over = say(mode_name(kind_)) + ", " + say(course_name(course_number_));
     if (kind_ != Kind::League) v.over += ", " + say(kLapWords[distance_]);
-    v.track = course_number_, v.night = false;
+    v.track = course_number_, v.light = int(light_);
     if (kind_ == Kind::League) v.table = arrived();
     if (kind_ != Kind::Duel) v.facts = result_facts();
     if (kind_ == Kind::Arcade || kind_ == Kind::TimeAttack) {

@@ -4,14 +4,15 @@
 
 // One moment of the game: a page, a race or both.
 struct Moment {
-    int track=-1,like=2;bool night=false;           // where we are, or will be next, and which of our own courses that resembles
+    int track=-1,like=2;                            // where we are, or will be next, and which of our own courses that resembles
     std::optional<MenuHud::Values> menu;
     // ---- as long as there is a race
     int race=0;                                     // which drive. Starting again makes another one
     CameraSample pose;
     // Two views where two share the screen, each with the car it looks out for.
     std::vector<RaceHud::Values> huds;std::array<std::string,2> labels;
-    Conditions::Light light=Conditions::Light::Day;
+    Conditions::Light light=Conditions::Light::Day;float wet=0;                 // and its road
+    std::array<bool,2> covered={};                  // both eyes: no rain falls there
     std::set<std::string> hidden,rearHidden;
     int cameraMode=-1,rearMode=-1;
     bool split=false,mirror=false;                  // the second camera belongs to player two, or to the mirror
@@ -44,13 +45,14 @@ static Conditions::Light lightOf(rally::Light light) {
     switch(light){
         case rally::Light::Night:return Conditions::Light::Night;
         case rally::Light::Fog:return Conditions::Light::Fog;
+        case rally::Light::Rain:return Conditions::Light::Rain;
         case rally::Light::Day:case rally::Light::Count:break;
     }
     return Conditions::Light::Day;
 }
 static Moment momentOf(const rally::Picture &picture) {
     Moment moment;
-    moment.track=picture.track;moment.like=picture.like;moment.night=picture.night;moment.menu=picture.page;
+    moment.track=picture.track;moment.like=picture.like;moment.menu=picture.page;
     moment.pose.t=picture.at;moment.race=picture.race;
     if(!picture.race)return moment;
     // From the inside nobody sees the own car, and in the mirror neither.
@@ -71,7 +73,8 @@ static Moment momentOf(const rally::Picture &picture) {
         moment.mirror=true;moment.pose.rear=cameraOf(*picture.scene.mirror,{640,70,256,128,319,45});
         moment.rearMode=(int)rally::View::Mirror;moment.rearHidden=hidden(own,true);
     }
-    moment.light=lightOf(picture.light);
+    moment.light=lightOf(picture.light);moment.wet=picture.wet;
+    moment.covered={own.covered,split?sights[1].covered:own.covered};
     for(const auto &thing:picture.scene.things)moment.pose.things.add(thing.id,poseOf(thing));
     moment.pose.grains=std::make_shared<const std::vector<rally::Grain>>(picture.scene.grains);
     moment.pose.gameClock=picture.clock;moment.pose.animationClock=picture.moving;

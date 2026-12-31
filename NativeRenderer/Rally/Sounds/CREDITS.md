@@ -16,6 +16,9 @@ player's own CD image.
 | `bang-5` to `-7` | [Car backfires](https://freesound.org/people/craigsmith/sounds/675723/), cut by Jxstrr0/350Chev | craigsmith | CC0 |
 | `hit-*`, `scrape`, `gear` | crash and metal recordings, put together by CryHam for [Stunt Rally](https://github.com/stuntrally/stuntrally3) (its `data/sounds/_crash.txt` lists each) | Halleck, CryHam | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `dirt-*` | [hit with dirt spray](https://freesound.org/people/Halleck/sounds/121642/), from Stunt Rally | Halleck | CC BY 4.0 |
+| `rain` | [Heavy rain](https://freesound.org/people/lebaston100/sounds/243628/), from Stunt Rally | lebaston100 | CC BY 4.0 |
+| `rain-roof` | [summer storm](https://freesound.org/people/jimsim/sounds/238155/), from Stunt Rally | jimsim | CC BY 4.0 |
+| `wet` | [water spigget onto mud](https://freesound.org/people/JustinBW/sounds/70206/), from Stunt Rally | justinbw | CC BY 4.0 |
 | `gravel*`, `slide`, `sand`, `stone`, `wood`, `grass`, `squeal`, `land-*` | VDrift, by way of Stunt Rally | the VDrift team | [GPL 3.0](https://www.gnu.org/licenses/gpl-3.0.html) |
 | `asphalt`, `snow`, `wind`, `count`, `go`, `lap`, `best`, `move`, `choose`, `back` | `make_sounds.py` | this project | GPL 3.0 |
 

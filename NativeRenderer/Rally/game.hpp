@@ -25,8 +25,8 @@ struct Picture {
     std::optional<MenuHud::Values> page;
     int track = 2;
     int like = 2;                                   // the same, or for a guest the one of ours that it resembles
-    bool night = false;                             // behind the pages
     Light light = Light::Day;                       // in the race
+    float wet = 0;                                  // its road, 0 ... 1
     int race = 0;                                   // which drive. 0: there is none
     Scene scene;
     std::vector<RaceHud::Values> huds;              // of each player, or none
@@ -65,7 +65,7 @@ class Game {
     /// For tests and pictures: the computer drives for the players, a single lap, from the next race on.
     void autopilot(bool on) { autopilot_ = on; }
     /// The light of all races that nobody else decides on.
-    void wish(Light light) { wished_ = light; }
+    void wish(Light light) { menus_.wish(light); }
     /// The words are others now.
     void refresh() { fresh_ = true; }
 
@@ -97,8 +97,10 @@ class Game {
     std::vector<Choice> choices() const;
     std::vector<MenuHud::Row> choice_rows() const;
     void choose(int way);
-    /// Day, night or fog. Only the eye minds: all three are driven the same.
+    /// The next light that there is here. In the rain the road gets wet.
     void change_light(int way);
+    /// What there is to see: a race that is shown again gets the rain at the same moments.
+    Light light() const;
     /// The race on the screen.
     const Race& seen() const { return replay_ ? *replay_ : *race_; }
     std::vector<int> order(bool given_up) const;
@@ -143,12 +145,13 @@ class Game {
     Records before_;                                // the best times before this race
     /// The keys of every step. The same keys make the same race.
     std::vector<Controls> driven_;
+    std::vector<size_t> showers_;                   // before these steps the pause has made it rain, or stop
     std::unique_ptr<Race> replay_;
     size_t replayed_ = 0;
     int race_number_ = 0, laps_ = kUsualLaps, distance_ = 1, reached_ = -1;
     Kind kind_ = Kind::TimeAttack;
 
-    Light light_ = Light::Day, wished_ = Light::Day; // of this race, and of all races whose light nobody else decides on
+    Light light_ = Light::Day;
     bool mirror_ = false;
     View view_ = View::Behind;
     int choice_ = 0;                                // on the pages over a race

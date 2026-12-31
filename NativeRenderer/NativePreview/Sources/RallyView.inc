@@ -30,7 +30,7 @@ struct Pipelines {
     id<MTLRenderPipelineState> depthOnly,scenery,surface,land,tree,back,stand,plant,farPlant;  // of a course
     id<MTLRenderPipelineState> car,rim,tire,glass,sky,backdrop,sight;           // on it and behind it
     std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
-    id<MTLRenderPipelineState> clouds,haze,clods,resolve,page,window,letters,present;       // over the finished view
+    id<MTLRenderPipelineState> clouds,haze,clods,rain,resolve,page,window,letters,present;       // over the finished view
     id<MTLComputePipelineState> capture;
     id<MTLDepthStencilState> solid,nearer,mixedDepth,behind,flat;
     id<MTLDepthStencilState> gear,decal,overReflection,besideReflection;
@@ -107,7 +107,7 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
     p.page=finish(start(@"quadVertex",@"menuBackdropFragment",false));
     p.present=finish(start(@"quadVertex",@"plainFragment",false));
     for(auto [state,above,below]:{std::tuple(&p.clouds,@"rallyGrainVertex",@"rallyCloudFragment"),std::tuple(&p.haze,@"quadVertex",@"rallyHazeFragment"),
-                                  std::tuple(&p.clods,@"rallyGrainVertex",@"rallyClodFragment"),std::tuple(&p.window,@"quadVertex",@"menuWindowFragment"),std::tuple(&p.letters,@"raceHudVertex",@"raceHudFragment")}){
+                                  std::tuple(&p.clods,@"rallyGrainVertex",@"rallyClodFragment"),std::tuple(&p.rain,@"rallyRainVertex",@"rallyRainFragment"),std::tuple(&p.window,@"quadVertex",@"menuWindowFragment"),std::tuple(&p.letters,@"raceHudVertex",@"raceHudFragment")}){
         auto d=start(above,below,false);if(state==&p.clouds)d.colorAttachments[0].pixelFormat=hazeFormat;
         d.colorAttachments[0].blendingEnabled=YES;
         d.colorAttachments[0].sourceRGBBlendFactor=d.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;
@@ -233,7 +233,8 @@ struct Look {
     MTLViewport viewport;
     ConditionsUniforms conditions;
     std::shared_ptr<const Course> course;               // none on the turntable
-    bool night=false,fog=false;uint16_t clock=0;          // of the game, for what moves by itself
+    Conditions::Light light=Conditions::Light::Day;uint16_t clock=0;      // of the game, for what moves by itself
+    float3 speed={0,0,0};float rain=1;                  // of the eye, in units a second; how much of the rain reaches it
     const std::vector<Actor> *actors=nullptr;
     const std::set<std::string> *hidden=nullptr;
     const std::vector<rally::Grain> *grains=nullptr;double moment=0;    // what is in the air at this moment of the race,
@@ -244,6 +245,24 @@ struct Look {
     std::shared_ptr<const Course> around;               // whose surroundings the paint reflects
     bool first=true;                                    // the others leave the rest of the picture alone
 };
+// ---- rain: a box of drops that goes along with the eye. As in World.metal.
+struct RainUniforms { float4 size,offset,streak,pixels; };
+static RainUniforms rainUniforms(const Look &look) {
+    constexpr double metre=426,box[3]={24*metre,13*metre,24*metre},fall[3]={1.4*metre,-9.5*metre,.7*metre};
+    constexpr float moment=1/45.f,drop=.9f;             // how long an eye looks, and half as wide as a drop is
+    const double place[3]={look.eye.place.x,look.eye.place.y,look.eye.place.z};
+    RainUniforms u;
+    u.size=(float4){(float)box[0],(float)box[1],(float)box[2],0};
+    for(int n=0;n<3;n++){
+        const double boxes=(fall[n]*look.moment-place[n])/box[n];
+        u.offset[n]=(float)(boxes-std::floor(boxes));
+        u.streak[n]=((float)fall[n]-look.speed[n])*moment;
+    }
+    u.streak.w=.60f*look.rain;
+    u.pixels=(float4){(float)look.viewport.width/2,(float)look.viewport.height/2,drop*fabsf(look.eye.projection.columns[0].x),.0005f*(float)look.viewport.width};
+    return u;
+}
+
 struct LookResult { uint32_t cars=0,effects=0,grains=0,plants=0,draws=0,shades=0;bool reflected=false; };
 
 // Sets only what differs from the last draw. beside: a normal or a layer for each corner.
@@ -273,7 +292,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     const Eye &eye=look.eye;const Course *course=look.course.get();
     const ViewUniforms view=viewUniforms(eye,look.conditions);
     static const Sky none;
-    const Sky &sky=course?course->skies[look.night]:none;
+    const Sky &sky=course?course->skies[skyOf(look.light)]:none;
     const SkyUniforms heaven=skyUniforms(sky,eye);
     std::vector<const Actor *> actors;
     if(look.actors)for(const auto &actor:*look.actors){
@@ -281,7 +300,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         actors.push_back(&actor);
         if(actor.car<0)result.effects++;else result.cars++;
     }
-    const bool capture=course && look.reflections && result.cars && !look.fog;
+    const bool capture=course && look.reflections && result.cars && look.light!=Conditions::Light::Fog,rain=course && look.light==Conditions::Light::Rain && look.rain>0;
     RallyDust::Air air;
     if(course && look.grains && look.rooms)
         air=RallyDust::seen(*look.grains,look.moment,{eye.place.x,eye.place.y,eye.place.z},{-eye.turn.columns[0].z,-eye.turn.columns[1].z,-eye.turn.columns[2].z});
@@ -292,7 +311,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     pass.colorAttachments[0].loadAction=look.first?MTLLoadActionClear:MTLLoadActionLoad;pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
     pass.depthAttachment.texture=pass.stencilAttachment.texture=depthTexture;
     pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.clearDepth=0;pass.stencilAttachment.clearStencil=CourseSurface;
-    pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=capture || !air.grains.empty()?MTLStoreActionStore:MTLStoreActionDontCare;
+    pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=capture || rain || !air.grains.empty()?MTLStoreActionStore:MTLStoreActionDontCare;
     if(look.watched)pass.visibilityResultBuffer=look.sight;
     Brush brush;
     float4 region={0,0,0,0};                            // of the copy for the windows
@@ -346,6 +365,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
             brush.use(b.land?pipes.land:pipes.surface);
             [brush.e setFragmentTexture:grain.one atIndex:1];[brush.e setFragmentTexture:grain.two atIndex:2];
             [brush.e setFragmentTexture:b.land?sky.painting?:white:grain.above?:white atIndex:3];
+            if(!b.land)[brush.e setFragmentTexture:sky.painting?:white atIndex:4];      // a wet road mirrors it
             [brush.e setFragmentSamplerState:pipes.tiles atIndex:1];
             [brush.e setFragmentBytes:&grain.look length:sizeof(grain.look) atIndex:4];
         }else brush.use(b.across?pipes.tree:pipes.scenery);
@@ -398,7 +418,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     // ---- cars and effects
     enum class Layer {Usual,Gear,OverReflection};
     static const std::vector<id<MTLTexture>> nothing;
-    const auto &surroundings=look.around?look.around->surroundings[look.night]:nothing;
+    const auto &surroundings=look.around?look.around->surroundings[look.light==Conditions::Light::Night]:nothing;
     auto reflection=[&](const Actor &actor)->size_t{return surroundings.empty()?0:((size_t)actor.phase*surroundings.size())>>16;};
     auto drawActor=[&](const Actor &actor,const Batch &b,Layer layer=Layer::Usual){
         if(b.combinedGlass)return;
@@ -492,7 +512,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         region=(float4){(float)look.viewport.originX,(float)look.viewport.originY,(float)look.viewport.width,(float)look.viewport.height};
         result.reflected=true;
         pass.colorAttachments[0].loadAction=pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionLoad;
-        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=air.grains.empty()?MTLStoreActionDontCare:MTLStoreActionStore;pass.visibilityResultBuffer=nil;
+        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=air.grains.empty() && !rain?MTLStoreActionDontCare:MTLStoreActionStore;pass.visibilityResultBuffer=nil;
         begin();
     }
     // All bodies, then the wheels. A body covers its own wheels, and depth decides the rest.
@@ -514,7 +534,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     [brush.e endEncoding];
     // What is in the air comes last, because it asks for the depth of everything else.
     const auto [room,at]=air.grains.empty()?std::pair<id<MTLBuffer>,size_t>{nil,0}:look.rooms->keep(air.grains,color.device);
-    if(!room)return result;
+    if(!room && !rain)return result;
     auto fly=[&,room=room,at=at](id<MTLRenderPipelineState> pipeline,id<MTLTexture> pictures,size_t from,size_t to){
         [brush.e setRenderPipelineState:pipeline];
         [brush.e setVertexBuffer:room offset:at+from*sizeof(RallyDust::Grain) atIndex:0];
@@ -539,6 +559,13 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         result.draws++;
     }
     if(air.grains.size()>air.clouds)fly(pipes.clods,course->dust.clods,air.clouds,air.grains.size());
+    if(rain){
+        const RainUniforms drops=rainUniforms(look);
+        [brush.e setRenderPipelineState:pipes.rain];
+        [brush.e setVertexBytes:&drops length:sizeof(drops) atIndex:0];[brush.e setFragmentTexture:depthTexture atIndex:0];
+        [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:eye.mirrored?1000:6500];
+        result.draws++;
+    }
     [brush.e endEncoding];
     return result;
 }

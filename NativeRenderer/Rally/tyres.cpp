@@ -11,12 +11,27 @@ constexpr float kStandstill = 300, kCreeping = 1000;
 
 float worn(float damage) { return std::max(damage - 1, 0.0f); }
 
+/// What rain leaves of the grip. So much it is in Colin McRae Rally 2.0 (the table of its surfaces in OpenCMR2).
+constexpr float in_rain(Ground ground) {
+    switch (ground) {
+        case Ground::Asphalt:
+        case Ground::Wood: return 0.77f;
+        case Ground::Grass: return 0.78f;
+        case Ground::Dirt:
+        case Ground::Stone: return 0.82f;
+        case Ground::Gravel:
+        case Ground::Sand: return 0.90f;
+        case Ground::Snow: break;
+    }
+    return 1;
+}
+
 /// How far a wheel's push on the road differs from what it would do rolling freely, and the
 /// new place of its corner.
 float drive_wheel(Car& car, int corner, float direction, const Step& step) {
     const CarData& data = *car.data;
     Wheel& wheel = car.now.wheel[corner];
-    const Real time = step.time, grip = step.course.kind(wheel.road).grip[data.tyres];
+    const Real time = step.time, grip = step.grip(wheel.road, data.tyres);
     const float dx = float(std::sin(Real(direction))), dz = float(-std::cos(Real(direction)));
 
     // The old speed, plus the pull of a slope.
@@ -79,9 +94,9 @@ float drive_wheel(Car& car, int corner, float direction, const Step& step) {
 float road_grip(const Car& car, const Step& step) {
     Real grip = 0, roughness = 0;
     for (int i : {kFrontRight, kFrontLeft, kRearRight, kRearLeft}) {
-        const RoadKind& kind = step.course.kind(car.now.wheel[i].road);
-        grip += kind.grip[car.data->tyres];
-        roughness += kind.roughness;
+        const int road = car.now.wheel[i].road;
+        grip += step.grip(road, car.data->tyres);
+        roughness += step.course.kind(road).roughness;
     }
     const float all = float(grip * 0.25), misfit = float(roughness * 0.25 - (4 - Real(car.data->suspension)));
     const Real cost = car.computer ? 0.05 : 0.1;
@@ -89,6 +104,11 @@ float road_grip(const Car& car, const Step& step) {
 }
 
 }  // namespace
+
+float Step::grip(int road, int tyres) const {
+    const RoadKind& kind = course.kind(road);
+    return wet > 0 ? kind.grip[tyres] * (1 - wet * (1 - in_rain(kind.ground()))) : kind.grip[tyres];
+}
 
 void move_on_tyres(Car& car, const Step& step) {
     const CarData& data = *car.data;

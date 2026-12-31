@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Night and fog as the original computes them, for the shaders. They change what
-// is seen, and nothing about the race.
+// Night and fog as the original computes them, and rain, for the shaders.
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -11,11 +10,12 @@ struct ConditionsUniforms {
     simd::float4 fogColor;
     simd::float4 nightTable[16]; // Black haze uses a separate endpoint.
     simd::float4 fogTable[16]; // Original 64-byte Glide table, normalized for Metal.
+    simd::float4 rain;     // how wet the ground is, 1 while it rains, seconds for what moves in it
 };
-static_assert(sizeof(ConditionsUniforms)==544,"Conditions uniform layout must match Metal");
+static_assert(sizeof(ConditionsUniforms)==560,"Conditions uniform layout must match Metal");
 
 namespace Conditions {
-enum class Light { Day, Night, Fog };
+enum class Light { Day, Night, Fog, Rain };
 // The table that the original gives to its 3dfx card (5527A): how much of the
 // haze lies over a distance, in 64 steps of 1/w. The first 35 are clear.
 inline std::array<uint8_t,64> hazeTable(int distance) {
@@ -29,11 +29,13 @@ inline std::array<uint8_t,64> hazeTable(int distance) {
     return table;
 }
 // The dark begins earlier for the cameras beside the course. The air of the
-// stadium's hall is our own: the far end lies in a light haze.
-inline ConditionsUniforms makeUniforms(Light light,bool hall=false,bool beside=false) {
+// stadium's hall is our own: the far end lies in a light haze. A road stays wet
+// for a while after the rain.
+inline ConditionsUniforms makeUniforms(Light light,bool hall=false,bool beside=false,float wet=0,double seconds=0) {
     static const auto fog=hazeTable(25000),night=hazeTable(35000*3/2),near=hazeTable(27000*3/2);
     ConditionsUniforms result={(simd::float4){light==Light::Night?1.f:0.f,light==Light::Fog?1.f:0.f,hall?.30f:0.f,1},
-                               (simd::float4){184.f/255,184.f/255,184.f/255,0},{},{}};
+                               (simd::float4){184.f/255,184.f/255,184.f/255,0},{},{},
+                               (simd::float4){wet,light==Light::Rain?1.f:0.f,(float)std::fmod(seconds,512.),0}};
     for(int index=0;index<64;index++){
         result.fogTable[index/4][index%4]=fog[(size_t)index]/255.f;
         result.nightTable[index/4][index%4]=(beside?near:night)[(size_t)index]/255.f;

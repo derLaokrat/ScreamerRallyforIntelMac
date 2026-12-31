@@ -9,19 +9,16 @@
 
 #include "garage.hpp"
 #include "saved.hpp"
+#include "tracks.hpp"
 
 namespace rally {
-
-enum class Light { Day, Night, Fog, Count };
-/// In the words of the game, for say().
-constexpr const char* name_of(Light light) { return light == Light::Night ? "Night" : light == Light::Fog ? "Fog" : "Day"; }
 
 /// There are three. Each one is harder than the one before, and all end in the stadium.
 struct LeagueRules {
     const char *name, *title;          // in the words of the game: "Easy", "Easy championship"
     Level level;                       // of the opponents
     int cars;                          // so many of the five models they drive
-    int dark;                          // so many races are at night or in fog
+    int dark, wet;                     // so many races are at night or in fog, and in the rain
     std::vector<int> courses;          // by the numbers of the game. A library may lack some of the guests
 };
 const std::array<LeagueRules, 3>& leagues();

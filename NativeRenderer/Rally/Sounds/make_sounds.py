@@ -81,6 +81,15 @@ def dull(sound, high):
     return np.fft.irfft(spectrum/(1+(np.fft.rfftfreq(len(sound), 1/RATE)/high)**4), len(sound))
 
 
+def texture(sound, begin, seconds, level, fade=.7):
+    """A loop of a sound without any events: its end is mixed into its beginning for a while."""
+    first, count, ramp = int(begin*RATE), int(seconds*RATE), int(fade*RATE)
+    piece = sound[first:first+count+ramp]-sound.mean()
+    turn = np.linspace(0, np.pi/2, ramp)
+    piece[:ramp] = piece[:ramp]*np.sin(turn)+piece[count:]*np.cos(turn)
+    return loud(piece[:count], level)
+
+
 def shot(sound, level, tail=.04):
     sound = sound-sound.mean()
     first = int(np.argmax(np.abs(sound) > .02*np.abs(sound).max()))
@@ -133,6 +142,12 @@ def main():
     write(out/"asphalt.wav", loop(noise(2.6, 70, 420)+.25*noise(2.6, 700, 1800), 2.2, .12)[0])
     write(out/"stone.wav", loop(read(source/"surface/gravel_05.wav"), 1.4, .15)[0])
     write(out/"sand.wav", loop(dull(read(source/"surface/gravel_10.wav"), 2300)+.35*loud(noise(2, 60, 500), .1)[:len(read(source/"surface/gravel_10.wav"))], 1.4, .16)[0])
+    # Rain around the ear, the same on the roof of a car, and water between a tyre and the road.
+    write(out/"rain.wav", texture(read_any(source/"ambient/heavy-rain2-2norm.ogg"), 6, 7.5, .12))
+    roof = read_any(source/"ambient/rain5-3close-med.ogg")
+    write(out/"rain-roof.wav", texture(dull(roof, 850)-dull(roof, 170), 1, 6, .12))
+    water = read(source/"fluids/water_cont.wav")
+    write(out/"wet.wav", texture(water, .1, 2.2, .13, .5))
     for name, file in SHOTS.items():
         write(out/f"{name}.wav", shot(read(source/file), .9))
     # The countdown, a finished lap, a record, and the menus.

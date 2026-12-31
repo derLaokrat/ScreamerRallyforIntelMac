@@ -20,6 +20,18 @@ inline constexpr std::array<TrackInfo, 7> kTrackList{{{"China", 2, "Dirt, gravel
                                                       {"Sweden", 1, "Snow, ice", 3}, {"Wales", 0, "Asphalt, gravel, stone", 1},
                                                       {"Stadium", 6, "Asphalt, dirt", 3}}};
 
+/// Of a race. In the rain the road gets slippery, all others are driven the same.
+enum class Light { Day, Night, Fog, Rain, Count };
+/// In the words of the game, for say().
+constexpr const char* name_of(Light light) {
+    return light == Light::Night ? "Night" : light == Light::Fog ? "Fog" : light == Light::Rain ? "Rain" : "Day";
+}
+/// The stadium has lamps and a roof. In Sweden it snows, and Arizona and Kenya are dry.
+constexpr bool has(int course, Light light) {
+    if (course == 6) return light == Light::Day;
+    return light != Light::Rain || (course != 1 && course != 5 && course != 8);
+}
+
 /// A course of another game, that the private pack of a player can bring. It is made like one of
 /// ours, and always open. Its number goes on after ours.
 struct Guest {

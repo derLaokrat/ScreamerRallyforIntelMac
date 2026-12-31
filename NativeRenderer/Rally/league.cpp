@@ -2,21 +2,20 @@
 #include "league.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace rally {
 
 namespace {
 constexpr std::array<int, League::kDrivers> kPoints{10, 6, 3, 1, 0, 0};
 constexpr int kMostLaps = 10;
-/// There are lamps in the stadium, so it is always bright there.
-constexpr int kStadium = 6;
 }  // namespace
 
 const std::array<LeagueRules, 3>& leagues() {
     // Tarmac and dirt, wide and narrow take turns, and so do our courses and the guests.
-    static const std::array<LeagueRules, 3> all{{{"Easy", "Easy championship", Level::Rookie, 4, 0, {2, 3, 4, 6}},
-                                                 {"Medium", "Medium championship", Level::Normal, 4, 3, {5, 7, 1, 9, 10, 0, 8, 6}},
-                                                 {"Hard", "Hard championship", Level::Pro, 5, 5, {2, 7, 3, 8, 4, 9, 0, 10, 5, 11, 1, 6}}}};
+    static const std::array<LeagueRules, 3> all{{{"Easy", "Easy championship", Level::Rookie, 4, 0, 1, {2, 3, 4, 6}},
+                                                 {"Medium", "Medium championship", Level::Normal, 4, 2, 2, {5, 7, 1, 9, 10, 0, 8, 6}},
+                                                 {"Hard", "Hard championship", Level::Pro, 5, 4, 3, {2, 7, 3, 8, 4, 9, 0, 10, 5, 11, 1, 6}}}};
     return all;
 }
 
@@ -30,7 +29,7 @@ std::vector<int> League::courses_of(int number, int courses) {
 
 League::League(int number, int laps, uint32_t seed, int courses) : number_(number), laps_(laps), courses_(courses_of(number, courses)), seed_(seed) { draw(); }
 
-/// Which races are at night or in fog follows from the seed alone. Night and fog take turns.
+/// Which races are in the rain, at night or in fog follows from the seed alone. Night and fog take turns.
 void League::draw() {
     uint32_t dice = seed_;
     const auto roll = [&](size_t count) {
@@ -38,16 +37,17 @@ void League::draw() {
         return (dice >> 16 & 0x7fff) % count;
     };
     lights_.assign(courses_.size(), Light::Day);
-    std::vector<size_t> left;
-    for (size_t race = 0; race < courses_.size(); ++race)
-        if (courses_[race] != kStadium) left.push_back(race);
+    // One of the races that are still by day, and that could have this light.
+    const auto give = [&](Light light) {
+        std::vector<size_t> left;
+        for (size_t race = 0; race < courses_.size(); ++race)
+            if (lights_[race] == Light::Day && has(courses_[race], light)) left.push_back(race);
+        if (!left.empty()) lights_[left[roll(left.size())]] = light;
+    };
+    // It does not rain everywhere, so rain has the first choice.
+    for (int n = 0; n < rules().wet; ++n) give(Light::Rain);
     Light next = roll(2) ? Light::Fog : Light::Night;
-    for (int n = 0; n < rules().dark && !left.empty(); ++n) {
-        const auto race = left.begin() + long(roll(left.size()));
-        lights_[*race] = next;
-        left.erase(race);
-        next = next == Light::Fog ? Light::Night : Light::Fog;
-    }
+    for (int n = 0; n < rules().dark; ++n) give(std::exchange(next, next == Light::Fog ? Light::Night : Light::Fog));
 }
 
 LeagueNotes League::notes() const {

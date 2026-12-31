@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A course with everything that belongs to it: road, houses and trees, the land
-// around it, its sky by day and by night, what the cars reflect there, and the
+// around it, its sky by day, by night and in the rain, what the cars reflect there, and the
 // dust and splinters in its colors. It is loaded once and then complete.
 
 // ---- the sky: a painting that goes around the course a few times
 struct Sky { id<MTLTexture> painting=nil;float horizon=.7f,turns=3; };
 struct SkyArt { NSString *file;float horizon,turns; };      // the row of the horizon, as a share of the height
-static SkyArt skyArt(int track,bool night) {
+static constexpr size_t skyCount=3;                         // by day, by night, in the rain. In fog there is none to see
+static size_t skyOf(Conditions::Light light) {return light==Conditions::Light::Night?1:light==Conditions::Light::Rain?2:0;}
+static SkyArt skyArt(int track,size_t sky) {
     static const SkyArt days[]={{@"sky-wales-day.jpg",.56f,3},{@"sky-sweden-day.jpg",.70f,3},{@"sky-china-day.jpg",.5926f,3},{@"sky-canada-day.jpg",.70f,3},
         {@"sky-italy-day.jpg",.69f,3},{@"sky-arizona-day.jpg",.625f,3},{@"sky-stadium.jpg",.72f,4}};
     static const SkyArt nights[]={{@"sky-wales-night.jpg",.56f,3},{@"sky-sweden-night.jpg",.70f,3},{@"sky-china-night.jpg",.5816f,3},{@"sky-canada-night.jpg",.70f,3},
         {@"sky-italy-night.jpg",.69f,3},{@"sky-arizona-night.jpg",.625f,3},{@"sky-stadium.jpg",.72f,4}};
-    return (night?nights:days)[track];
+    static const SkyArt rains[]={{@"sky-wales-rain.jpg",.56f,3},{},{@"sky-china-rain.jpg",.5926f,3},{@"sky-canada-rain.jpg",.70f,3},{@"sky-italy-rain.jpg",.69f,3},{},{}};
+    if(sky==2 && rains[track].file)return rains[track];
+    return (sky==1?nights:days)[track];
 }
 
 static constexpr int stadium=6;
 
 // A course may bring a painting of its own, beside its pictures.
-static NSString *ownSky(NSString *library,int track,bool night) {
-    NSString *file=[library stringByAppendingPathComponent:[NSString stringWithFormat:@"course-%d/sky-%@.jpg",track,night?@"night":@"day"]];
+static NSString *ownSky(NSString *library,int track,size_t sky) {
+    NSString *file=[library stringByAppendingPathComponent:[NSString stringWithFormat:@"course-%d/sky-%@.jpg",track,@[@"day",@"night",@"rain"][sky]]];
     return [NSFileManager.defaultManager fileExistsAtPath:file]?file:nil;
 }
 
@@ -32,7 +36,7 @@ struct Course {
     std::vector<RallyGrain> grains;
     std::vector<RallyPlants::Plant> plants;                     // of a guest that has some with a shape of their own
     std::vector<RallyPlants::Kind> plantKinds;
-    std::array<Sky,2> skies;                                    // by day, by night
+    std::array<Sky,skyCount> skies;                             // the last one only where it rains
     std::array<std::vector<id<MTLTexture>>,2> surroundings;     // what paint and windows reflect: outdoors first, then lamps and tunnels
     std::map<std::string,std::shared_ptr<Model>> effects;       // what else moves, by the names of the game
     std::vector<float3> line;                                   // along the road, once around
@@ -221,13 +225,16 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     }
 
     // ---- what goes with it
-    for(int night=0;night<2;night++){
-        const SkyArt art=skyArt(like,night);
-        if(NSString *own=ownSky(root,track,night)){
+    for(size_t n=0;n<skyCount;n++){
+        if(n==skyOf(Conditions::Light::Rain) && !rally::has(track,rally::Light::Rain))continue;
+        const SkyArt art=skyArt(like,n);
+        if(NSString *own=ownSky(root,track,n)){
             NSDictionary *sky=about[@"course"][@"sky"];              // its horizon in thousandths of the height
-            course->skies[(size_t)night]={pictureFile(own,loader),integerField(sky[@"horizon"],1,999)/1000.f,(float)integerField(sky[@"turns"],1,8)};
-        }else course->skies[(size_t)night]={rallyArt(art.file,loader),art.horizon,art.turns};
-        if(!course->skies[(size_t)night].painting)throw std::runtime_error("The sky of a course is missing");
+            course->skies[n]={pictureFile(own,loader),integerField(sky[@"horizon"],1,999)/1000.f,(float)integerField(sky[@"turns"],1,8)};
+        }else course->skies[n]={rallyArt(art.file,loader),art.horizon,art.turns};
+        if(!course->skies[n].painting)throw std::runtime_error("The sky of a course is missing");
+    }
+    for(int night=0;night<2;night++){
         NSString *around=[root stringByAppendingPathComponent:[NSString stringWithFormat:@"environments/%d-%d",like,night]];
         NSDictionary *environment=jsonFile([around stringByAppendingPathComponent:@"model.json"]);
         NSUInteger ignored=0;

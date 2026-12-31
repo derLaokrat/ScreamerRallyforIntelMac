@@ -77,7 +77,7 @@ bool pass(Car& car, Obstacle other, Vec3 from, Vec3 to, float nose) {
 bool too_close(const Car& car, std::span<Car*> all, const Step& step) {
     const CarData& data = *car.data;
     Real grip = 0;
-    for (int i : {kFrontRight, kFrontLeft, kRearRight, kRearLeft}) grip += step.course.kind(car.now.wheel[i].road).grip[data.tyres];
+    for (int i : {kFrontRight, kFrontLeft, kRearRight, kRearLeft}) grip += step.grip(car.now.wheel[i].road, data.tyres);
     const Real slippery = float(3 - grip * 0.25);
     return std::any_of(all.begin(), all.end(), [&](const Car* other) {
         const float gap = other->progress.distance - car.progress.distance;

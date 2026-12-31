@@ -12,7 +12,7 @@ namespace rally {
 /// A cloud or a clod. Its start says where it is at any later moment, also between two steps of
 /// the race: a cloud comes to a stop in the air, grows, and rises or sinks a little. A clod falls.
 struct Grain {
-    enum Look : uint8_t { kDust, kPowder, kEarth, kSnow };   // clouds, those of snow, clods, lumps of snow
+    enum Look : uint8_t { kDust, kPowder, kSpray, kEarth, kSnow };   // clouds, those of snow and of water, clods, lumps of snow
 
     uint32_t number = 0;         // no two of a race have the same
     Look look = kDust;
@@ -24,12 +24,12 @@ struct Grain {
     float size = 0, grown = 0;   // from the middle to the edge, at the start and in the end
     float thick = 0;             // 0 ... 1
 
-    bool cloud() const { return look == kDust || look == kPowder; }
+    bool cloud() const { return look <= kSpray; }
     float size_at(double clock) const;
     Vec3 place_at(double clock) const;
 };
 
-/// Everything that is in the air during a race.
+/// Everything that is in the air during a race, but for the rain itself.
 class Dust {
  public:
     static constexpr size_t most = 2400;

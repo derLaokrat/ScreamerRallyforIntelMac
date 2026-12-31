@@ -12,6 +12,7 @@ constexpr double kSlipping = 0.93;            // the traction below which a tyre
 constexpr float kGravity = float(9.81 * kMetre), kGrow = 2.8f;     // how fast a cloud spreads
 constexpr float kClouds = 48, kClods = 9;     // of one wheel in a second, at most
 constexpr uint32_t kSmoke = 0xd6d8da;         // of a tyre on a hard road
+constexpr uint32_t kWater = 0xc6ced5;
 
 /// How much a ground gives: behind a wheel that rolls and one that slides, and how much of it are clods.
 struct Loose {
@@ -20,20 +21,28 @@ struct Loose {
     uint32_t color = 0;
 };
 
-/// The game names six kinds of ground (see sound.cpp).
 Loose loose(const RoadKind& road, const RoadKind* snow) {
     if (!(road.dust & 3)) return {};
-    const bool hard = road.rolling_sound == 1 || road.rolling_sound == 2 || (road.rolling_sound == 0 && road.skid_sound == 1);
     // In winter there is powder on every road.
-    if (hard && snow) return {0.15f, 0.6f, 0, false, true, snow->color};
-    if (hard) return {0, road.rolling_sound == 0 ? 0.8f : 0.45f, 0, true, false, kSmoke};       // asphalt; stone and wood
-    switch (road.rolling_sound) {
-        case 0: return {0.35f, 1, 0.4f, false, false, road.color};                              // dirt
-        case 3:                                                                                 // grass; gravel
-            return road.dust_spread < 32 ? Loose{0.06f, 0.5f, 1, false, false, road.color} : Loose{0.35f, 1, 1, false, false, road.color};
-        case 4: return {0.5f, 1, 0.5f, false, false, road.color};                               // sand
-        default: return {0.4f, 1, 0.9f, false, true, road.color};                                // snow
+    if (road.hard() && snow) return {0.15f, 0.6f, 0, false, true, snow->color};
+    switch (road.ground()) {
+        case Ground::Asphalt: return {0, 0.8f, 0, true, false, kSmoke};
+        case Ground::Stone:
+        case Ground::Wood: return {0, 0.45f, 0, true, false, kSmoke};
+        case Ground::Dirt: return {0.35f, 1, 0.4f, false, false, road.color};
+        case Ground::Grass: return {0.06f, 0.5f, 1, false, false, road.color};
+        case Ground::Gravel: return {0.35f, 1, 1, false, false, road.color};
+        case Ground::Sand: return {0.5f, 1, 0.5f, false, false, road.color};
+        case Ground::Snow: break;
     }
+    return {0.4f, 1, 0.9f, false, true, road.color};
+}
+
+/// Wet earth is darker.
+uint32_t soaked(uint32_t color, float wet) {
+    uint32_t mixed = 0;
+    for (int shift : {16, 8, 0}) mixed |= uint32_t(float(color >> shift & 255) * (1 - 0.45f * wet) + 0.5f) << shift;
+    return mixed;
 }
 
 /// Dust is paler than the ground it comes from.
@@ -58,8 +67,8 @@ float Grain::size_at(double clock) const {
 Vec3 Grain::place_at(double clock) const {
     const float t = float(clock - born);
     if (!cloud()) return place + speed * t - Vec3{0, 0.5f * kGravity * t * t, 0};
-    // It stands on the ground while it grows. Dust goes on rising, snow comes down.
-    const float drift = look == kPowder ? -0.2f : 0.1f;
+    // It stands on the ground while it grows. Dust goes on rising, snow and water come down.
+    const float drift = look == kPowder ? -0.2f : look == kSpray ? -0.7f : 0.1f;
     return place + speed * ((1 - std::exp(-stop * t)) / stop) + Vec3{0, 0.45f * (size_at(clock) - size) + drift * float(kMetre) * t, 0};
 }
 
@@ -79,8 +88,10 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
         const Loose ground = loose(course.kind(wheel.road), course.snow());
         // The front wheels only push their way. The rear ones drive, and they are the ones that slide.
         const float share = is_front(int(i)) ? 0.4f : 1.0f, slides = is_front(int(i)) ? 0 : slide;
-        const float much = std::min(ground.rolling * fast * fast + ground.sliding * slides * (0.35f + 0.65f * fast), 1.0f);
-        if (much < 0.02f) continue;
+        // Rain binds the dust. Instead every wheel carries water into the air.
+        const float dry = 1 - step.wet, water = step.wet * (course.kind(wheel.road).hard() ? 1 : 0.7f) * fast * fast;
+        const float much = dry * std::min(ground.rolling * fast * fast + ground.sliding * slides * (0.35f + 0.65f * fast), 1.0f);
+        if (much < 0.02f && water < 0.02f) continue;
         const Vec3 speed = way * (1 / step.clock);
         const auto start = [&](Grain::Look look) -> Grain& {
             // Somewhere on the way that the wheel took in this step.
@@ -92,7 +103,20 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             g.place.y = wheel.ground;
             return g;
         };
-        for (int n = count(kClouds * (close_by ? 1 : 0.4f) * share * (0.55f + 0.45f * much) * step.clock); n > 0 && grains_.size() < most; --n) {
+        for (int n = count(kClouds * (close_by ? 1 : 0.4f) * (0.3f + 0.7f * share) * water * step.clock); n > 0 && grains_.size() < most; --n) {
+            // It is torn along with the car, stands in the air for a moment, and comes down.
+            Grain& g = start(Grain::kSpray);
+            const float along = chance(0.35f, 0.9f), aside = 0.7f * float(kMetre);
+            g.stop = 1.8f;
+            g.speed = Vec3{speed.x * along + chance(-aside, aside), float(kMetre) * chance(0.4f, 0.7f + 1.1f * water), speed.z * along + chance(-aside, aside)};
+            g.lasts = chance(0.45f, 0.85f);
+            g.size = chance(35, 70), g.grown = chance(130, 210);
+            g.place.y += 0.6f * g.size;
+            g.thick = 0.05f + 0.13f * water;
+            g.color = kWater;
+        }
+        const float clouds = much < 0.02f ? 0 : kClouds * (close_by ? 1 : 0.4f) * share * (0.55f + 0.45f * much);
+        for (int n = count(clouds * step.clock); n > 0 && grains_.size() < most; --n) {
             Grain& g = start(ground.snow ? Grain::kPowder : Grain::kDust);
             // Most of it stays in the air where it was raised. The rest whirls behind the tail and
             // goes along with the car, until the wake lets go of it.
@@ -117,7 +141,7 @@ void Dust::raise(const Car& car, const Course& course, const Step& step, double 
             g.size = g.grown = 1.2f + (ground.snow ? 3.6f : 2.6f) * big * big * big;
             g.lasts = 2 * up / kGravity;                 // until it is on the ground again
             g.thick = 1;
-            g.color = ground.snow ? paler(ground.color, 0.6f) : ground.color;
+            g.color = ground.snow ? paler(ground.color, 0.6f) : soaked(ground.color, step.wet);
         }
     }
 }

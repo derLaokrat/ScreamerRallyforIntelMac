@@ -12,6 +12,8 @@
 
 namespace rally {
 
+enum class Ground { Asphalt, Dirt, Stone, Wood, Grass, Gravel, Sand, Snow };
+
 /// How a ground drives, sounds and throws up dust.
 struct RoadKind {
     float grip[3] = {};      // for each kind of tyre
@@ -21,6 +23,19 @@ struct RoadKind {
     int32_t rolling_sound = 0;
     int32_t skid_sound = 0;
     uint32_t color = 0;      // as it is drawn, 0xRRGGBB: its dust has it, too
+
+    /// What it is made of. The game only says how it sounds.
+    Ground ground() const {
+        switch (rolling_sound) {
+            case 0: return skid_sound == 1 ? Ground::Asphalt : Ground::Dirt;
+            case 1: return Ground::Stone;
+            case 2: return Ground::Wood;
+            case 3: return dust_spread < 32 ? Ground::Grass : Ground::Gravel;
+            case 4: return Ground::Sand;
+            default: return Ground::Snow;
+        }
+    }
+    bool hard() const { return ground() == Ground::Asphalt || ground() == Ground::Stone || ground() == Ground::Wood; }
 };
 
 struct Footing {

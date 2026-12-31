@@ -65,6 +65,9 @@ class Menus {
     /// Against the clock, against five opponents, as a part of a league, or against each other.
     Kind race() const { return race_; }
     const League* league() const { return league_ ? &*league_ : nullptr; }
+    /// Day, night, fog or rain. A league draws them, elsewhere it is what the player wished for, if there is such a thing on this course.
+    Light light() const { return league_ ? league_->light() : has(track(), wished_) ? wished_ : Light::Day; }
+    void wish(Light light) { wished_ = light; }
     /// A race of the league is over: who came first, second ... The player is 0.
     void raced(const std::vector<int>& order);
     /// Whether the player has just won a league.
@@ -98,6 +101,8 @@ class Menus {
     void press_trial(Key key);
     void ask_laps();
     void press_laps(Key key);
+    /// What there is to choose from on this course. In the stadium, and in a league, there is no choice.
+    std::vector<Light> lights() const;
     Wish press_garage(Key key);
     void press_tuning(Key key);
     void press_league(Key key);
@@ -155,6 +160,8 @@ class Menus {
     int cursor_ = 0, typed_ = 0;
     std::string letters_ = "AAA";
     int laps_ = 0;                               // the row on the page of the distances
+    Light wished_ = Light::Day;
+    bool above_ = false;                         // on that page: the keys choose the weather, not the distance
     int setup_ = 0, start_ = 0, tile_ = 0;
     std::string prize_;                          // what the last championship has opened
     bool editing_ = false;

@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <vector>
@@ -26,6 +28,7 @@ struct Robot {
     int race = 0;
     double gap = 0, loudest = 0, loud = 0;      // the largest gap to somebody else, and what was heard
     bool replayed = false;
+    std::map<long, Vec3> way;                   // where the player's car was after each step
 
     Robot(const std::string &library, const std::string &sounds, const std::string &own)
         : folder(own), game({library, own + "/CHOICE.DAT", own + "/Drives", sounds}, 44100) { look(.1); }
@@ -37,6 +40,8 @@ struct Robot {
                 assert(picture.at >= last.at || picture.race != last.race);
                 if (picture.race && picture.race != race) game.on_screen(race = picture.race);
                 for (const auto &hud : picture.huds) if (hud.gapShown) gap = std::max(gap, std::fabs(double(hud.gap)));
+                for (const auto &thing : picture.scene.things)
+                    if (picture.race && thing.id == car_name(0)) way[std::lround(picture.clock / kTick)] = thing.place;
                 replayed |= !picture.huds.empty() && !picture.huds[0].camera.empty();
                 last = std::move(picture);
             }
@@ -236,6 +241,54 @@ void dust(const std::string &library) {
     assert(clouds > 100 && clods > 10 && most < Dust::most);
 }
 
+// In the rain every road holds less, whoever drives, and water flies instead of dust. A dry road is what it always was.
+void rain(const std::string &library) {
+    const auto course = Course::load(library + "/course-0/course.rally");
+    const Garage garage = Garage::load(library + "/cars/cars.rally");
+    std::set<int> roads;
+    const auto drive = [&](bool falls, double seconds) {
+        Race::Options options;
+        options.opponents = {0, 1, 2, 3, 4};
+        options.demo = true, options.rain = falls;
+        auto race = std::make_unique<Race>(*course, garage, options, Records{});
+        size_t spray = 0, dust = 0;
+        while (race->clock() < seconds) {
+            race->step({});
+            for (const Racer &racer : race->racers())
+                for (const Wheel &wheel : racer.car.now.wheel) roads.insert(wheel.road);
+            for (const Grain &g : race->grains()) spray += g.look == Grain::kSpray, dust += g.look == Grain::kDust;
+        }
+        assert(race->rains() == falls && race->wet() == float(falls) && (spray > 1000) == falls && (dust > 1000) != falls);
+        double way = 0;
+        for (const Racer &racer : race->racers()) way += racer.car.progress.distance;
+        return std::pair(way, std::move(race));
+    };
+    const auto [dry, sunny] = drive(false, 60);
+    const auto [wet, race] = drive(true, 60);
+    printf("six cars in a minute: %.0f m dry, %.0f m in the rain\n", dry / kMetre, wet / kMetre);
+    assert(wet != dry && wet > .7 * dry && wet < 1.05 * dry);       // this course has hardly a bend that needs a good road
+    Step step(*course, kMovement, kTick);
+    assert(!roads.empty());
+    for (const int road : roads)
+        for (int tyres = 0; tyres < 3; ++tyres) {
+            step.wet = 0;
+            const float before = step.grip(road, tyres);
+            step.wet = 1;
+            assert(before == course->kind(road).grip[tyres] && step.grip(road, tyres) <= before && step.grip(road, tyres) >= .75f * before);
+        }
+    // It stops, and the road dries. Later it gets wet again.
+    race->rain(false);
+    for (int n = 0; n < 20 / kTick; ++n) race->step({});
+    assert(race->wet() > 0 && race->wet() < 1);
+    for (int n = 0; n < 25 / kTick; ++n) race->step({});
+    assert(race->wet() == 0);
+    race->rain(true);
+    for (int n = 0; n < 16 / kTick; ++n) race->step({});
+    assert(race->wet() == 1);
+    for (int number = 0; number < 12; ++number)
+        assert(has(number, Light::Day) && has(number, Light::Night) == (number != 6) && has(number, Light::Rain) == (number != 1 && number != 5 && number != 6 && number != 8));
+}
+
 // A course with notes that nobody can hear gets some from its line: here both ends of an oval.
 void notes(const std::string &library) {
     const auto written = Course::load(library + "/course-0/course.rally"), made = Course::load(library + "/course-6/course.rally");
@@ -286,6 +339,7 @@ int main(int, char **words) {
     wheels(words[1]);
     first_ghost(words[3]);
     dust(words[1]);
+    rain(words[1]);
     notes(words[1]);
     championships();
     std::string total, lap;
@@ -314,7 +368,7 @@ int main(int, char **words) {
         const double stopped = p.last.clock;
         p.look(2);
         assert(p.last.clock == stopped && p.page().screen == "pause");
-        // It lets the player choose the weather. The race itself does not mind.
+        // It lets the player choose the weather. Only rain matters to the race itself.
         for (int n = 0; n < 4 && p.chosen() != "Time and weather"; ++n) p.tap("down");
         const auto weather = [&] { return p.page().rows[size_t(p.page().selected)].value; };
         assert(p.chosen() == "Time and weather" && weather() == "Day" && p.last.light == Light::Day);
@@ -366,7 +420,9 @@ int main(int, char **words) {
         p.tap("escape");
         for (int n = 0; n < 4 && p.chosen() != "Time and weather"; ++n) p.tap("down");
         p.tap("right");
-        assert(p.last.light == Light::Day);
+        assert(weather() == "Rain" && p.last.light == Light::Rain && p.game.race()->rains() && p.last.wet == 0);
+        p.tap("right");
+        assert(p.last.light == Light::Day && !p.game.race()->rains());
         p.tap("escape");
         p.look(.5);
         bool ghost = false;
@@ -462,10 +518,18 @@ int main(int, char **words) {
     click(1);
     assert(p.page().title == "Track" && p.chosen() == "Canada");
     click(1);
-    assert(p.page().title == "Laps" && p.page().rows.size() == 3);
+    assert(p.page().title == "Laps and weather" && p.page().rows.size() == 3 && p.page().choices.size() == 4 && !p.page().upper);
     p.game.point(2);
     p.look(.05);
     assert(p.chosen() == "10 laps");
+    // The weather needs a click of its own, and leads nowhere.
+    p.game.point(6);
+    p.look(.05);
+    assert(p.page().choice == 0 && p.chosen() == "10 laps");
+    click(6);
+    assert(p.page().choice == 3 && p.page().choices[3].text == "Rain" && p.page().upper && p.page().light == int(Light::Rain));
+    click(3);
+    assert(p.page().choice == 0 && p.chosen() == "10 laps");
     click(0);
     assert(p.page().title == "Car");
     p.tap("escape"), p.tap("escape");
@@ -474,16 +538,27 @@ int main(int, char **words) {
     // Against five others.
     p.choose("Arcade", "left");
     p.choose("China", "left");
+    // In the rain, until the driver has enough of it.
+    for (const char *key : {"up", "right", "right", "right", "right", "down"}) p.tap(key);
+    assert(p.page().choice == 3 && !p.page().upper);
     p.choose("3 laps", "left");
     p.choose("Motrail", "left");
     p.look(.5);
+    assert(p.last.light == Light::Rain && p.last.wet == 1);
     assert(p.game.racing() && !p.last.huds.empty() && p.last.huds[0].cars == 6 && p.last.huds[0].place == 6 && p.last.huds[0].course.size() == 6);
     int cars = 0;
     for (const auto &thing : p.last.scene.things) cars += thing.car >= 0;
     assert(cars == 6 && !p.last.labels[0].empty() && !p.game.take_farewell());
     p.loudest = 0;
+    p.way.clear();
+    p.drive(20);
+    p.tap("escape");
+    for (const char *key : {"down", "down", "right", "escape"}) p.tap(key);
+    assert(p.last.light == Light::Day && p.game.race()->wet() > .9f);
     p.drive(400);
     p.look(5);
+    assert(p.last.wet < .8f);
+    const auto way = p.way;
     printf("against five others: %s, %s, loudest %.2f\n", p.fact("Place").c_str(), p.fact("Total time").c_str(), p.loudest);
     assert(p.page().screen == "result" && p.page().table->rows[0][1] == "MAX" && !p.fact("Place").empty());
     // The replay is the same race once more, and leads back to the result.
@@ -492,8 +567,14 @@ int main(int, char **words) {
     p.look(2);
     assert(p.replayed && !p.last.page && p.last.scene.sights[0].view == View::Beside && !p.last.huds[0].instruments);
     p.tap("f4");
-    assert(p.last.huds[0].instruments && p.last.huds[0].camera == "Back");
+    assert(p.last.huds[0].instruments && p.last.huds[0].camera == "Back" && p.last.light == Light::Rain && p.last.wet == 1);
+    p.way.clear();
     p.look(200);
+    // Step by step, with the end of the rain at the same moment.
+    size_t same = 0;
+    for (const auto &[step, at] : p.way)
+        if (const auto there = way.find(step); there != way.end()) assert(length(there->second - at) == 0), ++same;
+    assert(same > 800);
     assert(p.page().screen == "result" && p.fact("Place") == place);
     const auto home = [](Robot &r) { for (int n = 0; n < 6 && r.page().screen != "main"; ++n) r.tap("escape"); };
     p.choose("Exit");
@@ -506,6 +587,7 @@ int main(int, char **words) {
     p.choose("3 laps", "left");
     Robot *r = &p;
     std::optional<Robot> tomorrow;
+    int wet = 0;
     for (int race = 1; race <= 4; ++race) {
         assert(r->page().screen == "league_race" && r->page().course && (r->page().track == 6) == (race == 4));
         // After the second race it goes on the next day.
@@ -524,7 +606,9 @@ int main(int, char **words) {
         r->choose("Kino");
         r->choose("Standard", "up");
         r->look(.5);
-        assert(r->game.racing() && r->last.huds[0].cars == 6 && r->last.huds[0].laps == 3 && r->last.light == Light::Day && !r->game.race()->options().arcade);
+        assert(r->game.racing() && r->last.huds[0].cars == 6 && r->last.huds[0].laps == 3 && !r->game.race()->options().arcade);
+        assert(r->last.light == Light::Day || (r->last.light == Light::Rain && race < 4));
+        wet += r->last.light == Light::Rain;
         // Once somebody gives up. That is the last place.
         if (race == 3) r->tap("escape"), r->choose("Exit", "down");
         else r->drive(400), r->look(5), assert(r->page().screen == "result" && !r->page().table->rows.empty()), r->choose("Continue");
@@ -534,19 +618,22 @@ int main(int, char **words) {
         r->tap("enter");
     }
     printf("a championship: %s\n", r->page().title.c_str());
+    assert(wet == 1);
     assert(r->page().stage >= 0);
     r->tap("enter");
     assert(r->page().screen == "leagues" && r->page().rows[0].value == (r->page().rows[1].locked ? "4 races" : "Won"));
-    // The lists of all three: only what the library has, the stadium last, and as many dark races as the rules say.
+    // The lists of all three: only what the library has, the stadium last, and as many dark and wet races as the rules say, if there are courses for them.
     for (int number = 0; number < 3; ++number)
         for (const int known : {7, 12})
             for (uint32_t seed = 1; seed < 40; ++seed) {
                 League league(number, 5, seed, known);
                 const auto same = League::from(league.notes(), number, known);
-                int dark = 0, races = 0;
+                int dark = 0, wet = 0, showers = 0, races = 0;
                 std::set<int> courses;
                 for (; !league.over(); ++races) {
-                    dark += league.light() != Light::Day;
+                    const int course = league.course(league.race());
+                    dark += league.light() == Light::Night || league.light() == Light::Fog, wet += league.light() == Light::Rain, showers += has(course, Light::Rain);
+                    assert(has(course, league.light()));
                     courses.insert(league.course(league.race()));
                     assert(league.course(league.race()) < known && (league.light() == Light::Day || league.course(league.race()) != 6));
                     if (league.race() + 1 == league.races()) assert(league.course(league.race()) == 6);
@@ -555,7 +642,7 @@ int main(int, char **words) {
                     league.enter({1, 0, 2, 3, 4, 5});
                 }
                 assert(same && races == int(courses.size()) && races == (number == 0 ? 4 : number == 2 ? known : known == 12 ? 8 : 4));
-                assert(dark == league.rules().dark && !league.won() && league.table()[1].driver == 0);
+                assert(wet == std::min(league.rules().wet, showers) && dark == std::min(league.rules().dark, races - 1 - wet) && !league.won() && league.table()[1].driver == 0);
             }
     home(p);
 
