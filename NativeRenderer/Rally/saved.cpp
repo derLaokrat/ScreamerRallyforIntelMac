@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <unistd.h>
+#include <utility>
 
 namespace rally {
 
@@ -25,8 +26,9 @@ int32_t as_number(float value) {
     std::memcpy(&number, &value, 4);
     return number;
 }
-/// Where the times of the guests are.
-std::string beside(const std::string& path) { return (std::filesystem::path(path).parent_path() / "GUESTS.DAT").string(); }
+/// Where the times of the guests are, and the championships.
+std::string beside(const std::string& path, const char* name) { return (std::filesystem::path(path).parent_path() / name).string(); }
+constexpr const char *kGuestFile = "GUESTS.DAT", *kLeagueFile = "LEAGUES.DAT";
 
 /// The numbers of a file, or none if it has not as many as wanted. 0: however many there are.
 std::vector<int32_t> read(const std::string& path, size_t wanted) {
@@ -59,7 +61,7 @@ bool write(const std::string& path, const std::vector<int32_t>& numbers) {
 Saved::Saved(int guests) : block_(size_t(kSize + guests * kGuestSize) / 4) {
     // The highest detail, three laps, normal opponents, and the volumes.
     for (const auto& [address, value] : {std::pair{0x13B078, 2}, {0x13B07C, 1}, {0x13B080, 1}, {0x13B09C, 1}, {0x13B0A4, 1},
-                                        {0x13B0A8, 0x7fff}, {0x13B0AC, 0x7fff}, {0x13B0B0, 0x5fff}, {0x13B0B4, 2}})
+                                        {0x13B0A8, kFull}, {0x13B0AC, kFull}, {0x13B0B0, 0x5fff}, {0x13B0B4, 2}})
         number(address) = value;
     for (int profile = 0; profile < 4; ++profile)
         for (int car = 0; car < 4; ++car)
@@ -85,9 +87,11 @@ bool Saved::load(const std::string& path) {
     if (numbers.empty()) return false;
     std::copy(numbers.begin(), numbers.end(), block_.begin());
     // Fewer guests than now, or more: everybody keeps his place.
-    const auto times = read(beside(path), 0);
+    const auto times = read(beside(path, kGuestFile), 0);
     const size_t count = std::min(times.size(), block_.size() - kSize / 4) / (kGuestSize / 4) * (kGuestSize / 4);
     std::copy_n(times.begin(), count, block_.begin() + kSize / 4);
+    leagues_ = {};
+    if (const auto notes = read(beside(path, kLeagueFile), sizeof leagues_ / 4); !notes.empty()) std::memcpy(&leagues_, notes.data(), sizeof leagues_);
     repair();
     return true;
 }
@@ -101,6 +105,11 @@ void Saved::repair() {
     for (int player : {0, 1}) within(duel_car(player), cars_open()), within(by_hand(player), 2);
     constexpr int options[kSettings] = {2, 3, 4, 3, 2, 2, 2, 2};
     for (int n = 0; n < kSettings; ++n) within(setting(n), options[n]);
+    // Nobody can choose a single lap any more. The last setting was whether there is music at all: now that is a volume.
+    if (setting(Laps) == 0) setting(Laps) = 1;
+    for (int which : {Music, Sounds})
+        if (number(0x13B0A8 + 4 * which) < 0 || number(0x13B0A8 + 4 * which) > kFull) number(0x13B0A8 + 4 * which) = kFull;
+    if (int32_t& no_music = setting(kSettings - 1); std::exchange(no_music, 0)) volume(Music, 0);
     const int fields[4] = {2, 3, 4, kTracks + guests()};
     for (int n = 0; n < 4; ++n) within(shown(n), fields[n]);
     within(car(), cars_open());
@@ -111,14 +120,18 @@ void Saved::repair() {
 
 void Saved::win_league(int league) {
     const auto at_least = [this](int address, int value) { number(address) = std::max(number(address), int32_t(value)); };
-    at_least(0x13B064, std::min(league + 1, 3));
-    at_least(0x13B060, league + 1);
-    if (league == 3) number(profile() + 4) = 1;
+    at_least(0x13B064, std::min(league + 1, kLeagues - 1));
+    at_least(0x13B060, kTracks - 3);
+    if (league == kLeagues - 1) number(profile() + 4) = 1;
+    leagues_[size_t(league)].won = 1;
 }
 
 bool Saved::save(const std::string& path) const {
     const auto own = block_.begin() + kSize / 4;
-    return write(path, {block_.begin(), own}) && (own == block_.end() || write(beside(path), {own, block_.end()}));
+    std::vector<int32_t> notes(sizeof leagues_ / 4);
+    std::memcpy(notes.data(), &leagues_, sizeof leagues_);
+    return write(path, {block_.begin(), own}) && (own == block_.end() || write(beside(path, kGuestFile), {own, block_.end()})) &&
+           write(beside(path, kLeagueFile), notes);
 }
 
 void Saved::name(const std::string& letters, int player) { write_text(kName + 4 * player, letters); }

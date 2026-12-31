@@ -11,7 +11,7 @@
 namespace MenuHud {
 using RaceHud::Color;using RaceHud::Painter;using RaceHud::white;using RaceHud::ink;using RaceHud::hot;
 
-struct Row { std::string text,value; bool locked=false; int way=-1; };      // way: it leads to other rows, there is an arrow beside it
+struct Row { std::string text,value; bool locked=false; int way=-1; double level=-1; };     // way: it leads to other rows, there is an arrow beside it. level: 0 to 1, or none
 struct Fact { std::string label,value,note; int stars=0; double level=-1; };    // level: 0 to 1, or none
 struct Card { std::string icon,text,note; };
 struct Hint { std::vector<std::string> keys; std::string text; };
@@ -69,9 +69,9 @@ inline const RaceHud::Fonts &fonts(){
     };
     static const auto large=[]{std::vector<std::string> all={"China","Arizona","Wales"};all.insert(all.end(),names.begin(),names.end());return all;};
     static const std::vector<std::string> tokens[StyleCount]={
-        letters(either({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","League","Congratulations","Better luck next time","Standings",
+        letters(either({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","Laps","Championship","Congratulations","Better luck next time","Standings",
                         "Setup","Multiplayer","Result","Canada","Italy","Sweden","Stadium"},
-                       {"Hauptmenü","Dein Name","Strecke","Auto","Getriebe","Einstellungen","Bestzeiten","Liga","Glückwunsch","Nächstes Mal mehr Glück","Zwischenstand",
+                       {"Hauptmenü","Dein Name","Strecke","Auto","Getriebe","Einstellungen","Bestzeiten","Runden","Meisterschaft","Glückwunsch","Nächstes Mal mehr Glück","Zwischenstand",
                         "Abstimmung","Zu mehreren","Ergebnis","Kanada","Italien","Schweden","Stadion"},
                        {"Pause","China","Arizona","Wales","Motrail","Skendell","Kino","Sonell","Shield"})),
         letters({}),either({"Canada","Italy","Sweden","Stadium","1","2nd","3rd","4th","5th","6th"},
@@ -145,6 +145,16 @@ public:
         }
     }
 
+    // How loud: ten steps. The arrows on both sides of the chosen one can be clicked.
+    static constexpr float bar=10*19-5,barRoom=bar+2*44;
+    void level(double part,float right,float y,bool chosen){
+        const float x=right-44-bar;const int full=(int)std::lround(part*10);
+        for(int n=0;n<10;n++)box(x+n*19,y-11,14,22,4,n<full?white(chosen?1:.78f):white(chosen?.34f:.20f));
+        if(!chosen)return;
+        arrow(x-24,y,3,white(full>0?1:.4f));arrow(right-20,y,1,white(full<10?1:.4f));
+        reach(x-44,y-30,42,60,-1,"left");reach(right-42,y-30,42,60,-1,"right");
+    }
+
     // A list. The marker slides to the chosen row.
     void list(const std::vector<Row> &rows,int selected,double at,float x,float y,float width,float step){
         box(x,y,width,rows.size()*step+24,26,ink(tone));
@@ -154,8 +164,9 @@ public:
         }
         for(size_t n=0;n<rows.size();n++){
             const auto &row=rows[n];const float middle=y+12+(n+.5f)*step;const Color c=row.locked?white(.36f):white();
-            if(!row.locked)reach(x,middle-.5f*step,width,step,(int)n);
             float room=width-76;
+            if(row.level>=0){level(row.level,x+width-18,middle,(int)n==selected);room-=barRoom;}
+            if(!row.locked)reach(x,middle-.5f*step,width,step,(int)n);
             if(!row.value.empty())room-=centred(x+width-38,middle,row.value,RowValue,(int)n==selected?white():white(.78f),1)+24;
             if(row.locked){lock(x+width-48,middle,white(.36f));room-=40;}
             centred(x+38,middle,fit(row.text,RowText,room),RowText,c);
@@ -275,7 +286,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
         page.quads=s.p.finish();page.targets=std::move(s.targets);return page;
     }
     if(pause){
-        const bool values=std::any_of(v.rows.begin(),v.rows.end(),[](const Row &r){return !r.value.empty();});
+        const bool values=std::any_of(v.rows.begin(),v.rows.end(),[](const Row &r){return !r.value.empty() || r.level>=0;});
         const float step=82,wide=values?700:520,tall=v.rows.size()*step+24,top=.5f*(h-tall)+40;
         s.box(-4,-4,w+8,h+8,0,ink(.50f));
         s.text(.5f*w,top-44,v.title,Title,white(),.5f);
@@ -355,7 +366,7 @@ inline Page paint(const Values &v,const RaceHud::Sheet &sheet,float width,float 
     if(!v.rows.empty()){
         if(v.across)s.strip(v.rows,v.selected,v.at,margin,foot-150,w-2*margin);
         else {
-            const bool values=std::any_of(v.rows.begin(),v.rows.end(),[](const Row &r){return !r.value.empty();});
+            const bool values=std::any_of(v.rows.begin(),v.rows.end(),[](const Row &r){return !r.value.empty() || r.level>=0;});
             const float room=foot-70-top-24,step=std::min(84.f,room/v.rows.size());
             s.list(v.rows,v.selected,v.at,margin,top,values?(aside?760:1000):540,step);
         }

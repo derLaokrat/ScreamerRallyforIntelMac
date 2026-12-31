@@ -62,7 +62,7 @@ class Game {
     std::vector<Picture> take_pictures() { return std::exchange(pictures_, {}); }
     /// Whether somebody has had enough since the last call.
     bool take_farewell() { return std::exchange(farewell_, false); }
-    /// For tests and pictures: the computer drives for the players, from the next race on.
+    /// For tests and pictures: the computer drives for the players, a single lap, from the next race on.
     void autopilot(bool on) { autopilot_ = on; }
     /// The light of all races that nobody else decides on.
     void wish(Light light) { wished_ = light; }
@@ -70,15 +70,17 @@ class Game {
     void refresh() { fresh_ = true; }
 
     Mixer& mixer() { return mixer_; }
-    /// The track of the CD that belongs to this moment, 0 for silence.
+    /// The track of the CD that belongs to this moment, 0 for silence, and how loud it is: 0 ... 1.
     int music() const;
+    float music_volume() const;
     bool racing() const { return phase_ == Phase::Driving; }
     const std::vector<Guest>& guests() const { return guests_; }
     const Race* race() const { return race_.get(); }
 
  private:
+    static constexpr int kUsualLaps = 3;            // of a race against the clock
     enum class Phase { Pages, Loading, Driving, Pause, Finish, Result, Replay };
-    enum class Choice { Resume, Restart, Again, Continue, Replay, Exit, Weather };
+    enum class Choice { Resume, Restart, Again, Continue, Replay, Exit, Weather, Music, Sounds };
 
     void press(Key key, char letter = 0);
     void follow(const Wish& wish);
@@ -102,6 +104,8 @@ class Game {
     std::vector<int> order(bool given_up) const;
     void step();
     void finish();
+    void keep_lap();
+    void keep_drive();
     void remember(const Race& race);
     void look(View view);
     void show(double at);
@@ -118,7 +122,7 @@ class Game {
     static void calm(RaceHud::Values& values);
     Controls controls(size_t player);
     bool held(std::string_view name) const { return held_.count(std::string(name)) > 0; }
-    std::string drive_file(int track) const;
+    std::string drive_file(int track, int laps = kUsualLaps) const;
     int like(int track) const;
     std::string course_name(int track) const;
     void save();
@@ -141,7 +145,7 @@ class Game {
     std::vector<Controls> driven_;
     std::unique_ptr<Race> replay_;
     size_t replayed_ = 0;
-    int race_number_ = 0, laps_ = 3, distance_ = 1, reached_ = -1;
+    int race_number_ = 0, laps_ = kUsualLaps, distance_ = 1, reached_ = -1;
     Kind kind_ = Kind::TimeAttack;
 
     Light light_ = Light::Day, wished_ = Light::Day; // of this race, and of all races whose light nobody else decides on

@@ -166,7 +166,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     s.game->on_screen(s.paintedRace);
     s.game->advance(shown);
     for(const auto &picture:s.game->take_pictures()){s.gameMoments++;[self keep:momentOf(picture)];}
-    [s.sound play:s.game->music()];
+    [s.sound play:s.game->music() volume:s.game->music_volume()];
     if(s.game->take_farewell() && self.farewell)self.farewell();
 }
 // The keys of a test, one after another. Those with a plus stay down, a dot waits a moment

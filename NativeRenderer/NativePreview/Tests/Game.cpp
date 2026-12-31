@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <set>
 #include <vector>
 #include "RallyDust.hpp"
 #include "drive.hpp"
@@ -243,6 +245,37 @@ void notes(const std::string &library) {
     for (const Note &note : made->notes()) printf("a note at %.0f %.0f: %d\n", note.x, note.z, int(note.turn));
 }
 
+// Who wins a championship gets the next one: first all courses, at last the fifth car. Without a race, only the pages.
+void championships() {
+    Saved saved;
+    saved.name("MAX");
+    Menus menus(saved);
+    assert(saved.leagues_open() == 1 && saved.courses_open() == 3 && saved.cars_open() == 4);
+    menus.press(Key::Left);
+    menus.press(Key::Enter);
+    const std::vector<std::string> prizes{"Medium championship", "Hard championship", "Shield"};
+    for (int number = 0; number < 3; ++number) {
+        assert(menus.page().screen == "leagues" && menus.page().selected == number && !menus.league());
+        // Once it is lost, which opens nothing, then it is won.
+        for (const bool wins : {false, true}) {
+            menus.press(Key::Enter);
+            assert(menus.page().screen == "laps" && menus.page().rows.size() == 3);
+            menus.press(Key::Enter);
+            while (menus.page().screen == "league_race") {
+                assert(menus.league()->laps() == 3 && menus.track() == menus.page().track);
+                menus.raced(wins ? std::vector<int>{0, 1, 2, 3, 4, 5} : std::vector<int>{1, 2, 3, 4, 5, 0});
+                assert(menus.page().screen == "league_report" && menus.page().table->selected == (wins ? 0 : 4) && !menus.won());
+                menus.press(Key::Enter);
+            }
+            assert(menus.won() == wins && menus.page().stage >= 0 && menus.page().facts.size() == size_t(wins));
+            if (wins) assert(menus.page().facts[0].value == prizes[size_t(number)]);
+            menus.press(Key::Enter);
+            assert(menus.page().rows[size_t(number)].value == (wins ? "Won" : std::to_string(number ? 4 + 3 * (number - 1) : 4) + " races"));
+        }
+        assert(saved.leagues_open() == std::min(number + 2, 3) && saved.courses_open() == 7 && saved.cars_open() == (number == 2 ? 5 : 4));
+    }
+}
+
 int main(int, char **words) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     for (const bool arcade : {true, false}) {
@@ -254,6 +287,7 @@ int main(int, char **words) {
     first_ghost(words[3]);
     dust(words[1]);
     notes(words[1]);
+    championships();
     std::string total, lap;
     {
         Robot p(words[1], words[2], words[3]);
@@ -262,9 +296,9 @@ int main(int, char **words) {
         assert(p.page().screen == "main");
         p.choose("Time attack");
         p.choose("China");
+        p.choose("3 laps");
         p.choose("Motrail");
         p.choose("Standard");
-        p.choose("3 laps", "down");
         p.look(1);
         assert(p.game.racing() && !p.last.huds.empty() && p.last.huds[0].laps == 3 && p.last.huds[0].lapTime == 0);
         p.look(1);
@@ -288,6 +322,35 @@ int main(int, char **words) {
         assert(weather() == "Night" && p.last.light == Light::Night);
         p.tap("right");
         assert(weather() == "Fog" && p.last.light == Light::Fog && p.last.clock == stopped);
+        // The music and the sounds become softer step by step, and louder again.
+        assert(p.game.music() == 5 && p.game.music_volume() == 1);
+        const auto level = [&] { return std::lround(p.page().rows[size_t(p.page().selected)].level * 10); };
+        const auto go_on = [&] { p.tap("escape"), p.game.key("up", true), p.look(1), p.game.key("up", false); return p.loud; };
+        for (const std::string what : {"Music", "Sounds"}) {
+            p.tap("down");
+            assert(p.chosen() == what && level() == 10);
+            p.tap("right");
+            assert(level() == 10);
+            p.tap("left");
+            assert(level() == 9 && std::fabs(p.game.music_volume() - .81f) < .001f);
+            for (int n = 0; n < 12; ++n) p.tap("left");
+            assert(level() == 0 && (p.game.music() == 0) == (what == "Music"));
+            if (what == "Music") p.tap("enter"), p.tap("enter"), assert(level() == 2 && p.game.music() == 5);
+            for (int n = 0; n < 9; ++n) p.tap("enter");       // after the loudest comes silence
+            assert(level() == (what == "Music" ? 0 : 9));
+            for (int n = 0; n < 9; ++n) p.tap(what == "Music" ? "right" : "left");
+        }
+        assert(go_on() == 0);
+        p.tap("escape");
+        for (const char *key : {"down", "down", "down", "left", "left", "left", "left", "down", "right", "right", "right"}) p.tap(key);
+        assert(p.page().rows[3].level == .5 && p.page().rows[4].level == .3 && p.game.music_volume() == .25f);
+        const double soft = go_on();
+        p.tap("escape");
+        for (int n = 0; n < 4; ++n) p.tap("down");
+        for (int n = 0; n < 8; ++n) p.tap("right");
+        assert(level() == 10 && soft > 0 && go_on() > 2 * soft);
+        p.tap("escape");
+        p.tap("down");
         p.choose("Restart", "up");
         p.look(.5);
         assert(p.game.racing() && p.last.light == Light::Fog);
@@ -314,12 +377,47 @@ int main(int, char **words) {
         printf("against the ghost %s, at most %.2f s apart\n", p.fact("Total time").c_str(), p.gap);
         assert(p.fact("Total time") == total && p.gap < .01);
     }
-    // A guest from another game stands beside our own courses, after the last one. He has times of his own.
+    // Five laps have a table and a ghost of their own, a free run has neither. The volume is still the one from the pause.
+    {
+        const auto ghosts = [](const Robot &r) {
+            return std::any_of(r.last.scene.things.begin(), r.last.scene.things.end(), [](const Thing &thing) { return thing.car >= 0 && thing.id != car_name(0); });
+        };
+        Robot p(words[1], words[2], words[3]);
+        assert(p.game.music_volume() == .25f);
+        p.choose("Time attack");
+        p.choose("China");
+        assert(p.page().screen == "laps" && p.page().rows.size() == 4 && p.chosen() == "3 laps" && p.fact("Best time, 3 laps") == total && p.fact("Best lap") == lap);
+        p.tap("right");
+        assert(p.fact("Best time, 5 laps") != total && p.fact("Best lap") == lap);
+        for (const char *key : {"enter", "enter", "enter"}) p.tap(key);
+        p.look(1);
+        assert(p.game.racing() && p.last.huds[0].laps == 5 && !ghosts(p));
+        p.drive(600);
+        p.look(5);
+        assert(p.page().screen == "result" && std::filesystem::exists(std::string(words[3]) + "/Drives/course-2-laps-5.drive"));
+        p.choose("Race again");
+        p.look(1);
+        assert(p.game.racing() && ghosts(p) && p.last.huds[0].bestTotal > 0);
+        p.tap("escape");
+        p.choose("Exit", "down");
+        for (int n = 0; n < 3; ++n) p.tap("escape");
+        assert(p.page().title == "Track");
+        p.tap("enter");
+        assert(p.chosen() == "5 laps");
+        p.choose("Free run");
+        p.choose("Motrail");
+        p.choose("Custom 2", "down");
+        assert(p.chosen() == "Start" && p.page().facts.size() == 6);
+        p.tap("enter");
+        p.look(1);
+        assert(p.game.racing() && !p.last.huds[0].sectors.empty() && !ghosts(p));
+    }
+    // A guest from another game stands beside our own courses, after the last one. It has times of its own.
     {
         Robot p(words[1], words[2], words[3]);
         p.choose("Time attack");
         p.choose("Ring");
-        p.tap("escape");                 // from the car back to the course
+        p.tap("escape");                 // from the distance back to the course
         assert(p.page().track == 7 && p.last.like == 4 && p.page().rows.size() == 8 && p.fact("Best lap") != lap);
         p.tap("left");
         // Our last course that is open yet.
@@ -354,23 +452,29 @@ int main(int, char **words) {
     p.look(.05);
     assert(p.chosen() == "Settings");
     click(4);
-    const std::string laps = p.page().rows[1].value;
+    const std::string opponents = p.page().rows[1].value;
     click(1);
-    assert(p.page().screen == "settings" && p.page().selected == 1 && p.page().rows[1].value != laps);
-    for (int n = 0; n < 3; ++n) click(1);
-    assert(p.page().rows[1].value == laps);
+    assert(p.page().screen == "settings" && p.page().selected == 1 && p.page().rows[1].value != opponents);
+    for (int n = 0; n < 2; ++n) click(1);
+    assert(p.page().rows[1].value == opponents && p.page().rows[5].level == .5 && p.page().rows[6].level == 1);
     p.tap("escape");
     click(0);
     click(1);
     assert(p.page().title == "Track" && p.chosen() == "Canada");
     click(1);
+    assert(p.page().title == "Laps" && p.page().rows.size() == 3);
+    p.game.point(2);
+    p.look(.05);
+    assert(p.chosen() == "10 laps");
+    click(0);
     assert(p.page().title == "Car");
-    p.tap("escape");
+    p.tap("escape"), p.tap("escape");
     click(0);
     p.tap("escape");
     // Against five others.
     p.choose("Arcade", "left");
     p.choose("China", "left");
+    p.choose("3 laps", "left");
     p.choose("Motrail", "left");
     p.look(.5);
     assert(p.game.racing() && !p.last.huds.empty() && p.last.huds[0].cars == 6 && p.last.huds[0].place == 6 && p.last.huds[0].course.size() == 6);
@@ -391,34 +495,69 @@ int main(int, char **words) {
     assert(p.last.huds[0].instruments && p.last.huds[0].camera == "Back");
     p.look(200);
     assert(p.page().screen == "result" && p.fact("Place") == place);
+    const auto home = [](Robot &r) { for (int n = 0; n < 6 && r.page().screen != "main"; ++n) r.tap("escape"); };
     p.choose("Exit");
-    p.tap("escape");
-    p.tap("escape");
+    home(p);
 
-    // A whole league. The same course each time, and a driver who does not change.
+    // A whole championship. The same course each time, and a driver who does not change. The last race is in the stadium.
     p.choose("Championship");
-    p.choose("League 1", "down");
+    assert(p.page().rows.size() == 3 && p.page().rows[0].value == "4 races" && p.page().rows[1].locked && p.page().facts.size() == 4 && p.page().facts.back().value == "Stadium");
+    p.choose("Easy", "down");
+    p.choose("3 laps", "left");
+    Robot *r = &p;
+    std::optional<Robot> tomorrow;
     for (int race = 1; race <= 4; ++race) {
-        assert(p.page().screen == "league_race");
-        p.tap("enter");
-        p.choose("Kino");
-        p.choose("Standard", "down");
-        p.choose("Race");
-        p.look(.5);
-        assert(p.game.racing() && p.last.huds[0].cars == 6 && p.last.light == Light::Day && !p.game.race()->options().arcade);
+        assert(r->page().screen == "league_race" && r->page().course && (r->page().track == 6) == (race == 4));
+        // After the second race it goes on the next day.
+        if (race == 3) {
+            const std::string standings = r->fact("Standings");
+            assert(!standings.empty());
+            tomorrow.emplace(words[1], words[2], words[3]), r = &*tomorrow;
+            r->choose("Championship", "left");
+            assert(r->page().rows[0].value == "race 3 of 4");
+            r->tap("enter");
+            assert(r->page().dialog && r->chosen() == "Continue");
+            r->tap("escape"), r->tap("enter"), r->tap("enter");
+            assert(r->page().screen == "league_race" && r->fact("Standings") == standings);
+        }
+        r->tap("enter");
+        r->choose("Kino");
+        r->choose("Standard", "up");
+        r->look(.5);
+        assert(r->game.racing() && r->last.huds[0].cars == 6 && r->last.huds[0].laps == 3 && r->last.light == Light::Day && !r->game.race()->options().arcade);
         // Once somebody gives up. That is the last place.
-        if (race == 3) p.tap("escape"), p.choose("Exit", "down");
-        else p.drive(400), p.look(5), assert(p.page().screen == "result" && !p.page().table->rows.empty()), p.choose("Continue");
+        if (race == 3) r->tap("escape"), r->choose("Exit", "down");
+        else r->drive(400), r->look(5), assert(r->page().screen == "result" && !r->page().table->rows.empty()), r->choose("Continue");
         int points = 0;
-        for (const auto &row : p.page().table->rows) points += std::stoi(row[3]);
-        assert(p.page().title == "Standings" && points == 20 * race);
-        p.tap("enter");
+        for (const auto &row : r->page().table->rows) points += std::stoi(row[3]);
+        assert(r->page().title == "Standings" && points == 20 * race);
+        r->tap("enter");
     }
-    printf("a league: %s\n", p.page().title.c_str());
-    assert(p.page().stage >= 0);
-    p.tap("enter");
-    assert(p.page().screen == "leagues");
-    p.tap("escape");
+    printf("a championship: %s\n", r->page().title.c_str());
+    assert(r->page().stage >= 0);
+    r->tap("enter");
+    assert(r->page().screen == "leagues" && r->page().rows[0].value == (r->page().rows[1].locked ? "4 races" : "Won"));
+    // The lists of all three: only what the library has, the stadium last, and as many dark races as the rules say.
+    for (int number = 0; number < 3; ++number)
+        for (const int known : {7, 12})
+            for (uint32_t seed = 1; seed < 40; ++seed) {
+                League league(number, 5, seed, known);
+                const auto same = League::from(league.notes(), number, known);
+                int dark = 0, races = 0;
+                std::set<int> courses;
+                for (; !league.over(); ++races) {
+                    dark += league.light() != Light::Day;
+                    courses.insert(league.course(league.race()));
+                    assert(league.course(league.race()) < known && (league.light() == Light::Day || league.course(league.race()) != 6));
+                    if (league.race() + 1 == league.races()) assert(league.course(league.race()) == 6);
+                    const auto later = League::from(league.notes(), number, known);
+                    assert(later && later->light() == league.light() && later->table().front().points == league.table().front().points && !League::from(league.notes(), number, known == 7 ? 12 : 7) == (number > 0));
+                    league.enter({1, 0, 2, 3, 4, 5});
+                }
+                assert(same && races == int(courses.size()) && races == (number == 0 ? 4 : number == 2 ? known : known == 12 ? 8 : 4));
+                assert(dark == std::min(league.rules().dark, known == 7 && number == 1 ? 2 : 99) && !league.won() && league.table()[1].driver == 0);
+            }
+    home(p);
 
     // Two players, each with half of the screen.
     p.choose("Two players");
@@ -426,6 +565,7 @@ int main(int, char **words) {
     p.tap("enter");
     for (const char *key : {"backspace", "backspace", "backspace", "e", "v", "a", "enter"}) p.tap(key);
     p.choose("China", "left");
+    p.choose("3 laps", "left");
     p.choose("Motrail", "left");
     p.tap("down");
     p.choose("Kino");
@@ -439,7 +579,7 @@ int main(int, char **words) {
     printf("two players: %s, %.2f s at most, %s\n", p.page().title.c_str(), p.gap, p.fact("Best lap EVA").c_str());
     assert(p.page().screen == "result" && p.page().table->players.size() == 2 && p.page().table->rows[0][4].empty() && p.gap > 0);
     p.choose("Exit");
-    for (int n = 0; n < 4 && p.page().screen != "main"; ++n) p.tap("escape");
+    home(p);
     p.tap("escape");
     p.choose("Yes", "left");
     assert(p.game.take_farewell());

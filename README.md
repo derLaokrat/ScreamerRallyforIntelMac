@@ -10,7 +10,7 @@ This began as a fork of [ScreamerTrilogy](https://github.com/ronaldmannak/Scream
 
 A Mac app of today, written in C++, Objective-C++ and Metal, at the full resolution of the display and up to 60 pictures per second. Nothing of the old program runs in it, and it contains no emulator.
 
-- **The whole game, new from the ground up:** the championship with its four leagues, arcade races against five opponents, the race against the clock with a ghost, the free run, and two players on one screen. Engine, tires, suspension, walls, collisions, damage, opponents, cameras and rules follow the formulas of 1997, translated function by function into new code and compared with the original call by call. So the cars handle as they always did.
+- **The whole game, new from the ground up:** three championships from easy to hard, arcade races against five opponents over 3, 5 or 10 laps, the race against the clock with a ghost, the free run, and two players on one screen. Engine, tires, suspension, walls, collisions, damage, opponents, cameras and rules follow the formulas of 1997, translated function by function into new code and compared with the original call by call. So the cars handle as they always did.
 - **Replays** after a race, from beside the course or from any other camera.
 - **New sounds.** Each of the five cars has the engine of a real rally car, cut out of a recording cycle by cycle, and you hear your opponents come closer. There are new crashes, skids and grounds, too. The music stays the one on your CD.
 - **Courses and cars** are read once from your game files, right after the import, and turned into scenes of the app. Walls and grounds have a finer grain, wheels are round, and the sheet metal is softer than in 1997.

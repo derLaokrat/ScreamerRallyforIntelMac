@@ -8,7 +8,7 @@ Whoever uses it (`game.hpp`) hands in keys by their names, clicks by the number 
 | --- | --- |
 | `game` | the pages, the races and the times from the first page to the end |
 | `menus`, `words` | what the pages say and where they lead, in English and German |
-| `league` | the championship: its races, points and standings, and who drives at night or in fog |
+| `league` | the three championships: their courses, points and standings, and which races are at night or in fog |
 | `race` | a race from the countdown to the finish, for one car or six and for one player or two: clocks, laps, sectors, records, the ghost |
 | `car` | a car: its figures, its state, one step of its time |
 | `engine`, `tyres`, `body`, `walls` | what moves a car: drive and gears; grip and drift; springs, jumps and rolling over; walls and damage |
@@ -20,7 +20,7 @@ Whoever uses it (`game.hpp`) hands in keys by their names, clicks by the number 
 | `camera`, `scene` | the six views, and everything that is to be seen from them: cars and their parts, dust, splinters |
 | `dust` | what the wheels throw up, by the ground below them: dust, tire smoke, powder snow, clods |
 | `sound` | the mixer: the engines of all cars, tires, grounds, wind, crashes |
-| `saved`, `drive` | names, settings and best times in the file of the original; the best drive on each course, for the ghost |
+| `saved`, `drive` | names, settings and best times in the file of the original, and beside it the championships that are not over yet; the best drive on each course and over each distance, for the ghost |
 
 ## True to the original
 
@@ -39,6 +39,8 @@ Other oddities are part of how the game feels, so they are still there: springs 
 The opponents go by the kind of race, too. In an arcade race they drive their cars as they were built. In all others they prepare them for the course, look less far ahead and brake later. Between two players nobody holds back to let the other one catch up.
 
 Day, night and fog only change the picture. A championship draws them for its races, and in the pause the player can choose for any race.
+
+The championships are new. The original had four leagues with four to seven races, always in the order of the menu, and only for one evening. Now there are three, easy, medium and hard, the last one with every course that the library has. Each opens the next, all of them end in the stadium, and one that is not over yet waits for the player. Points are given as before.
 
 The same keys always make the same race. A replay is therefore no recording of places: the race is driven once more, from the keys of every step.
 

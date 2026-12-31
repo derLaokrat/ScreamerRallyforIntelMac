@@ -114,7 +114,7 @@ static std::unique_ptr<rally::Game> makeGame(const Places &places,NSString *libr
 // was: its tracks lie in the image as they are, 75 sectors for every second.
 @interface GameSound:NSObject
 - (instancetype)initWithMixer:(rally::Mixer *)mixer disc:(NSString *)cue;
-- (void)play:(int)track;            // round and round. 0: no music
+- (void)play:(int)track volume:(float)volume;      // round and round. 0: no music. The loudest is 1
 - (void)run:(BOOL)running;          // or be quiet, while nobody plays
 - (void)close;                      // the mixer may go
 @end
@@ -128,6 +128,7 @@ static std::unique_ptr<rally::Game> makeGame(const Places &places,NSString *libr
 }
 static constexpr off_t sectorBytes=2352;
 static constexpr int chunkFrames=44100/2;
+static constexpr float loudestMusic=.5f;        // beside the sounds
 - (instancetype)initWithMixer:(rally::Mixer *)mixer disc:(NSString *)cue {
     self=[super init];if(!self)return nil;
     _image=-1;_queue=dispatch_queue_create("local.screamer.music",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
@@ -142,7 +143,7 @@ static constexpr int chunkFrames=44100/2;
     }];
     [_engine attachNode:sounds];[_engine attachNode:_player];
     [_engine connect:sounds to:_engine.mainMixerNode format:_format];[_engine connect:_player to:_engine.mainMixerNode format:_format];
-    _player.volume=.5f;
+    _player.volume=loudestMusic;
     // Other loudspeakers: the engine stops by itself and has to be started again.
     __weak GameSound *weakSelf=self;
     [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:_engine queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
@@ -179,7 +180,8 @@ static constexpr int chunkFrames=44100/2;
     if(![_engine startAndReturnError:&error]){_running=NO;fprintf(stderr,"No sound: %s\n",error.localizedDescription.UTF8String);return;}
     if(_track)[self start];
 }
-- (void)play:(int)track {
+- (void)play:(int)track volume:(float)volume {
+    if(const float wanted=loudestMusic*volume;_player.volume!=wanted)_player.volume=wanted;
     if(track==_track)return;
     _track=track;
     const bool known=track>1 && (size_t)track<=_tracks.size();

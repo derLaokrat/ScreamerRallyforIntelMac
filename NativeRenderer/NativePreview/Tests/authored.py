@@ -324,9 +324,9 @@ def library(root, tracks=range(7)):
 
 
 def saved(path, name=b'EVA', other=b'MAX'):
-    """What the game keeps: every league, course and car is open, and a race has a single lap."""
+    """What the game keeps: every championship, course and car is open."""
     first, words = 0x13B03C, [0] * (0x8500 // 4)
-    values = {0x13B040: int.from_bytes(name, 'little'), 0x13B044: int.from_bytes(other, 'little'), 0x13B054: 2, 0x13B060: 4, 0x13B064: 3, 0x13B078: 2, 0x13B080: 1, 0x13B104: 1}
+    values = {0x13B040: int.from_bytes(name, 'little'), 0x13B044: int.from_bytes(other, 'little'), 0x13B054: 2, 0x13B060: 4, 0x13B064: 3, 0x13B078: 2, 0x13B080: 1, 0x13B0A8: 0x7fff, 0x13B0AC: 0x7fff, 0x13B104: 1}
     for address, value in values.items():
         words[(address - first) // 4] = value
     path.parent.mkdir(parents=True, exist_ok=True)

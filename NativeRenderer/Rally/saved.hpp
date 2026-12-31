@@ -1,9 +1,10 @@
-// Names, settings, best times and leagues: the file CONFIG/CHOICE.DAT of the original.
-// The modes that still belong to the old program read the same file.
+// Names, settings, best times and championships: the file CONFIG/CHOICE.DAT of the original, and what
+// the original did not know in files of their own beside it.
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,13 +20,17 @@ struct BestTime {
     int car = 0;
 };
 
+/// A championship that is not over yet, as numbers. All zeros: there is none.
+using LeagueNotes = std::array<int32_t, 10>;
+
 class Saved {
  public:
-    static constexpr int kLines = 15, kTracks = 7, kDistances = 4, kSetups = 5, kSettings = 8;
-    enum Setting { Transmission, Detail, Laps, Opponents, TwoPlayerOpponents, GhostCar, Damages, Music };
+    static constexpr int kLines = 15, kTracks = 7, kDistances = 4, kSetups = 5, kSettings = 8, kLeagues = 3, kLoudest = 10;
+    enum Setting { Transmission, Detail, Laps, Opponents, TwoPlayerOpponents, GhostCar, Damages };
+    enum Volume { Music, Sounds };
 
-    /// Everything as it is before anybody has played. The times of guests have a file of their own beside
-    /// the one of the original, whose shape never changes.
+    /// Everything as it is before anybody has played. The times of guests and the championships have files of
+    /// their own beside the one of the original, whose shape never changes.
     explicit Saved(int guests = 0);
     /// False if there is no such file, or another one. Then nothing changes.
     bool load(const std::string& path);
@@ -43,12 +48,19 @@ class Saved {
     /// The chosen course, as a place in the menu.
     int32_t& course() { return number(0x13B058); }
     int32_t& league() { return number(0x13B05C); }
-    int leagues_open() const { return std::clamp(int(number(0x13B064)), 0, 3) + 1; }
-    /// Who wins a league gets the next one and another course, and for the last one the fifth car.
+    int leagues_open() const { return std::clamp(int(number(0x13B064)), 0, kLeagues - 1) + 1; }
+    /// Who wins a championship gets the next one. The first one opens all courses, the last one the fifth car.
     void win_league(int league);
+    bool league_won(int league) const { return leagues_[size_t(league)].won != 0; }
+    /// The one that is still going on.
+    LeagueNotes& league_notes(int league) { return leagues_[size_t(league)].notes; }
+    const LeagueNotes& league_notes(int league) const { return leagues_[size_t(league)].notes; }
     int courses_open() const { return std::clamp(int(number(0x13B060)), 0, kTracks - 3) + 3; }
     int32_t& setting(int which) { return number(0x13B074 + 4 * which); }
     int32_t setting(int which) const { return number(0x13B074 + 4 * which); }
+    /// 0: silence ... kLoudest.
+    int volume(Volume which) const { return (number(0x13B0A8 + 4 * which) * kLoudest + kFull / 2) / kFull; }
+    void volume(Volume which, int step) { number(0x13B0A8 + 4 * which) = (std::clamp(step, 0, int(kLoudest)) * kFull + kLoudest / 2) / kLoudest; }
     /// What the page of the best times shows: total or lap, the mode, the distance, the course.
     int32_t& shown(int field) { return number(0x13B094 + 4 * field); }
 
@@ -65,7 +77,7 @@ class Saved {
 
  private:
     // Addresses of the original's memory: the file is a copy of it, number by number.
-    static constexpr int kStart = 0x13B03C, kSize = 0x8500, kName = 0x13B040;
+    static constexpr int kStart = 0x13B03C, kSize = 0x8500, kName = 0x13B040, kFull = 0x7fff;
     static int total_at(Kind kind, int track, int distance) {
         return track < kTracks ? 0x13BA30 + int(kind) * 0x20D0 + track * 0x4B0 + distance * kTable : guest_at(kind, track, distance);
     }
@@ -85,7 +97,12 @@ class Saved {
     int enter(int address, const BestTime& time);
     void repair();
 
+    struct OneLeague {
+        int32_t won;
+        LeagueNotes notes;
+    };
     std::vector<int32_t> block_;
+    std::array<OneLeague, kLeagues> leagues_{};
 };
 
 }  // namespace rally

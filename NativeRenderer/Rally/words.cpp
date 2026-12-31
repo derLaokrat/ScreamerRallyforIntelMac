@@ -17,30 +17,31 @@ const std::map<std::string, std::string>& words() {
         {"Brakes", "Bremsen"}, {"Canada", "Kanada"}, {"Car", "Auto"}, {"Championship", "Meisterschaft"},
         {"Change", "Ändern"}, {"Change setup", "Abstimmung ändern"}, {"Choose", "Wählen"},
         {"Conditions", "Bedingungen"}, {"Congratulations", "Glückwunsch"}, {"Congratulations!", "Glückwunsch!"}, {"Continue", "Weiter"}, {"Damage", "Schäden"},
-        {"Day", "Tag"}, {"Difficulty", "Schwierigkeit"}, {"Dirt", "Erde"}, {"Done", "Fertig"}, {"Drive", "Antrieb"},
+        {"Day", "Tag"}, {"Difficulty", "Schwierigkeit"}, {"Dirt", "Erde"}, {"Distance", "Distanz"}, {"Done", "Fertig"}, {"Drive", "Antrieb"},
+        {"Easy", "Leicht"}, {"Easy championship", "Leichte Meisterschaft"}, {"Easy, medium or hard, with the final in the stadium", "Leicht, mittel oder schwer, mit dem Finale im Stadion"},
         {"Every distance", "Alle Distanzen"}, {"Exit", "Beenden"}, {"Exit Screamer Rally?", "Screamer Rally beenden?"},
-        {"Finish", "Im Ziel"}, {"Fog", "Nebel"}, {"Four leagues, race after race", "Vier Ligen, Rennen für Rennen"},
+        {"Finish", "Im Ziel"}, {"Fog", "Nebel"},
         {"Four-wheel drive", "Allradantrieb"}, {"Free run", "Freies Fahren"}, {"Front suspension", "Federung vorn"},
         {"Front-wheel drive", "Frontantrieb"},
-        {"Gearbox, laps, opponents, sound and high scores", "Getriebe, Runden, Konkurrenz, Musik und Bestzeiten"},
-        {"Ghost car in time attack", "Geisterauto im Zeitfahren"}, {"Gravel", "Schotter"},
-        {"Handling", "Fahrverhalten"},
-        {"High scores", "Bestzeiten"}, {"Italy", "Italien"}, {"Lap time", "Rundenzeit"}, {"Laps", "Runden"}, {"League", "Liga"},
-        {"Leave", "Verlassen"}, {"Leave the league?", "Liga verlassen?"},
+        {"Gearbox, opponents, volume and high scores", "Getriebe, Konkurrenz, Lautstärke und Bestzeiten"},
+        {"Ghost car in time attack", "Geisterauto im Zeitfahren"}, {"Go on with this championship?", "Diese Meisterschaft fortsetzen?"}, {"Gravel", "Schotter"},
+        {"Handling", "Fahrverhalten"}, {"Hard", "Schwer"}, {"Hard championship", "Schwere Meisterschaft"},
+        {"High scores", "Bestzeiten"}, {"Italy", "Italien"}, {"Lap time", "Rundenzeit"}, {"Laps", "Runden"},
         {"Loading", "Lädt"}, {"Main menu", "Hauptmenü"}, {"Manual", "Manuell"},
+        {"Medium", "Mittel"}, {"Medium championship", "Mittlere Meisterschaft"},
         {"Multiplayer opponents", "Konkurrenz zu zweit"}, {"Music", "Musik"}, {"Name", "Name"},
-        {"New record", "Neuer Rekord"}, {"Next race", "Nächstes Rennen"}, {"Night", "Nacht"}, {"No", "Nein"}, {"Off", "Aus"}, {"On", "An"},
-        {"One race against five opponents", "Ein Rennen gegen fünf andere Autos"}, {"Place", "Platz"}, {"Pro", "Schwer"},
-        {"Quit", "Beenden"}, {"Race", "Rennen"}, {"Race again", "Noch einmal"}, {"Replay", "Wiederholung"}, {"Rear suspension", "Federung hinten"},
+        {"New record", "Neuer Rekord"}, {"Next race", "Nächstes Rennen"}, {"Night", "Nacht"}, {"Night or fog", "Nacht oder Nebel"}, {"No", "Nein"}, {"Off", "Aus"}, {"On", "An"},
+        {"One race against five opponents", "Ein Rennen gegen fünf andere Autos"}, {"Open now", "Jetzt offen"}, {"Opponents", "Konkurrenz"}, {"Place", "Platz"}, {"Pro", "Schwer"},
+        {"Quit", "Beenden"}, {"Race again", "Noch einmal"}, {"Races", "Rennen"}, {"Replay", "Wiederholung"}, {"Rear suspension", "Federung hinten"},
         {"Restart", "Neu starten"}, {"Result", "Ergebnis"}, {"Resume", "Weiter"}, {"Rookie", "Leicht"},
         {"Save", "Speichern"}, {"Scroll", "Blättern"}, {"Select", "Bestätigen"}, {"Settings", "Einstellungen"},
-        {"Setup", "Abstimmung"}, {"Show", "Anzeigen"}, {"Snow", "Schnee"}, {"Stadium", "Stadion"},
-        {"Standings", "Zwischenstand"},
+        {"Setup", "Abstimmung"}, {"Show", "Anzeigen"}, {"Snow", "Schnee"}, {"Sounds", "Geräusche"}, {"Stadium", "Stadion"},
+        {"Standings", "Zwischenstand"}, {"Start", "Start"}, {"Start again", "Neu beginnen"},
         {"Starting", "Startet"}, {"Surface", "Untergrund"}, {"Sweden", "Schweden"}, {"Take over", "Übernehmen"},
         {"Time and weather", "Tageszeit/Wetter"}, {"Time attack", "Zeitfahren"}, {"Tire pressure", "Reifendruck"}, {"Tire type", "Reifenart"},
         {"Top speed", "Spitze"}, {"Total time", "Gesamtzeit"}, {"Track", "Strecke"}, {"Transmission", "Getriebe"},
         {"Two cars on a split screen", "Zwei Autos auf geteiltem Bildschirm"}, {"Two players", "Zu zweit"},
-        {"Type", "Tippen"}, {"Yes", "Ja"}, {"Your name", "Dein Name"}, {"asphalt", "Asphalt"}, {"dirt", "Erde"},
+        {"Type", "Tippen"}, {"Won", "Gewonnen"}, {"Yes", "Ja"}, {"Your name", "Dein Name"}, {"asphalt", "Asphalt"}, {"dirt", "Erde"},
         {"grass", "Gras"}, {"gravel", "Schotter"}, {"ice", "Eis"}, {"stone", "Stein"},
     };
     return all;
@@ -61,9 +62,9 @@ std::string counted(const std::string& text) {
     };
     if (number(first) && (rest == "lap" || rest == "laps")) return first + (rest == "lap" ? " Runde" : " Runden");
     if (first == "Custom" && number(rest)) return "Eigene " + rest;
-    if (first == "League" && number(rest)) return "Liga " + rest;
     if (first == "Race" && number(rest)) return "Rennen " + rest;
     if (number(first) && (rest == "pt" || rest == "pts")) return first + " Pkt.";
+    if (number(first) && (rest == "race" || rest == "races")) return first + " Rennen";
     if (text.ends_with(" wins")) return text.substr(0, text.size() - 5) + " gewinnt";
     if (const size_t ahead = text.find(" ahead of "); ahead != std::string::npos) return text.substr(0, ahead) + " vor " + text.substr(ahead + 10);
     if (text.starts_with("Best lap ")) return "Beste Runde " + text.substr(9);

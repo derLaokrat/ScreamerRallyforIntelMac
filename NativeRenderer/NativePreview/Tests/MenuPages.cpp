@@ -41,6 +41,15 @@ int main() {
         const auto page=MenuHud::paint(v,sheet,width,width*.5625f);
         assert(!page.quads.empty() && page.targets.size()>=6);
     }
+    // The chosen volume has an arrow on each side. They lie above the row, which can be clicked as well.
+    v=MenuHud::Values{};v.screen="pause";v.title="Pause";v.selected=1;
+    v.rows={{"Weiter","",false},{"Musik","",false,-1,.3},{"Geräusche","",false,-1,0}};
+    for(float width:{1280.f,1920.f,3840.f}){
+        const auto page=MenuHud::paint(v,sheet,width,width*.5625f);
+        std::string arrows;size_t rows=0,above=0;
+        for(const auto &t:page.targets){if(t.key=="left" || t.key=="right"){if(t.y>.3f*width*.5625f && t.y<.7f*width*.5625f){arrows+=t.key[0];above=rows;}}else if(t.item>=0)rows++;}
+        assert(arrows=="lr" && rows==3 && above==1);
+    }
     for(const char *title:{"Jyväskylä","Unbekannt"}){v=MenuHud::Values{};v.screen="loading";v.title=title;assert(!MenuHud::paint(v,sheet,1920,1080).quads.empty());}
     printf("Menu pages: %d texts cut, all letters whole\n",cut);
 }
