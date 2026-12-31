@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iterator>
 #include <vector>
+#include "RallySight.hpp"
 
 // The plants of a course that brings some with a shape of their own. Close by
 // each of them is drawn as its model. Farther away it is a picture, from the one
@@ -37,19 +38,9 @@ constexpr size_t most=16384;                    // in one look
 constexpr float crossing=.15f;                  // the last part of the way to the edge, where shape and picture take turns
 constexpr float rings[]={5112,12780,29820};     // what stands within 12, 30 and 70 meters comes first, whatever kind it is
 
-// What is in front of an eye. toScreen has four columns of four numbers, for
-// places relative to the eye, as the card gets them.
+// What is in front of an eye (RallySight.hpp).
 inline Seen seen(const std::vector<Plant> &plants,const std::vector<Kind> &kinds,const float (&eye)[3],const float (&toScreen)[16]) {
-    // The four sides of the view, and the plane of the eye.
-    float sides[5][4];
-    for(int n=0;n<4;n++){
-        const float x=toScreen[4*n],y=toScreen[4*n+1],w=toScreen[4*n+3];
-        sides[0][n]=w+x;sides[1][n]=w-x;sides[2][n]=w+y;sides[3][n]=w-y;sides[4][n]=w;
-    }
-    for(auto &side:sides){
-        const float length=std::sqrt(side[0]*side[0]+side[1]*side[1]+side[2]*side[2]);
-        if(length>0)for(float &value:side)value/=length;
-    }
+    const RallySight sight(toScreen);
     struct Found { uint32_t ring,group;float distance;Place place; };
     std::vector<Found> found;
     for(const Plant &p:plants){
@@ -60,9 +51,7 @@ inline Seen seen(const std::vector<Plant> &plants,const std::vector<Kind> &kinds
         if(end>0 && distance>=end)continue;
         if(kind.afar<0 && distance>=edge)continue;
         const float middle=y+.5f*(kind.top+kind.foot)*p.scale,radius=p.scale*std::hypot(kind.half,.5f*(kind.top-kind.foot));
-        bool outside=false;
-        for(const auto &side:sides)outside|=side[0]*x+side[1]*middle+side[2]*z+side[3]<-radius;
-        if(outside)continue;
+        if(!sight.sees(x,middle,z,radius))continue;
         const float shape=kind.crowd?0:std::clamp((edge-distance)/(crossing*edge),0.f,1.f);
         const auto ring=(uint32_t)(std::upper_bound(std::begin(rings),std::end(rings),distance)-rings);
         const Place here={p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,shape};

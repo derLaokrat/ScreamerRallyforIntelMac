@@ -31,7 +31,7 @@ struct CarInfo {
 inline constexpr std::array<CarInfo, 5> kCarList{{{"Motrail", 180, "Four-wheel drive"}, {"Skendell", 177, "Four-wheel drive"},
                                                   {"Kino", 182, "Front-wheel drive"}, {"Sonell", 185, "Front-wheel drive"},
                                                   {"Shield", 193, "Four-wheel drive"}}};
-/// The distances. A race over a single lap is only for tests.
+/// The distances. A race over a single lap is for long courses, and for tests.
 inline constexpr const char* kLapWords[] = {"1 lap", "3 laps", "5 laps", "10 laps"};
 inline constexpr int kLapCounts[] = {1, 3, 5, 10};
 
@@ -109,7 +109,7 @@ class Menus {
     Wish press_duel(Key key);
     /// Asks for a name: 0 for the usual one, 1 and 2 before a duel.
     void ask_name(int whose);
-    Wish race_wish() const { return {Wish::Race, league_ ? league_->laps() : free_run() ? 0 : kLapCounts[saved_.setting(Saved::Laps)]}; }
+    Wish race_wish() const { return {Wish::Race, league_ ? league_laps() : free_run() ? 0 : kLapCounts[laps_ + shortest()]}; }
     Setup setup() const;
     /// What somebody has chosen in the dialog, once he has. Escape closes it.
     std::optional<int> answered(Key key);
@@ -129,8 +129,16 @@ class Menus {
     /// The page of the distances: three, and against the clock there may be no end at all.
     int distances() const { return race_ == Kind::TimeAttack ? 4 : 3; }
     bool free_run() const { return race_ == Kind::TimeAttack && laps_ == 3; }
+    /// The first of them.
+    static int shortest(const TrackInfo& course) { return course.is_long() ? 0 : 1; }
+    int shortest() const { return race_ == Kind::League ? 1 : shortest(place(saved_.course())); }
     /// What a race over this distance is called.
-    std::string distance_name(int row) const { return row == 3 ? "Free run" : kLapWords[row + 1]; }
+    std::string distance_name(int row) const { return row == 3 ? "Free run" : kLapWords[row + shortest()]; }
+    /// Of the next race of the league.
+    int league_laps() const {
+        const int laps = league_->laps();
+        return !course(track()).is_long() ? laps : laps > 5 ? 5 : laps > 3 ? 3 : 1;          // the next shorter distance
+    }
     std::vector<MenuHud::Fact> best_times(Kind kind, int track, int distance) const;
     int setups() const { return race_ != Kind::Arcade && saved_.car() < 4 ? Saved::kSetups : 1; }
     /// Which race of the championship this is, or how many it has.

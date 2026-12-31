@@ -13,6 +13,9 @@ struct TrackInfo {
     int number;                        // in the game
     const char* surface;
     int difficulty;                    // 1 ... 3
+    int way = 0, climb = 0;            // metres of a lap, and from its lowest point to its highest one, where that is worth telling
+    /// On a course like this a single lap is a race.
+    bool is_long() const { return way > 5000; }
 };
 /// Ours, in the order of the menus.
 inline constexpr std::array<TrackInfo, 7> kTrackList{{{"China", 2, "Dirt, gravel, stone", 1}, {"Canada", 3, "Dirt, asphalt, grass", 3},
@@ -39,10 +42,11 @@ struct Guest {
     int like = 0;                      // the one of ours that has the same sky, music and tyres
     int difficulty = 1;
     std::string name, surface, origin;
-    TrackInfo info() const { return {name.c_str(), number, surface.c_str(), difficulty}; }
+    int way = 0, climb = 0;            // see TrackInfo
+    TrackInfo info() const { return {name.c_str(), number, surface.c_str(), difficulty, way, climb}; }
 };
 /// Those that the library lists in guests.txt: a line for each, with tabs between number, like, difficulty,
-/// name, surface and origin. Without that file there are none.
+/// name, surface, origin, and if one likes the way and the climb. Without that file there are none.
 std::vector<Guest> guests_in(const std::string& library);
 
 }  // namespace rally

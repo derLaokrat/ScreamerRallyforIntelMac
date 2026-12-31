@@ -27,7 +27,7 @@ enum : uint32_t {
 static uint32_t carSurface(const Batch &b,int car) {return (b.reflects || b.overReflection?ReflectiveSurface:0u)|uint32_t(car+1);}
 
 struct Pipelines {
-    id<MTLRenderPipelineState> depthOnly,scenery,surface,land,tree,back,stand,plant,farPlant;  // of a course
+    id<MTLRenderPipelineState> depthOnly,scenery,surface,edge,land,tree,back,stand,plant,farPlant,terrainDepth,terrain;   // of a course
     id<MTLRenderPipelineState> car,rim,tire,glass,sky,backdrop,sight;           // on it and behind it
     std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
     id<MTLRenderPipelineState> clouds,haze,clods,rain,resolve,page,window,letters,present;       // over the finished view
@@ -82,10 +82,12 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
         return v;
     };
     // ---- a course
-    for(auto [state,name]:{std::pair(&p.scenery,@"pictureFragment"),std::pair(&p.surface,@"rallySurfaceFragment"),std::pair(&p.land,@"rallyLandFragment"),std::pair(&p.tree,@"rallyTreeFragment"),std::pair(&p.back,@"rallyBackFragment"),std::pair(&p.stand,@"rallyStandFragment")}){
+    for(auto [state,name]:{std::pair(&p.scenery,@"pictureFragment"),std::pair(&p.surface,@"rallySurfaceFragment"),std::pair(&p.edge,@"rallyEdgeFragment"),std::pair(&p.land,@"rallyLandFragment"),std::pair(&p.tree,@"rallyTreeFragment"),std::pair(&p.back,@"rallyBackFragment"),std::pair(&p.stand,@"rallyStandFragment")}){
         auto d=start(@"courseVertex",name,true);d.vertexDescriptor=corners(false);*state=finish(d);
     }
     {auto d=start(@"courseVertex",nil,true);d.vertexDescriptor=corners(false);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.depthOnly=finish(d);}
+    {auto d=start(@"rallyTerrainVertex",nil,true);d.colorAttachments[0].writeMask=MTLColorWriteMaskNone;p.terrainDepth=finish(d);}
+    p.terrain=finish(start(@"rallyTerrainVertex",@"rallyTerrainFragment",true));
     p.plant=finish(start(@"rallyPlantVertex",@"rallyPlantFragment",true));
     p.farPlant=finish(start(@"rallyFarPlantVertex",@"rallyFarPlantFragment",true));
     // ---- cars
@@ -362,15 +364,35 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
             brush.use(pipes.stand);thing.extra.x=(float)(look.clock/12);    // a flash lasts a moment
         }else if(b.grain>=0){
             const auto &grain=course->grains[(size_t)b.grain];
-            brush.use(b.land?pipes.land:pipes.surface);
+            brush.use(b.land?pipes.land:b.edge?pipes.edge:pipes.surface);
             [brush.e setFragmentTexture:grain.one atIndex:1];[brush.e setFragmentTexture:grain.two atIndex:2];
             [brush.e setFragmentTexture:b.land?sky.painting?:white:grain.above?:white atIndex:3];
             if(!b.land)[brush.e setFragmentTexture:sky.painting?:white atIndex:4];      // a wet road mirrors it
             [brush.e setFragmentSamplerState:pipes.tiles atIndex:1];
             [brush.e setFragmentBytes:&grain.look length:sizeof(grain.look) atIndex:4];
         }else brush.use(b.across?pipes.tree:pipes.scenery);
-        brush.sample(b.stand?pipes.smooth:b.tiled?pipes.tiles:b.alphaTest?pipes.clamped:pipes.smooth);
+        brush.sample(b.stand?pipes.smooth:b.tiled?pipes.tiles:b.alphaTest && !b.edge?pipes.clamped:pipes.smooth);
         place(thing);triangles(b,course->indices);
+    };
+    // ---- land made of matters (RallyTerrain.inc)
+    auto drawTerrain=[&](bool depthOnly){
+        if(!course->terrain)return;
+        const Terrain &land=*course->terrain;
+        float toScreen[16];memcpy(toScreen,&view.toScreen,sizeof(toScreen));
+        const RallySight sight(toScreen);
+        brush.use(depthOnly?pipes.terrainDepth:pipes.terrain);brush.sides(false);brush.nearest(!eye.beside);brush.test(pipes.solid,CourseSurface);
+        [brush.e setVertexBuffer:land.corners offset:0 atIndex:0];brush.vertices=nil;
+        if(!depthOnly){
+            brush.sample(pipes.tiles);
+            [brush.e setFragmentTexture:land.matters atIndex:0];[brush.e setFragmentTexture:land.noise atIndex:1];
+            [brush.e setFragmentBytes:&land.look length:sizeof(land.look) atIndex:4];
+        }
+        for(const auto &patch:land.patches){
+            const float3 from=patch.middle-eye.place;
+            if(!sight.sees(from.x,from.y,from.z,patch.reach))continue;
+            [brush.e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:patch.count indexType:MTLIndexTypeUInt32 indexBuffer:land.indices indexBufferOffset:(NSUInteger)patch.first*4];
+            result.draws++;
+        }
     };
     // From twenty-five meters on, the inside of what stands there closes its open back,
     // a little behind the wall that may stand in the same place, with its own picture.
@@ -476,8 +498,10 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         // The depth of everything solid first, and the plants before it, from the closest
         // on. Then what one sees of the course gets its grain, each pixel once.
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,true);
+        drawTerrain(true);
         drawPlants();
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,false);
+        drawTerrain(false);
         for(const auto &b:course->batches)if(b.open)drawBack(b);
         for(const auto &b:course->batches)if(b.alphaTest)drawCourse(b,false);
         // What is left is the sky.

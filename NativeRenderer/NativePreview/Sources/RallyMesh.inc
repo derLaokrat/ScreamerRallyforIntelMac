@@ -20,6 +20,7 @@ struct Batch {
     float3 center={0,0,0};
     // ---- of a course
     bool land=false;                            // beyond the verges
+    bool edge=false;                            // a road that ends in the ground beside it, with bays and crumbs
     bool across=false;                          // a cut-out with another one across it, like the two pictures of a tree
     bool open=false;                            // walls, roofs and rocks, which have no back
     bool groundDetail=false;                    // a road or a meadow
@@ -183,16 +184,10 @@ static NSString *pictureDigest(id about) {
     return [digest isKindOfClass:NSString.class] && digest.length==64 && [digest rangeOfCharacterFromSet:others].location==NSNotFound?digest:nil;
 }
 
-// Sheets of the app, cut into pictures of one size: all rows of the first sheet, then those of the next. One texture holds them all.
-static id<MTLTexture> pictureStack(NSArray<NSString *> *names,NSUInteger across,NSUInteger down,id<MTLCommandQueue> queue,MTKTextureLoader *loader) {
-    NSString *folder=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyArt"];
-    NSMutableArray<id<MTLTexture>> *sheets=[NSMutableArray array];
-    for(NSString *name in names){
-        id<MTLTexture> sheet=pictureFile([folder stringByAppendingPathComponent:name],loader);
-        if(!sheet || sheet.width%across || sheet.height%down || sheet.width!=(sheets.firstObject?:sheet).width || sheet.height!=(sheets.firstObject?:sheet).height)
-            throw std::runtime_error([[NSString stringWithFormat:@"Cannot use the picture %@",name] UTF8String]);
-        [sheets addObject:sheet];
-    }
+// Sheets, cut into pictures of one size: all rows of the first sheet, then those of the next. One texture holds them all.
+static id<MTLTexture> stackOf(NSArray<id<MTLTexture>> *sheets,NSUInteger across,NSUInteger down,id<MTLCommandQueue> queue) {
+    for(id<MTLTexture> sheet in sheets)if(sheet.width%across || sheet.height%down || sheet.width!=sheets[0].width || sheet.height!=sheets[0].height || sheet.pixelFormat!=sheets[0].pixelFormat)
+        throw std::runtime_error("Sheets of pictures that do not fit together");
     const NSUInteger width=sheets[0].width/across,height=sheets[0].height/down,each=across*down;
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:sheets[0].pixelFormat width:width height:height mipmapped:YES];
     d.textureType=MTLTextureType2DArray;d.arrayLength=each*sheets.count;d.storageMode=MTLStorageModePrivate;
@@ -207,6 +202,16 @@ static id<MTLTexture> pictureStack(NSArray<NSString *> *names,NSUInteger across,
     [copy endEncoding];[command commit];[command waitUntilCompleted];
     if(command.status!=MTLCommandBufferStatusCompleted)throw std::runtime_error("Pictures did not find their places");
     return stack;
+}
+// The same with sheets of the app.
+static id<MTLTexture> pictureStack(NSArray<NSString *> *names,NSUInteger across,NSUInteger down,id<MTLCommandQueue> queue,MTKTextureLoader *loader) {
+    NSMutableArray<id<MTLTexture>> *sheets=[NSMutableArray array];
+    for(NSString *name in names){
+        id<MTLTexture> sheet=pictureFile([[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyArt"] stringByAppendingPathComponent:name],loader);
+        if(!sheet)throw std::runtime_error([[NSString stringWithFormat:@"Cannot use the picture %@",name] UTF8String]);
+        [sheets addObject:sheet];
+    }
+    return stackOf(sheets,across,down,queue);
 }
 
 // Paintings and grains of the app. A course needs the same ones again after

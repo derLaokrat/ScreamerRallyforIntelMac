@@ -10,6 +10,7 @@ struct ConditionsUniforms {
     float4 nightTable[16];
     float4 fogTable[16];
     float4 rain;                // how wet the ground is, 1 while it rains, seconds for what moves in it
+    float4 air;                 // the color of the air by day, and how much of it lies over a unit. On most courses none
 };
 // The same for everything in one view.
 struct View {
@@ -93,13 +94,13 @@ float originalFogAmount(float depth, constant float4 *table) {
     float wb=exp2(3.0+float(b/4u))/float(8u-b%4u);
     return mix(table[a/4u][a%4u],table[b/4u][b%4u],saturate((w-wa)/(wb-wa)));
 }
-constant float3 rainLight=float3(.68f,.71f,.74f),rainFar=float3(.627f,.651f,.675f);
+constant float3 rainLight=float3(.72f,.725f,.735f),rainFar=float3(.627f,.651f,.675f);
 float3 conditionsWorldRGB(float3 color, float viewDepth, constant ConditionsUniforms &conditions) {
     float night=saturate(conditions.weights.x),fog=saturate(conditions.weights.y),haze=saturate(conditions.weights.z);
+    if(conditions.air.w>0.f)color=mix(color,conditions.air.rgb,1.f-exp(-viewDepth*conditions.air.w));
     if(conditions.rain.y>0){
-        // Under the clouds the light is weak and has little color. Far away there is nothing but rain.
-        color=mix(float3(dot(color,float3(.30f,.59f,.11f))),color,.58f)*rainLight;
-        return mix(color,rainFar,.90f*(1.f-exp(-viewDepth/190000.f)));
+        // Under the clouds the light is weak, but the land keeps its colors. Only far away the rain hides them.
+        return mix(color*rainLight,rainFar,.80f*(1.f-exp(-viewDepth/300000.f)));
     }
     if(night<=0 && fog<=0 && haze<=0)return color;
     if(haze>0)color=mix(color,float3(.243f,.259f,.282f),haze*(1.f-exp(-viewDepth/60000.f)));
@@ -677,11 +678,9 @@ static float3 rallyWet(float3 rgb,float3 place,float3 toward,float3 n,float dept
     const float3 mirrored=sky.painting.z>0.f?rallySky(painting,sky,reflect(toward,up),mix(.09f,.012f,water)):rainFar;
     return mix(rgb*(1.f-wet*mix(.16f+.18f*gloss,.50f,water)),mirrored/rainLight,shine);
 }
-fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],
-        texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
-        texture2d<float> above [[texture(3)]],texture2d<float> painting [[texture(4)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
-        constant Shades &shades [[buffer(3)]],constant RallySurface &s [[buffer(4)]],constant RallySky &sky [[buffer(6)]]) {
-    const float3 albedo=base.sample(picture,v.uv).rgb,place=v.relativeWorld+view.eye.xyz,toward=normalize(v.relativeWorld);
+static float4 rallySurface(float3 albedo,VertexOut v,constant View &view,texture2d<float> one,texture2d<float> two,texture2d<float> above,
+        texture2d<float> painting,sampler tile,constant Shades &shades,constant RallySurface &s,constant RallySky &sky) {
+    const float3 place=v.relativeWorld+view.eye.xyz,toward=normalize(v.relativeWorld);
     const float3 right=dfdx(v.relativeWorld),below=dfdy(v.relativeWorld);
     float3 n=cross(right,below);
     n=dot(n,n)>0.f?normalize(n):float3(0.f,1.f,0.f);
@@ -691,6 +690,22 @@ fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant View &vie
     if(view.conditions.rain.x>0.f)rgb=rallyWet(rgb,place,toward,n,v.viewDepth,s.rules.w*(1.f-rallyCover(albedo,s)),view.conditions.rain.x,view.conditions.rain.z,painting,sky);
     if(abs(n.y)>.62f)rgb*=carShade(place,shades);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
+}
+fragment float4 rallySurfaceFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],
+        texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
+        texture2d<float> above [[texture(3)]],texture2d<float> painting [[texture(4)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
+        constant Shades &shades [[buffer(3)]],constant RallySurface &s [[buffer(4)]],constant RallySky &sky [[buffer(6)]]) {
+    return rallySurface(base.sample(picture,v.uv).rgb,v,view,one,two,above,painting,tile,shades,s,sky);
+}
+// Where a road ends in the ground beside it, or in another road. Its corners say how much of it is there, and
+// its picture brings a noise as opacity: both together make an edge with bays and crumbs.
+fragment float4 rallyEdgeFragment(VertexOut v [[stage_in]],constant View &view [[buffer(1)]],
+        texture2d<float> base [[texture(0)]],texture2d<float> one [[texture(1)]],texture2d<float> two [[texture(2)]],
+        texture2d<float> above [[texture(3)]],texture2d<float> painting [[texture(4)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
+        constant Shades &shades [[buffer(3)]],constant RallySurface &s [[buffer(4)]],constant RallySky &sky [[buffer(6)]]) {
+    const float4 picked=base.sample(picture,v.uv);
+    if(v.color.a+.7f*(picked.a-.5f)<.5f)discard_fragment();
+    return rallySurface(picked.rgb,v,view,one,two,above,painting,tile,shades,s,sky);
 }
 // The land beyond the verges (course_files.py). Its vertices bring their normal
 // as a color, and how much of the land there is: at its rim it becomes the painting.
@@ -707,6 +722,99 @@ fragment float4 rallyLandFragment(VertexOut v [[stage_in]],constant View &view [
         color=mix(conditionsSkyRGB(rallySky(painting,sky,toward,pixel),view.conditions),color,smoothstep(0.f,1.f,v.color.a));
     }
     return float4(color,1.f);
+}
+
+// ---- land made of matters (RallyTerrain.inc) ---------------------------------
+// Meadows, the floor of a wood, scree, rock and snow, each of them one picture that
+// repeats. The corners of the land say how much there is of each and how much light
+// reaches them, and a noise of the world decides where one ends and the next begins.
+struct TerrainCorner { packed_float3 place;uint normal,cover,light; };
+struct Terrain {
+    float4 sizes[2];            // tiles per unit: meadow, high meadow, wood, scree; rock, snow, the noise from near and from afar
+    float4 edges[4];            // for wood, scree, rock and snow: what the small, the middle and the wide noise move, and the most there is of it
+    float4 tints[4];            // colors of the sunlight and of the sky; how much the noises vary the light of a meadow; -
+};
+struct TerrainOut {
+    float4 position [[position,invariant]];
+    float3 relativeWorld,normal;
+    float4 cover;               // wood, scree, rock, snow. Half of the ground is under it at .5
+    float4 light;               // from the sun, from the sky; how high a meadow lies; -
+    float viewDepth;
+};
+vertex TerrainOut rallyTerrainVertex(uint id [[vertex_id]],const device TerrainCorner *corners [[buffer(0)]],constant View &view [[buffer(1)]]) {
+    const device TerrainCorner &corner=corners[id];
+    TerrainOut o;
+    o.relativeWorld=float3(corner.place)-view.eye.xyz;
+    o.position=view.toScreen*float4(o.relativeWorld,1.f);
+    o.viewDepth=o.position.w;
+    o.normal=unpack_snorm4x8_to_float(corner.normal).xyz;
+    o.cover=unpack_unorm4x8_to_float(corner.cover);
+    o.light=unpack_unorm4x8_to_float(corner.light);
+    return o;
+}
+// A place on a surface, and the steps from one pixel to the next.
+struct TerrainSpot { float2 at,dx,dy; };
+static float3 matterAt(texture2d_array<float> matters,sampler tile,uint which,TerrainSpot p,float size) {
+    return matters.sample(tile,p.at*size,which,gradient2d(p.dx*size,p.dy*size)).rgb;
+}
+// The same ground in a second, larger size and turned a little: nobody sees that it repeats.
+static float3 matterOn(texture2d_array<float> matters,sampler tile,uint which,TerrainSpot p,float size) {
+    TerrainSpot q;const float2 a=float2(.957f,.290f)*.137f,b=float2(-.290f,.957f)*.137f;
+    q.at=float2(dot(p.at,a),dot(p.at,b));q.dx=float2(dot(p.dx,a),dot(p.dx,b));q.dy=float2(dot(p.dy,a),dot(p.dy,b));
+    return .62f*matterAt(matters,tile,which,p,size)+.38f*matterAt(matters,tile,which,q,size);
+}
+static float terrainNoise(texture2d<float> noise,sampler tile,TerrainSpot p,float size,float2 aside) {
+    return noise.sample(tile,p.at*size+aside,gradient2d(p.dx*size,p.dy*size)).r*8.f-4.f;          // its mean is 0, and its spread 1
+}
+static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,float4 cover,float4 light,float every,
+        texture2d_array<float> matters,texture2d<float> noise,sampler tile,constant Terrain &land) {
+    const float3 n=normalize(normal);
+    TerrainSpot top;top.at=place.xz;top.dx=right.xz;top.dy=below.xz;
+    const float small=terrainNoise(noise,tile,top,land.sizes[1].z,float2(.7f,.1f)),middle=terrainNoise(noise,tile,top,land.sizes[1].z*.135f,float2(.3f,.6f)),
+        wide=terrainNoise(noise,tile,top,land.sizes[1].w,float2(0.f,0.f));
+    // How much of each cover lies here. Each one hides what came before it.
+    float4 share;
+    for(int k=0;k<4;k++)share[k]=land.edges[k].w*smoothstep(.25f,.75f,cover[k]+dot(land.edges[k].xyz,float3(small,middle,wide)));
+    const float open=(1.f-share.z)*(1.f-share.w),high=smoothstep(.25f,.75f,light.z+.09f*middle+.06f*wide);
+    float3 color=0.f;
+    if(open>.004f){
+        float3 ground=0.f;
+        if(share.x<.99f || share.y<.99f){
+            if(high<.99f)ground+=(1.f-high)*matterOn(matters,tile,0,top,land.sizes[0].x);
+            if(high>.01f)ground+=high*matterOn(matters,tile,1,top,land.sizes[0].y);
+            ground*=1.f+land.tints[2].x*small+land.tints[2].y*middle+land.tints[2].z*wide;
+        }
+        if(share.x>.01f)ground=mix(ground,matterOn(matters,tile,2,top,land.sizes[0].z),share.x);
+        if(share.y>.01f)ground=mix(ground,matterOn(matters,tile,3,top,land.sizes[0].w),share.y);
+        color+=open*ground;
+    }
+    if(share.z>.004f && share.w<.996f){
+        // Rock is seen from the side, in three sizes, along the nearer axis of the map or between both.
+        const float2 facing=n.xz*n.xz,much=saturate((facing/max(facing.x+facing.y,1e-6f)-.5f)*3.f+.5f);
+        float3 rock=0.f;
+        for(int k=0;k<2;k++){
+            const float part=k?much.y:much.x;
+            if(part<.01f)continue;
+            TerrainSpot side;
+            side.at=float2(k?place.x:place.z,-place.y);side.dx=float2(k?right.x:right.z,-right.y);side.dy=float2(k?below.x:below.z,-below.y);
+            const float size=land.sizes[1].x;
+            rock+=part*(.40f*matterAt(matters,tile,4,side,size)+.34f*matterAt(matters,tile,4,side,size*.164f)+.26f*matterAt(matters,tile,4,side,size*.027f));
+        }
+        color+=share.z*(1.f-share.w)*rock*(1.f+.09f*middle+.07f*wide);
+    }
+    if(share.w>.004f)color+=share.w*matterOn(matters,tile,5,top,land.sizes[1].y)*(1.f-.26f*light.x);
+    // At night, in fog and in the rain the light comes from everywhere.
+    const float sun=mix(light.x,.45f,.6f*every);
+    return color*(sun*land.tints[0].rgb+light.y*land.tints[1].rgb);
+}
+fragment float4 rallyTerrainFragment(TerrainOut v [[stage_in]],constant View &view [[buffer(1)]],
+        texture2d_array<float> matters [[texture(0)]],texture2d<float> noise [[texture(1)]],sampler tile [[sampler(0)]],
+        constant Shades &shades [[buffer(3)]],constant Terrain &land [[buffer(4)]]) {
+    const float3 place=v.relativeWorld+view.eye.xyz;
+    float3 rgb=rallyLandOf(place,dfdx(v.relativeWorld),dfdy(v.relativeWorld),v.normal,v.cover,v.light,everywhere(view.conditions),matters,noise,tile,land);
+    rgb*=1.f-.20f*view.conditions.rain.x;
+    if(v.viewDepth<16000.f)rgb*=carShade(place,shades);
+    return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
 }
 
 // ---- plants with a shape of their own (RallyPlants.hpp) ---------------------

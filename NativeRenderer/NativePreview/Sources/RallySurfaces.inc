@@ -80,7 +80,7 @@ static std::vector<RallyGrain> rallyGrains(int track,NSArray *pictures,std::vect
     if(!two)return grains;
     std::map<std::pair<bool,Stuff>,int> numbers;
     for(auto &b:batches){
-        if(b.blend || b.alphaTest || b.reflects || b.texture<0 || (NSUInteger)b.texture>=pictures.count)continue;
+        if(b.blend || (b.alphaTest && !b.edge) || b.reflects || b.texture<0 || (NSUInteger)b.texture>=pictures.count)continue;
         // The land is bare earth or rock below its plants. In the desert and in the stadium nothing grows.
         static const Stuff lands[]={Stuff::Rock,Stuff::Rock,Stuff::Rock,Stuff::Rock,Stuff::Dirt,Stuff::Sand,Stuff::Dirt};
         const Stuff stuff=b.land?lands[track]:rallyStuff(track,pictures[(NSUInteger)b.texture],b.groundDetail);
@@ -121,8 +121,8 @@ static std::future<RallyGround::Map> rallyGroundMap(const std::vector<RallyGrain
 }
 
 // And what the camera behind a car must not dive into: everything solid.
-static std::future<RallyArm::Ground> cameraGround(const std::vector<Batch> &batches,const Vertex *vertices,const uint32_t *indices,const std::vector<float3> &line) {
-    std::vector<RallyGround::Triangle> solid,land;std::vector<RallyGround::Corner> road;
+static std::future<RallyArm::Ground> cameraGround(const std::vector<Batch> &batches,const Vertex *vertices,const uint32_t *indices,const std::vector<float3> &line,std::vector<RallyGround::Triangle> solid) {
+    std::vector<RallyGround::Triangle> land;std::vector<RallyGround::Corner> road;
     for(const float3 &point:line)road.push_back({point.x,point.y,point.z});
     for(const auto &b:batches){
         if(b.blend || b.alphaTest || !b.placements.empty())continue;

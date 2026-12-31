@@ -379,7 +379,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
             l.eye=eyeOf(camera,(float)(viewport.width/viewport.height),mirror);l.eye.beside=mode==1;
             l.viewport=viewport;l.course=l.around=course;l.light=light;l.clock=now.animationClock;
             l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.rooms=&s.rooms;l.haze=s.haze;
-            l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1,moment.wet,l.moment);
+            l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1,moment.wet,l.moment,course->air);
             const size_t second=!mirror && viewport.originY==0?0:1;
             l.speed=second?speed(a.rear,b.rear):speed(a.main,b.main);l.rain=s.shelter[second];
             l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
@@ -483,7 +483,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         l.eye=eyeOf(flightCamera(*course,s.flight),window.width/window.height);l.viewport={0,0,window.width,window.height,0,1};
         l.course=course;l.rooms=&s.rooms;l.light=(Light)page.light;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
         l.moment=s.flightAt;l.speed=-(float)(38*256)*(float3){l.eye.turn.columns[0].z,l.eye.turn.columns[1].z,l.eye.turn.columns[2].z};
-        l.conditions=Conditions::makeUniforms(l.light,course->track==stadium,false,l.light==Light::Rain?1:0,l.moment);
+        l.conditions=Conditions::makeUniforms(l.light,course->track==stadium,false,l.light==Light::Rain?1:0,l.moment,course->air);
         s.looks[0]=drawLook(l,s.pipes,command,s.view,s.depth,s.white);
     }
 

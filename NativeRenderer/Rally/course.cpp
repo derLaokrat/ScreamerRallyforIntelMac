@@ -2,6 +2,7 @@
 #include "course.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -143,9 +144,9 @@ bool Course::Face::holds(Spot p, int a, int b, int c) const {
 }
 
 const Course::Tile* Course::tile(Spot place, int columns, int rows) const {
-    const int column = ((place.x + kOrigin) >> kTileBits) + columns, row = ((place.z + kOrigin) >> kTileBits) + rows;
-    if (column < 0 || row < 0 || column >= kTiles || row >= kTiles) return nullptr;
-    const int32_t index = grid_[row * kTiles + column];
+    const int column = (place.x >> kTileBits) + across_ / 2 + columns, row = (place.z >> kTileBits) + across_ / 2 + rows;
+    if (column < 0 || row < 0 || column >= across_ || row >= across_) return nullptr;
+    const int32_t index = grid_[row * across_ + column];
     return index < 0 ? nullptr : &tiles_[index];
 }
 
@@ -328,7 +329,8 @@ std::unique_ptr<Course> Course::load(const std::string& path) {
     course->line_ = Line(in.list<Bend>(), start.empty() ? Vec3{} : start[0]);
     course->notes_ = in.list<Note>();
     course->stands_ = in.list<Stand>();
-    if (!in.good() || course->grid_.size() != size_t(kTiles) * kTiles || course->line_.size() < 2 ||
+    course->across_ = int(std::lround(std::sqrt(double(course->grid_.size()))));
+    if (!in.good() || course->across_ < 2 || course->across_ % 2 || size_t(course->across_) * size_t(course->across_) != course->grid_.size() || course->line_.size() < 2 ||
         course->best_pressure_.size() != 3 || course->notes_.empty() || course->stands_.empty())
         return nullptr;
     // The co-driver takes his notes in their order and waits for the car to come near the next one.

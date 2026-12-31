@@ -36,6 +36,8 @@ struct Course {
     std::vector<RallyGrain> grains;
     std::vector<RallyPlants::Plant> plants;                     // of a guest that has some with a shape of their own
     std::vector<RallyPlants::Kind> plantKinds;
+    std::shared_ptr<const Terrain> terrain;                     // of a guest whose land is made of matters
+    float4 air={0,0,0,0};                                       // in a wide land one sees it by day: its color, and how much of it lies over a unit
     std::array<Sky,skyCount> skies;                             // the last one only where it rains
     std::array<std::vector<id<MTLTexture>>,2> surroundings;     // what paint and windows reflect: outdoors first, then lamps and tunnels
     std::map<std::string,std::shared_ptr<Model>> effects;       // what else moves, by the names of the game
@@ -168,25 +170,32 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     if(![pictures isKindOfClass:NSArray.class])throw std::runtime_error("A course without pictures");
     for(NSDictionary *j in about[@"batches"]){
         Batch b=batchFromJSON(j,mesh,pictures.count);
-        b.land=[j[@"land"] isEqual:@YES];b.across=[j[@"across"] isEqual:@YES] && b.alphaTest>0 && b.texture>=0;
+        b.land=[j[@"land"] isEqual:@YES];b.across=[j[@"across"] isEqual:@YES] && b.alphaTest>0 && b.texture>=0;b.edge=[j[@"edge"] isEqual:@YES] && b.alphaTest>0 && b.texture>=0;
         b.placements=placementFrames(j[@"transform_frames"]);
         const auto [level,total]=levelShare(b,mesh);
         const bool ground=b.placements.empty() && level>.5*total;
         b.open=!ground && !b.land && !b.doubleSided && !b.blend && b.alphaTest==0 && b.placements.empty();
-        b.groundDetail=ground && !b.land && !b.alphaTest && b.texture>=0 && b.count>=24 && level>=8e6;
+        b.groundDetail=ground && !b.land && (!b.alphaTest || b.edge) && b.texture>=0 && b.count>=24 && level>=8e6;
         course->triangles+=b.count/3;
         course->batches.push_back(std::move(b));
     }
     if(course->batches.empty())throw std::runtime_error("An empty course");
     readPlants(*course,about[@"plants"],folder,mesh,pictures.count);
     for(NSArray *point in about[@"line"])course->line.push_back(vector3(point));
+    std::vector<RallyGround::Triangle> hills;
+    course->terrain=loadTerrain(about[@"terrain"],folder,course->line,hills,queue,loader);
+    if(course->terrain)for(const auto &patch:course->terrain->patches)course->triangles+=patch.count/3;
+    if(NSArray *air=about[@"course"][@"air"]){                  // three colors, and after how many units a third of a view is left
+        if(![air isKindOfClass:NSArray.class] || air.count!=4 || [air[3] floatValue]<1000)throw std::runtime_error("Invalid air");
+        course->air=(float4){[air[0] floatValue],[air[1] floatValue],[air[2] floatValue],1/[air[3] floatValue]};
+    }
     course->middle=(mesh.low+mesh.high)*.5f;course->reach=std::max(simd_length(mesh.high-mesh.low)*.5f,1.f);
     std::vector<Batch> hall;
     if(track==stadium)hall=joinHall(mesh,pictures.count);
     course->vertices=meshBuffer(mesh.vertices,device);course->indices=meshBuffer(mesh.indices,device);
     course->grains=rallyGrains(like,pictures,course->batches,loader);
     auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data(),course->line,plantShades(*course));
-    auto solid=cameraGround(course->batches,mesh.vertices.data(),mesh.indices.data(),course->line);
+    auto solid=cameraGround(course->batches,mesh.vertices.data(),mesh.indices.data(),course->line,std::move(hills));
     auto layers=surfaceLayers(course->batches,mesh);
 
     // ---- pictures: those of the library, enlarged where there is a pack, and refined

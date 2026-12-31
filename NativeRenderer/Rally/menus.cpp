@@ -41,6 +41,7 @@ const std::vector<Choice>& choices() {
 /// What stands below them on the page of the settings.
 enum OtherRow { kMusicRow, kSoundsRow, kNameRow, kScoresRow, kOtherRows };
 
+constexpr int kNoEnd = -1;                       // a distance without a time
 constexpr const char* kLevelNames[] = {"Pro", "Normal", "Rookie"};             // by their numbers
 constexpr const char* kSetupNames[] = {"Standard", "Custom 1", "Custom 2", "Custom 3", "Custom 4"};
 /// What a setup consists of, in the order of the page, with the place of its value.
@@ -108,7 +109,7 @@ TrackInfo Menus::course(int number) const {
 std::vector<MenuHud::Fact> Menus::best_times(Kind kind, int track, int distance) const {
     const auto fact = [](const std::string& label, const BestTime& time) { return MenuHud::Fact{label, clock_text(time.seconds), time.name, 0, -1}; };
     const auto lap = fact(say("Best lap"), saved_.laps(kind, track).front());
-    if (distance == 0) return {lap};               // no end, no time
+    if (distance == kNoEnd) return {lap};
     return {fact(say("Best time") + ", " + say(kLapWords[distance]), saved_.totals(kind, track, distance).front()), lap};
 }
 
@@ -215,8 +216,9 @@ Values Menus::settings_page() const {
 }
 
 Values Menus::scores_page() const {
-    const int lap = saved_.shown(0), mode = saved_.shown(1), distance = std::max(int(saved_.shown(2)), 1), place = saved_.shown(3);
+    const int lap = saved_.shown(0), mode = saved_.shown(1), place = saved_.shown(3);
     const TrackInfo course = this->place(place);
+    const int distance = std::clamp(int(saved_.shown(2)), shortest(course), shortest(course) + 2);
     Values v = titled("High scores", "", course.number, Light::Night);
     v.screen = "scores";
     const char* modes[] = {"Arcade", "Championship", "Time attack"};
@@ -253,8 +255,9 @@ Values Menus::trial_page() const {
     for (int n = 0; n < places(); ++n) v.rows.push_back({say(place(n).name), "", n >= open && n < Saved::kTracks});
     v.selected = chosen, v.course = v.across = true;
     v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1}};
+    if (course.climb) v.facts.push_back({say("Length"), number_text(course.way / 100, 1) + " km", "", 0, -1}), v.facts.push_back({say("Climb"), number_text(course.climb) + " m", "", 0, -1});
     if (race_ != Kind::Duel)
-        for (auto& fact : best_times(race_, course.number, saved_.setting(Saved::Laps))) v.facts.push_back(std::move(fact));
+        for (auto& fact : best_times(race_, course.number, course.is_long() ? 0 : int(saved_.setting(Saved::Laps)))) v.facts.push_back(std::move(fact));
     v.hints = {hint(kLeftRight, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
     return v;
 }
@@ -281,7 +284,7 @@ Values Menus::laps_page() const {
                    {say("Rain"), say(std::to_string(rules.wet) + (rules.wet == 1 ? " race" : " races")), "", 0, -1}};
         if (rules.dark) v.facts.push_back({say("Night or fog"), say(std::to_string(rules.dark) + (rules.dark == 1 ? " race" : " races")), "", 0, -1});
     } else if (race_ != Kind::Duel) {
-        v.facts = best_times(race_, course.number, free_run() ? 0 : laps_ + 1);
+        v.facts = best_times(race_, course.number, free_run() ? kNoEnd : laps_ + shortest());
     }
     v.hints = {hint(weather.empty() ? kLeftRight : kArrows, "Choose"), hint(kEnter, "Select"), hint(kEscape, "Back")};
     return v;
@@ -358,7 +361,7 @@ Values Menus::next_race_page() const {
     Values v = titled(course.name, say(league_->rules().title) + ", " + say(race_name()), course.number, light);
     v.screen = "league_race", v.course = true;
     v.facts = {{say("Surface"), say(course.surface), "", 0, -1}, {say("Difficulty"), "", "", course.difficulty, -1},
-               {say("Conditions"), say(name_of(light)), "", 0, -1}, {say("Distance"), say(std::to_string(league_->laps()) + " laps"), "", 0, -1}};
+               {say("Conditions"), say(name_of(light)), "", 0, -1}, {say("Distance"), say(std::to_string(league_laps()) + (league_laps() == 1 ? " lap" : " laps")), "", 0, -1}};
     if (league_->race() > 0) {
         const auto table = league_->table();
         const auto own = std::find_if(table.begin(), table.end(), [](const League::Line& line) { return line.driver == 0; });
@@ -605,7 +608,11 @@ void Menus::press_scores(Key key) {
     } else if (key == Key::Enter) {
         int32_t& value = saved_.shown(field_);
         value = (value + 1) % counts[field_];
-        if (field_ == kDistance) value = std::max(int(value), 1);       // nobody races over a single lap
+        if (field_ == kDistance) {
+            // Three of them take turns, those of this course.
+            const int first = shortest(place(saved_.shown(3)));
+            value = value < first || value > first + 2 ? first : value;
+        }
         row_ = 0;
         changed_ = true;
         sound("move");
@@ -631,9 +638,9 @@ void Menus::press_trial(Key key) {
     }
 }
 
-/// The distance of the last race lies below the marker.
+/// The distance of the last race lies below the marker, and on a long course the shortest.
 void Menus::ask_laps() {
-    laps_ = saved_.setting(Saved::Laps) - 1;
+    laps_ = shortest() == 0 ? 0 : saved_.setting(Saved::Laps) - 1;
     above_ = false;
     open(Page::Laps);
 }
@@ -664,7 +671,7 @@ void Menus::press_laps(Key key) {
         if (league) race_ = Kind::TimeAttack;
     } else if (key == Key::Enter) {
         sound("choose");
-        if (!free_run()) saved_.setting(Saved::Laps) = laps_ + 1, changed_ = true;
+        if (!free_run() && shortest() == 1) saved_.setting(Saved::Laps) = laps_ + 1, changed_ = true;
         whose_ = 1;
         if (!league) return open(race_ == Kind::Duel ? Page::Duel : Page::Car);
         league_.emplace(int(saved_.league()), kLapCounts[laps_ + 1], seed_, places());

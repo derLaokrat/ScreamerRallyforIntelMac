@@ -159,7 +159,7 @@ class Course {
     struct Tile {
         uint32_t pieces, piece_count, borders, border_count, ways, way_count;
     };
-    static constexpr int kTiles = 256, kTileBits = 13, kOrigin = 0x100000;
+    static constexpr int kTileBits = 13;
 
     const Tile* tile(Spot place, int columns, int rows) const;
     bool find(Spot place, Footing* footing) const;
@@ -174,7 +174,8 @@ class Course {
     std::vector<Border> borders_;
     std::vector<Way> ways_;
     std::vector<Tile> tiles_;
-    std::vector<int32_t> grid_;    // tile index or -1
+    std::vector<int32_t> grid_;    // tile index or -1, for a square around the middle
+    int across_ = 0;               // so many tiles are its sides long: 256 on our own courses
     Line line_;
     std::vector<Note> notes_;
     std::vector<Stand> stands_;

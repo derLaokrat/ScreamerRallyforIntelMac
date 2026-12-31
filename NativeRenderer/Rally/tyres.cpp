@@ -11,27 +11,16 @@ constexpr float kStandstill = 300, kCreeping = 1000;
 
 float worn(float damage) { return std::max(damage - 1, 0.0f); }
 
-/// What rain leaves of the grip. So much it is in Colin McRae Rally 2.0 (the table of its surfaces in OpenCMR2).
-constexpr float in_rain(Ground ground) {
-    switch (ground) {
-        case Ground::Asphalt:
-        case Ground::Wood: return 0.77f;
-        case Ground::Grass: return 0.78f;
-        case Ground::Dirt:
-        case Ground::Stone: return 0.82f;
-        case Ground::Gravel:
-        case Ground::Sand: return 0.90f;
-        case Ground::Snow: break;
-    }
-    return 1;
-}
+/// What rain leaves of the grip, on every ground the same share of what it holds when it is dry. It is the sideways hold that
+/// goes: a car that also pulled much less would come to the bends so slowly that they were easier than on a dry road.
+constexpr float kWetAside = 0.80f, kWetAlong = 0.94f;
 
 /// How far a wheel's push on the road differs from what it would do rolling freely, and the
 /// new place of its corner.
 float drive_wheel(Car& car, int corner, float direction, const Step& step) {
     const CarData& data = *car.data;
     Wheel& wheel = car.now.wheel[corner];
-    const Real time = step.time, grip = step.grip(wheel.road, data.tyres);
+    const Real time = step.time, grip = step.grip(wheel.road, data.tyres), pulls = step.pull(wheel.road, data.tyres);
     const float dx = float(std::sin(Real(direction))), dz = float(-std::cos(Real(direction)));
 
     // The old speed, plus the pull of a slope.
@@ -57,7 +46,7 @@ float drive_wheel(Car& car, int corner, float direction, const Step& step) {
     if (rolling < 0) step.smooth.follow(rolling, 0, 10);
     wanted = float((1 - Real(slide)) * rolling + Real(slide) * wanted);
     const Real pull = (1 - Real(car.brake)) * wanted, apart = pull - rolling;
-    const double limit = double((1 + Real(car.brake)) * (grip * 1500 * data.grip));
+    const double limit = double((1 + Real(car.brake)) * (pulls * 1500 * data.grip));
     if (std::abs(apart) <= limit) {
         wanted = float(pull);
         wheel.jolt = 0;
@@ -106,8 +95,12 @@ float road_grip(const Car& car, const Step& step) {
 }  // namespace
 
 float Step::grip(int road, int tyres) const {
-    const RoadKind& kind = course.kind(road);
-    return wet > 0 ? kind.grip[tyres] * (1 - wet * (1 - in_rain(kind.ground()))) : kind.grip[tyres];
+    const float dry = course.kind(road).grip[tyres];
+    return wet > 0 ? dry * (1 - wet * (1 - kWetAside)) : dry;
+}
+float Step::pull(int road, int tyres) const {
+    const float dry = course.kind(road).grip[tyres];
+    return wet > 0 ? dry * (1 - wet * (1 - kWetAlong)) : dry;
 }
 
 void move_on_tyres(Car& car, const Step& step) {

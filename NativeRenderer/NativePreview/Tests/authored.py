@@ -62,7 +62,7 @@ class Mesh:
     def __init__(self, folder, bend=lambda point: point):
         """bend: where a point goes that is given along a straight road."""
         self.folder, self.vertices, self.normals, self.indices, self.batches, self.textures = folder, [], [], [], [], []
-        self.bend, self.plants = bend, None
+        self.bend, self.plants, self.terrain = bend, None, None
 
     def texture(self, name, size, pixel, **fields):
         png(self.folder / f'textures/{name}.png', *size, pixel)
@@ -96,8 +96,9 @@ class Mesh:
 
     def course(self, track, line, like):
         self.files()
-        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like, 'sky': {'horizon': 600, 'turns': 2}}, 'batches': self.batches, 'textures': self.textures, 'line': line,
-                                                            **({'plants': self.plants} if self.plants else {})}))
+        air = {'air': [.62, .72, .84, 400000]} if self.terrain else {}
+        (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like, 'sky': {'horizon': 600, 'turns': 2}, **air}, 'batches': self.batches, 'textures': self.textures, 'line': line,
+                                                            **({'plants': self.plants} if self.plants else {}), **({'terrain': self.terrain} if self.terrain else {})}))
 
     def model(self, places=({'slot': 0, 'position': [0, 0, 0], 'rotation': IDENTITY, 'wheel': False},), names=('all',)):
         self.files()
@@ -172,7 +173,54 @@ def course(folder, track, like=None):
     mesh.batch(first, texture=flags[1], transform_frames=[[c, -s, 0, s, c, 0, 0, 0, 1, 0, 1900, -9000] for c, s in turns])
     if like is not None:
         plants(mesh, wall, length, hill)
+        crumbs = mesh.texture('crumbs', (64, 64), lambda x, y: (*[100 + noise.randrange(40)] * 3, noise.randrange(256)), stuff='gravel')
+        first = len(mesh.indices)
+        for row in range(length // 1000 + 1):
+            for inside, outside in ((2700, 3900), (-2700, -3900)):
+                z, start = -1000 * row, len(mesh.vertices)
+                mesh.quad([(x, 12 + hill(x, k), k) for x, k in ((inside, z), (outside, z), (outside, z - 1000), (inside, z - 1000))], uv=((0, 2), (2, 2), (2, 0), (0, 0)))
+                for corner in (1, 2):
+                    mesh.vertices[start + corner] = (*mesh.vertices[start + corner][:-1], 0)          # there it has ended
+        mesh.batch(first, texture=crumbs, alpha_test=True, edge=True)
+        matters(mesh, length, hill)
     mesh.course(track, [[x, 0, z] for x, z, _ in list(oval(POINTS))[:-1]], track if like is None else like)
+
+
+def matters(mesh, length, hill):
+    """Beyond the meadow on the right the land goes on as a meadow, a wood, scree, rock and snow, one after the other."""
+    def packed(*values):
+        return struct.unpack('<I', bytes(round(value) & 255 for value in values))[0]
+    corners, triangles, patches = [], [], []
+    columns, rows = range(-34, -23), length // 1000 + 1
+    for row in range(rows + 1):
+        for column in columns:
+            x, z = column * 1000, -row * 1000
+            slope = (hill(x - 500, z) - hill(x + 500, z)) / 1000
+            size = math.hypot(slope, 1)
+            foot, tip = (mesh.bend((x + a * slope / size, 0, z)) for a in (0, 1000))
+            normal = [(b - a) / 1000 for a, b in zip(foot, tip)]
+            cover = [255 * (row // 9 % 5 == n + 1) for n in range(4)]
+            corners.append(struct.pack('<3f3I', *mesh.bend((x, hill(x, z), z)), packed(127 * normal[0], 127 / size, 127 * normal[2], 0), packed(*cover), packed(200, 230, 255 * (row // 45 % 2), 0)))
+    wide = len(columns)
+    for start in range(0, rows, 20):
+        first = len(triangles)
+        for row in range(start, min(start + 20, rows)):
+            for n in range(row * wide, row * wide + wide - 1):
+                triangles += [n, n + 1, n + wide + 1, n, n + wide + 1, n + wide]
+        patches.append(len(triangles) - first)
+    mesh.folder.mkdir(parents=True, exist_ok=True)
+    (mesh.folder / 'terrain.bin').write_bytes(b''.join(corners))
+    (mesh.folder / 'terrain-triangles.bin').write_bytes(struct.pack(f'<{len(triangles)}I', *triangles))
+    noise = random.Random(12)
+    names = []
+    for name, tone in (('meadow', (90, 130, 50)), ('alp', (120, 130, 80)), ('wood', (70, 60, 40)), ('scree', (150, 145, 135)), ('rock', (120, 120, 125)), ('snow', (235, 240, 248))):
+        names.append(f'textures/{name}.png')
+        png(mesh.folder / names[-1], 64, 64, lambda x, y: (*[max(0, min(255, value + noise.randrange(-14, 15))) for value in tone], 255))
+    png(mesh.folder / 'textures/noise.png', 64, 64, lambda x, y: (*[max(0, min(255, round(noise.gauss(128, 32))))] * 3, 255))
+    look = [1 / 2100, 1 / 3800, 1 / 1700, 1 / 2500, 1 / 6000, 1 / 7000, 1 / 9800, 1 / 380000,
+            .05, .05, .05, 1, .05, .05, .05, 1, .05, .05, .05, 1, .05, .05, .05, 1,
+            1, .97, .9, 0, .3, .33, .4, 0, .05, .1, .09, 0, 0, 0, 0, 0]
+    mesh.terrain = {'corners': 'terrain.bin', 'triangles': 'terrain-triangles.bin', 'patches': patches, 'matters': names, 'noise': 'textures/noise.png', 'look': look}
 
 
 def plants(mesh, wood, length, hill):

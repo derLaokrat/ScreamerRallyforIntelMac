@@ -269,12 +269,17 @@ void rain(const std::string &library) {
     assert(wet != dry && wet > .7 * dry && wet < 1.05 * dry);       // this course has hardly a bend that needs a good road
     Step step(*course, kMovement, kTick);
     assert(!roads.empty());
+    // The same share of the grip goes on every ground: a good part of what holds a car sideways, little of what pulls and brakes it.
+    float aside = 0;
     for (const int road : roads)
         for (int tyres = 0; tyres < 3; ++tyres) {
+            const float dry = course->kind(road).grip[tyres];
             step.wet = 0;
-            const float before = step.grip(road, tyres);
+            assert(step.grip(road, tyres) == dry && step.pull(road, tyres) == dry);
             step.wet = 1;
-            assert(before == course->kind(road).grip[tyres] && step.grip(road, tyres) <= before && step.grip(road, tyres) >= .75f * before);
+            const float holds = step.grip(road, tyres) / dry, pulls = step.pull(road, tyres) / dry;
+            if (aside == 0) aside = holds;
+            assert(std::abs(holds - aside) < 1e-5f && holds > .7f && holds < .85f && pulls > .9f && pulls < 1);
         }
     // It stops, and the road dries. Later it gets wet again.
     race->rain(false);
@@ -329,6 +334,48 @@ void championships() {
     }
 }
 
+// On a course of several kilometres one lap is a race. Its page tells how long and how high it is.
+void long_courses() {
+    std::ofstream(std::filesystem::temp_directory_path() / "guests.txt") << "7\t4\t2\tRing\tAsphalt\tAnother game\n8\t3\t3\tPass\tGravel\tOurs\t5770\t1450\n";
+    const auto guests = guests_in(std::filesystem::temp_directory_path());
+    assert(guests.size() == 2 && !guests[0].info().is_long() && guests[1].info().is_long() && guests[0].climb == 0 && guests[1].climb == 1450);
+    Saved saved;
+    saved.name("MAX");
+    Menus menus(saved, guests);
+    const auto choose = [&](const std::string &text) {
+        const auto rows = menus.page().rows;
+        const auto row = std::find_if(rows.begin(), rows.end(), [&](const auto &r) { return r.text == text; });
+        assert(row != rows.end());
+        for (size_t n = 0; n < rows.size() && menus.page().selected != int(row - rows.begin()); ++n) menus.press(Key::Right);
+        assert(menus.page().selected == int(row - rows.begin()));
+    };
+    const auto distances = [&] {
+        std::string all;
+        for (const auto &row : menus.page().rows) all += row.text + (row.text == "Free run" ? "" : ", ");
+        return all;
+    };
+    const auto laps_of_the_race = [&] {
+        for (int n = 0; n < 9; ++n) if (const Wish wish = menus.press(Key::Enter); wish.kind == Wish::Race) return wish.laps;
+        return -1;
+    };
+    menus.press(Key::Enter);
+    const std::string kind = menus.page().screen;
+    choose("Ring");
+    const size_t plain = menus.page().facts.size();
+    menus.press(Key::Enter);
+    assert(menus.page().screen == "laps" && distances().starts_with("3 laps, 5 laps, 10 laps"));
+    choose("5 laps");
+    assert(laps_of_the_race() == 5);
+    for (int n = 0; n < 9 && menus.page().screen != kind; ++n) menus.press(Key::Escape);
+    choose("Pass");
+    const auto facts = menus.page().facts;
+    const auto told = [&](const std::string &name, const std::string &value) { return std::any_of(facts.begin(), facts.end(), [&](const auto &f) { return f.label == name && f.value == value; }); };
+    assert(facts.size() == plain + 2 && told("Length", "5.7 km") && told("Climb", "1,450 m"));
+    menus.press(Key::Enter);
+    assert(menus.page().screen == "laps" && distances().starts_with("1 lap, 3 laps, 5 laps") && menus.page().selected == 0);
+    assert(laps_of_the_race() == 1 && kLapCounts[saved.setting(Saved::Laps)] == 5);          // the other courses keep their distance
+}
+
 int main(int, char **words) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     for (const bool arcade : {true, false}) {
@@ -342,6 +389,7 @@ int main(int, char **words) {
     rain(words[1]);
     notes(words[1]);
     championships();
+    long_courses();
     std::string total, lap;
     {
         Robot p(words[1], words[2], words[3]);
