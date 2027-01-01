@@ -9,11 +9,11 @@ struct SkyArt { NSString *file;float horizon,turns; };      // the row of the ho
 static constexpr size_t skyCount=3;                         // by day, by night, in the rain. In fog there is none to see
 static size_t skyOf(Conditions::Light light) {return light==Conditions::Light::Night?1:light==Conditions::Light::Rain?2:0;}
 static SkyArt skyArt(int track,size_t sky) {
-    static const SkyArt days[]={{@"sky-wales-day.jpg",.56f,3},{@"sky-sweden-day.jpg",.70f,3},{@"sky-china-day.jpg",.5926f,3},{@"sky-canada-day.jpg",.70f,3},
+    static const SkyArt days[]={{@"sky-wales-day.jpg",.6861f,3},{@"sky-sweden-day.jpg",.70f,3},{@"sky-china-day.jpg",.5926f,3},{@"sky-canada-day.jpg",.70f,3},
         {@"sky-italy-day.jpg",.69f,3},{@"sky-arizona-day.jpg",.625f,3},{@"sky-stadium.jpg",.72f,4}};
-    static const SkyArt nights[]={{@"sky-wales-night.jpg",.56f,3},{@"sky-sweden-night.jpg",.70f,3},{@"sky-china-night.jpg",.5816f,3},{@"sky-canada-night.jpg",.70f,3},
+    static const SkyArt nights[]={{@"sky-wales-night.jpg",.6818f,3},{@"sky-sweden-night.jpg",.70f,3},{@"sky-china-night.jpg",.5816f,3},{@"sky-canada-night.jpg",.70f,3},
         {@"sky-italy-night.jpg",.69f,3},{@"sky-arizona-night.jpg",.625f,3},{@"sky-stadium.jpg",.72f,4}};
-    static const SkyArt rains[]={{@"sky-wales-rain.jpg",.56f,3},{},{@"sky-china-rain.jpg",.5926f,3},{@"sky-canada-rain.jpg",.70f,3},{@"sky-italy-rain.jpg",.69f,3},{},{}};
+    static const SkyArt rains[]={{@"sky-wales-rain.jpg",.6861f,3},{},{@"sky-china-rain.jpg",.5926f,3},{@"sky-canada-rain.jpg",.70f,3},{@"sky-italy-rain.jpg",.69f,3},{},{}};
     if(sky==2 && rains[track].file)return rains[track];
     return (sky==1?nights:days)[track];
 }
