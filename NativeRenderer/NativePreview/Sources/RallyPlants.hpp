@@ -54,13 +54,14 @@ inline Seen seen(const std::vector<Plant> &plants,const std::vector<Kind> &kinds
         if(!sight.sees(x,middle,z,radius))continue;
         const float shape=kind.crowd?0:std::clamp((edge-distance)/(crossing*edge),0.f,1.f);
         const auto ring=(uint32_t)(std::upper_bound(std::begin(rings),std::end(rings),distance)-rings);
-        const Place here={p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,shape};
+        Place here={p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,shape};
+        // What ends somewhere gets lower towards its end.
         if(kind.afar<0){
-            // It gets lower towards its end.
             Place low=here;low.scale*=shape*(2-shape);low.share=1;
             found.push_back({ring,(uint32_t)(2*number),distance,low});
             continue;
         }
+        if(end>0){const float left=std::clamp((end-distance)/(crossing*end),0.f,1.f);here.scale*=left*(2-left);}
         if(shape>0)found.push_back({ring,(uint32_t)(2*number),distance,here});
         if(shape<1)found.push_back({ring,(uint32_t)(2*number+1),distance,here});
     }

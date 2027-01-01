@@ -37,6 +37,13 @@ int main() {
         assert(full.places[0].scale==1 && low.places[0].scale>.3f && low.places[0].scale<.9f && low.places[0].share==1);
         assert(look({{0,0,-4100,1,0,1,0,1}}).places.empty());
     }
+    {   // so does a low bush that has a picture from afar, if it ends somewhere; a tree never does
+        Kind bush=tree;bush.near=2000;bush.end=8000;
+        const auto at=[&](float away){return seen({{0,0,-away,1,0,1,0,0}},{bush},eye,toScreen);};
+        assert(at(1000).places[0].scale==1 && at(5000).places[0].scale==1 && at(5000).groups[0].afar);
+        assert(at(7600).places[0].scale>.3f && at(7600).places[0].scale<.9f && at(7990).places[0].scale<.05f && at(8100).places.empty());
+        assert(look({{0,0,-200000,1,0,1,0,0}}).places[0].scale==1);
+    }
     {   // people are pictures wherever they stand, and keep who they are
         for(float away:{200.f,3000.f,60000.f}){
             const auto one=look({{0,0,-away,1,11,1,0,2}});
