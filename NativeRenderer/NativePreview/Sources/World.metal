@@ -894,6 +894,22 @@ static float3 plantColor(float3 rgb,PlantOut v,constant View &view) {
     if(view.conditions.sun.w>0.f)light=mix(light,float3(.60f,.61f,.65f)+powr(facing,2.2f)*float3(1.10f,.82f,.47f),view.conditions.sun.w);
     return conditionsWorldRGB(saturate(rgb*light*v.tint.x*v.open*float3(1.f+v.tint.y,1.f,1.f-v.tint.y)),v.viewDepth,view.conditions);
 }
+// A person is round like a column: lit from one side, and darker towards the feet. Where
+// somebody stands in the shade is in the light of the place (tint.x), and the photographs
+// that they are made of lose a little of their own colors.
+static float3 personColor(float3 rgb,float2 out,float2 toward,PlantOut v,constant View &view) {
+    const float around=clamp(out.x/.44f,-.97f,.97f),front=sqrt(1.f-around*around);
+    const float3 normal=normalize(float3(toward.y*around+toward.x*front,.28f+.16f*out.y,-toward.x*around+toward.y*front));
+    const float facing=saturate(.5f+.5f*dot(normal,view.conditions.sun.xyz)),same=everywhere(view.conditions);
+    const float sunny=saturate((v.tint.x-.66f)*2.7f)*(1.f-same);
+    const float gold=view.conditions.sun.w;
+    const float3 shade=mix(float3(.53f,.56f,.61f),float3(.46f,.49f,.57f),gold),light=mix(float3(.58f,.55f,.50f),float3(.88f,.67f,.40f),gold);
+    const float3 lit=mix(shade+light*sunny*smoothstep(.30f,.92f,facing),float3(.74f),.6f*same)*mix(1.f,v.tint.x,same);
+    const float grey=dot(rgb,float3(.30f,.59f,.11f));
+    rgb=mix(float3(grey),rgb,.82f);
+    rgb*=mix(.74f,1.f,smoothstep(-1.f,-.35f,out.y));
+    return conditionsWorldRGB(saturate(rgb*lit*float3(1.f+v.tint.y,1.f,1.f-v.tint.y)),v.viewDepth,view.conditions);
+}
 // Thin leaves would vanish in the smaller copies of a picture. There less of them is enough.
 static bool plantThere(float alpha,float2 across,float2 down) {
     const float a=dot(across,across),b=dot(down,down);
@@ -938,10 +954,11 @@ vertex PlantOut rallyFarPlantVertex(uint id [[vertex_id]],uint number [[instance
     const float2 uv=corners[id];const float aside=(uv.x*2.f-1.f)*plant.frame.x*here.scale;
     PlantOut o;
     o.position=view.toScreen*float4(foot+float3(toward.y*aside,here.scale*mix(plant.frame.y,plant.frame.z,uv.y),-toward.x*aside),1.f);
-    o.uv=uv;o.normal=float3(toward.x,0.f,toward.y);o.open=1.f;o.viewDepth=o.position.w;
+    o.uv=uv;o.normal=float3(toward.x,0.f,toward.y);o.open=plant.frame.w>0.f?-1.f:1.f;          // below nothing: a person
+    o.viewDepth=o.position.w;
     o.tint=float2(here.light,here.warm);o.share=here.share;
     const float side=(atan2(toward.y,toward.x)-here.turn)*1.27323954f;
-    o.side=plant.frame.w>0.f?here.turn:side-8.f*floor(side/8.f);
+    o.side=plant.frame.w>0.f?fmod(here.turn,16.f):side-8.f*floor(side/8.f);
     return o;
 }
 fragment float4 rallyFarPlantFragment(PlantOut v [[stage_in]],constant View &view [[buffer(1)]],
@@ -955,11 +972,46 @@ fragment float4 rallyFarPlantFragment(PlantOut v [[stage_in]],constant View &vie
                  b=sides.sample(picture,(float2(two&3u,two>>2)+at)*cell,gradient2d(across,down));
     const float4 color=mix(a,b,saturate((fract(v.side)-.3f)/.4f));
     if(plantOrder(v.position)<=v.share || !plantThere(color.a,across*size,down*size)){discard_fragment();return 0.f;}
-    // Round like the crown in it.
     const float2 out=float2(v.uv.x*2.f-1.f,1.f-2.f*v.uv.y),toward=v.normal.xz;
+    if(v.open<0.f)return float4(personColor(color.rgb,out,toward,v,view),1.f);
+    // Round like the crown in it.
     const float front=sqrt(max(.08f,1.f-dot(out,out)));
     v.normal=float3(toward.y*out.x+toward.x*front,out.y+.35f,-toward.x*out.x+toward.y*front);
     return float4(plantColor(color.rgb,v,view),1.f);
+}
+// What a person takes from the light on the ground: a dark spot around the feet, and
+// behind them, away from the sun, a soft shade as long as the sun is low.
+// How much the ground below a person rises to the east and to the south: two numbers from
+// 0 to 63, with 31 for level ground and a slope of one fiftieth for each step.
+static float2 personGround(float turn) {
+    const float2 steps=floor(float2(turn/16.f,turn/1024.f));
+    return turn<16.f?float2(0.f):(float2(fmod(steps.x,64.f),steps.y)-31.f)*.02f;
+}
+struct ShadeOut { float4 position [[position]];float2 at;float length [[flat]],much [[flat]],sunny [[flat]]; };
+vertex ShadeOut rallyPersonShadeVertex(uint id [[vertex_id]],uint number [[instance_id]],constant View &view [[buffer(1)]],const device PlantPlace *places [[buffer(2)]]) {
+    const float2 corners[6]={float2(-1,0),float2(1,0),float2(1,1),float2(-1,0),float2(1,1),float2(-1,1)};
+    const device PlantPlace &here=places[number];
+    const float3 sun=view.conditions.sun.xyz;const float flat=max(length(sun.xz),.001f);
+    const float2 away=-sun.xz/flat;const float metre=426.f;
+    ShadeOut o;
+    o.sunny=saturate((here.light-.70f)*4.f)*(1.f-everywhere(view.conditions));
+    o.length=clamp(1.15f*flat/max(sun.y,.2f),.5f,1.9f);
+    const float2 c=corners[id];
+    o.at=float2(c.x*.62f,mix(-.55f,o.length+.35f,c.y));
+    float3 from=float3(here.foot)-view.eye.xyz;
+    const float2 aside=metre*(away*o.at.y+float2(-away.y,away.x)*o.at.x);
+    from+=float3(aside.x,dot(aside,personGround(here.turn))+.04f*metre,aside.y);
+    const float far=length(from);from*=1.f-min(34.f/max(far,1.f),.02f);         // a little closer to the eye than the ground
+    o.position=view.toScreen*float4(from,1.f);
+    o.much=saturate((metre*75.f-far)/(metre*25.f));
+    return o;
+}
+fragment float4 rallyPersonShadeFragment(ShadeOut v [[stage_in]]) {
+    const float2 feet=v.at/float2(.34f,.24f);
+    const float spot=exp(-dot(feet,feet)),wide=.17f+.06f*saturate(v.at.y/v.length);
+    const float body=exp(-(v.at.x*v.at.x)/(wide*wide))*smoothstep(-.12f,.10f,v.at.y)*(1.f-smoothstep(.72f*v.length,v.length+.25f,v.at.y));
+    const float a=saturate(.50f*spot+.46f*v.sunny*body)*v.much;
+    return float4(float3(.035f,.045f,.07f)*a,a);
 }
 
 // A private pack brings a cutout as two pictures: its colors, which go on below

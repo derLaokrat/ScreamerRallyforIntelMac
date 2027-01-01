@@ -115,7 +115,7 @@ static void readPlants(Course &course,NSDictionary *about,NSString *folder,const
         for(float value:{p.x,p.y,p.z,p.scale,p.turn,p.light,p.warm,p.kind})if(!std::isfinite(value))throw std::runtime_error("Invalid plant");
         if(p.scale<=0 || p.scale>8 || p.kind<0 || p.kind!=std::floor(p.kind) || (size_t)p.kind>=course.plantKinds.size())throw std::runtime_error("Unknown plant");
         const auto &kind=course.plantKinds[(size_t)p.kind];
-        if(kind.crowd && (p.turn<0 || p.turn>15 || p.turn!=std::floor(p.turn)))throw std::runtime_error("Nobody of this number in a crowd");
+        if(kind.crowd && (p.turn<0 || p.turn>65535 || p.turn!=std::floor(p.turn)))throw std::runtime_error("Nobody of this number in a crowd");
         for(const auto &part:kind.parts)course.triangles+=part.count/3;
     }
 }

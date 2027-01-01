@@ -50,6 +50,9 @@ int main() {
             assert(one.groups.size()==1 && one.groups[0].afar && one.places[0].share==0 && one.places[0].turn==11);
         }
         assert(look({{0,0,3000,1,0,1,0,2}}).places.empty());
+        // Their number also says how the ground below them leans, and that stays too.
+        const float leaning=3+16*(40+64*22);
+        assert(look({{0,0,-3000,1,leaning,1,0,2}}).places[0].turn==leaning);
     }
     {   // one group for each kind and way in a ring, the closest first, ring after ring, and every plant in one of them
         std::vector<Plant> plants;

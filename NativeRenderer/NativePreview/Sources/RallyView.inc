@@ -27,7 +27,7 @@ enum : uint32_t {
 static uint32_t carSurface(const Batch &b,int car) {return (b.reflects || b.overReflection?ReflectiveSurface:0u)|uint32_t(car+1);}
 
 struct Pipelines {
-    id<MTLRenderPipelineState> depthOnly,scenery,surface,edge,land,tree,back,stand,plant,farPlant,terrainDepth,terrain;   // of a course
+    id<MTLRenderPipelineState> depthOnly,scenery,surface,edge,land,tree,back,stand,plant,farPlant,personShade,terrainDepth,terrain;   // of a course
     id<MTLRenderPipelineState> car,rim,tire,glass,sky,backdrop,sight;           // on it and behind it
     std::map<BlendMode,id<MTLRenderPipelineState>> mixed;                       // with what is there already
     id<MTLRenderPipelineState> clouds,haze,clods,rain,resolve,page,window,letters,present;       // over the finished view
@@ -91,6 +91,11 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
     p.terrain=finish(start(@"rallyTerrainVertex",@"rallyTerrainFragment",true));
     p.plant=finish(start(@"rallyPlantVertex",@"rallyPlantFragment",true));
     p.farPlant=finish(start(@"rallyFarPlantVertex",@"rallyFarPlantFragment",true));
+    {
+        auto d=start(@"rallyPersonShadeVertex",@"rallyPersonShadeFragment",true);auto *color=d.colorAttachments[0];
+        color.blendingEnabled=YES;color.sourceRGBBlendFactor=color.sourceAlphaBlendFactor=MTLBlendFactorOne;
+        color.destinationRGBBlendFactor=color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;p.personShade=finish(d);
+    }
     // ---- cars
     {
         auto d=start(@"carVertex",@"pictureFragment",true);d.vertexDescriptor=corners(true);
@@ -428,6 +433,8 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     };
 
     // ---- plants with a shape of their own: many of each kind at once
+    struct People { id<MTLBuffer> room;NSUInteger from,count; };
+    std::vector<People> people;                         // those in view: the land takes their shade
     auto drawPlants=[&]{
         if(course->plants.empty() || !look.rooms)return;
         const float at[3]={eye.place.x,eye.place.y,eye.place.z};float toScreen[16];
@@ -449,6 +456,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
                 plant.frame.w=kind.crowd;
                 brush.use(pipes.farPlant);brush.sample(pipes.clamped);show(kind.afar);
                 [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:group.count];
+                if(kind.crowd)people.push_back({room,(NSUInteger)(from+group.first*sizeof(RallyPlants::Place)),group.count});
             }else for(const auto &part:kind.parts){
                 plant.frame.w=part.cut;
                 brush.use(pipes.plant);brush.sample(pipes.leaves);show(part.picture);
@@ -528,6 +536,11 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         mark(3);drawTerrain(false);mark(4);
         for(const auto &b:course->batches)if(b.open)drawBack(b);
         for(const auto &b:course->batches)if(b.alphaTest)drawCourse(b,false);
+        for(const auto &group:people){                  // their shade lies on all of it
+            brush.use(pipes.personShade);brush.test(pipes.mixedDepth,0);brush.sides(true);brush.nearest(false);
+            [brush.e setVertexBuffer:group.room offset:group.from atIndex:2];brush.vertices=nil;
+            [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:group.count];result.draws++;
+        }
         // What is left is the sky.
         brush.use(pipes.sky);brush.test(pipes.behind,0);brush.sides(true);brush.nearest(false);
         [brush.e setVertexBytes:&heaven length:sizeof(heaven) atIndex:0];[brush.e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:0];

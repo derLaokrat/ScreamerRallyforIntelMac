@@ -25,7 +25,8 @@ struct Part { uint32_t first=0,count=0;int picture=-1;bool cut=false; };        
 struct Kind {
     std::vector<Part> parts;
     int afar=-1;                                // the picture with its eight sides, or none
-    bool crowd=false;                           // eight people instead: a place's turn says which one, from 8 on the other way round
+    bool crowd=false;                           // eight people instead: a place's turn says which one, from 8 on the other way round,
+                                                // and above 16 how the ground below leans (personGround in World.metal)
     float near=0,end=0;                         // where its shape ends, and where it does; 0: never
     float half=0,top=0,foot=0;                  // the frame of these sides: half as wide, up to here, from here
 };
