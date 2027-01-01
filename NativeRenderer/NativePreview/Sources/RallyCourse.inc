@@ -256,7 +256,9 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     auto splinter=loadModel([root stringByAppendingPathComponent:[NSString stringWithFormat:@"effects/%d/aztri",like]],true,queue,loader);
     refineEffects(*splinter,like,queue,library,loader);
     course->effects["aztri"]=splinter;
-    rallyShade(course->grains,ground.get(),device);
+    id flecks=about[@"course"][@"flecks"];
+    if(flecks && (![flecks isKindOfClass:NSNumber.class] || !([flecks floatValue]>=0 && [flecks floatValue]<=1)))throw std::runtime_error("Invalid flecks of light");
+    rallyShade(course->grains,ground.get(),[flecks floatValue],device);
     course->solid=solid.get();
     course->layers=meshBuffer(layers.get(),device);
     course->took=(nowSeconds()-began)*1000;

@@ -23,7 +23,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from car_files import CARS, export_car, export_environment, export_splinter
 from course_files import COURSES, export_course
-from drive_files import export_cars, export_drive, paint_grounds
+from drive_files import export_cars, export_drive
 from original_3dfx import require, sha
 
 GAME = 'DATA/GAME.DAT'
@@ -48,15 +48,12 @@ def add_guests(root):
 
     A folder for one of our own courses brings other looks, and the road, the walls and the line of
     the opponents stay those of the player's copy of the game. Only if the folder has a road, too,
-    the course is a new one. Where a ground looks different now, grounds.json has its color.
+    the course is a new one.
     """
     for folder in sorted(guests().glob('course-*')):
         place, road = root / folder.name, None
         if not (folder / 'course.rally').is_file():
             road = (place / 'course.rally').read_bytes()
-            if (folder / 'grounds.json').is_file():
-                colors = json.loads((folder / 'grounds.json').read_text())
-                road = paint_grounds(road, {int(kind): int(color, 16) for kind, color in colors.items()})
         shutil.rmtree(place, ignore_errors=True)
         shutil.copytree(folder, place)
         if road:

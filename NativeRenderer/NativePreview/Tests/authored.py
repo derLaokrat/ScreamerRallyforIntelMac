@@ -96,7 +96,7 @@ class Mesh:
 
     def course(self, track, line, like):
         self.files()
-        air = {'air': [.62, .72, .84, 400000]} if self.terrain else {}
+        air = {'air': [.62, .72, .84, 400000], 'flecks': .9} if self.terrain else {}
         (self.folder / 'scene.json').write_text(json.dumps({'course': {'track': track, 'like': like, 'sky': {'horizon': 600, 'turns': 2}, **air}, 'batches': self.batches, 'textures': self.textures, 'line': line,
                                                             **({'plants': self.plants} if self.plants else {}), **({'terrain': self.terrain} if self.terrain else {})}))
 

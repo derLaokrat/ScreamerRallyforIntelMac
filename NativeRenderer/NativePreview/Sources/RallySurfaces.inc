@@ -132,7 +132,8 @@ static std::future<RallyArm::Ground> cameraGround(const std::vector<Batch> &batc
     return std::async(std::launch::async,[solid=std::move(solid),land=std::move(land),road=std::move(road)]{return RallyArm::Ground::build(solid,land,road);});
 }
 
-static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &map,id<MTLDevice> device) {
+// flecks: how much of the sun comes through the crowns over a road, 0 to 1.
+static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &map,float flecks,id<MTLDevice> device) {
     if(map.empty())return;
     auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Unorm width:(NSUInteger)map.width height:(NSUInteger)map.height mipmapped:NO];
     descriptor.storageMode=uploadStorage(device);
@@ -142,6 +143,6 @@ static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &m
     for(auto &grain:grains){
         grain.above=above;
         grain.look.map=(float4){map.left,map.top,1/map.texel,std::max(110/map.texel,1.f)};
-        grain.look.heights=(float4){map.lowest,map.range,1,0};
+        grain.look.heights=(float4){map.lowest,map.range,1,flecks};
     }
 }

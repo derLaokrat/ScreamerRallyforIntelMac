@@ -580,7 +580,7 @@ struct RallySurface {
     float4 first,second;    // two grains: tiles per unit, relief, contrast, sheen
     float4 sun;             // where the light comes from, and its share
     float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are; how the first one shines in the rain
-    float4 map,heights;     // RallyGround.hpp: its place, points per unit, a step off a wall in points; lowest, range, 1 with a map, -
+    float4 map,heights;     // RallyGround.hpp: its place, points per unit, a step off a wall in points; lowest, range, 1 with a map, how much of the sun comes through the crowns
 };
 static float rallyLight(float3 n,float4 sun) {
     return (1.f-sun.w)*(.60f+.40f*n.y)+sun.w*max(dot(n,sun.xyz),0.f);
@@ -622,6 +622,22 @@ static float rallyContact(texture2d<float> above,constant RallySurface &s,float3
         dark+=share*mix(below,beside,steep);all+=share;
     }
     return 1.f-dark/all;
+}
+// Where crowns meet over a road it is dark, and the sun comes through in patches. These have their
+// places in the world, drawn out the way the light falls. pixel: how far it is from one to the next.
+static float rallyCalm(float2 p) {
+    const float2 cell=floor(p),part=p-cell,t=part*part*(3.f-2.f*part);
+    #define RALLY_NUMBER(x,y) fract(sin(dot(cell+float2(x,y),float2(12.9898f,78.233f)))*43758.547f)
+    return mix(mix(RALLY_NUMBER(0.f,0.f),RALLY_NUMBER(1.f,0.f),t.x),mix(RALLY_NUMBER(0.f,1.f),RALLY_NUMBER(1.f,1.f),t.x),t.y);
+    #undef RALLY_NUMBER
+}
+static float3 rallyFlecks(float3 rgb,float2 place,float pixel,float light,float much) {
+    const float dark=much*(1.f-smoothstep(.50f,.74f,light));
+    if(dark<=0.f)return rgb;
+    const float2 p=place/426.f,q=float2(.66f*p.x+.75f*p.y,.66f*p.y-.75f*p.x);
+    const float leaves=.44f*rallyCalm(q*float2(.62f,1.15f))+.34f*rallyCalm(q*float2(1.9f,3.3f)+float2(7.3f,1.7f))+.22f*rallyCalm(q*float2(.13f,.16f)+float2(3.1f,9.2f));
+    const float sun=dark*mix(smoothstep(.545f,.635f,leaves),.20f,saturate(1.6f*pixel/426.f-.25f));
+    return rgb*(1.f+sun*(min(.96f/max(light,.2f),2.1f)*float3(1.05f,1.f,.90f)-1.f));
 }
 // How much of the second grain is there: the picture shows where plants or snow lie.
 static float rallyCover(float3 albedo,constant RallySurface &s) {
@@ -687,6 +703,8 @@ static float4 rallySurface(float3 albedo,VertexOut v,constant View &view,texture
     if(dot(n,toward)>0.f)n=-n;
     float3 rgb=v.color.rgb*rallyRelief(albedo,place,toward,right,below,n,one,two,tile,s,view);
     rgb*=rallyContact(above,s,place,n);
+    // The corners of a road say how dark it is there.
+    if(s.heights.w>0.f && n.y>.55f)rgb=rallyFlecks(rgb,place.xz,max(length(right.xz),length(below.xz)),max(v.color.r,max(v.color.g,v.color.b)),s.heights.w*(1.f-everywhere(view.conditions)));
     if(view.conditions.rain.x>0.f)rgb=rallyWet(rgb,place,toward,n,v.viewDepth,s.rules.w*(1.f-rallyCover(albedo,s)),view.conditions.rain.x,view.conditions.rain.z,painting,sky);
     if(abs(n.y)>.62f)rgb*=carShade(place,shades);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
@@ -732,7 +750,7 @@ struct TerrainCorner { packed_float3 place;uint normal,cover,light; };
 struct Terrain {
     float4 sizes[2];            // tiles per unit: meadow, high meadow, wood, scree; rock, snow, the noise from near and from afar
     float4 edges[4];            // for wood, scree, rock and snow: what the small, the middle and the wide noise move, and the most there is of it
-    float4 tints[4];            // colors of the sunlight and of the sky; how much the noises vary the light of a meadow; -
+    float4 tints[4];            // colors of the sunlight and of the sky; how much the noises vary the light of a meadow; -, -, -, how much of the sun comes through the crowns
 };
 struct TerrainOut {
     float4 position [[position,invariant]];
@@ -806,7 +824,8 @@ static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,f
     if(share.w>.004f)color+=share.w*matterOn(matters,tile,5,top,land.sizes[1].y)*(1.f-.26f*light.x);
     // At night, in fog and in the rain the light comes from everywhere.
     const float sun=mix(light.x,.45f,.6f*every);
-    return color*(sun*land.tints[0].rgb+light.y*land.tints[1].rgb);
+    color*=sun*land.tints[0].rgb+light.y*land.tints[1].rgb;
+    return land.tints[3].w>0.f?rallyFlecks(color,place.xz,max(length(right.xz),length(below.xz)),.75f*light.x+.5f*light.y,land.tints[3].w*(1.f-every)):color;
 }
 fragment float4 rallyTerrainFragment(TerrainOut v [[stage_in]],constant View &view [[buffer(1)]],
         texture2d_array<float> matters [[texture(0)]],texture2d<float> noise [[texture(1)]],sampler tile [[sampler(0)]],
