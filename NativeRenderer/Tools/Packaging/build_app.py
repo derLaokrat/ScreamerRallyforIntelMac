@@ -22,7 +22,7 @@ from compile_app import NATIVE as ROOT, SOURCES, compile_app
 from macos_deployment import ARCH, minimum_macos
 
 FRAMEWORK = Path('/Library/Frameworks/Python.framework/Versions/3.14')
-NAME, IDENTIFIER, VERSION, BUILD = 'Screamer Rally', 'local.screamer-rally.metal-player', '8.2', 77
+NAME, IDENTIFIER, VERSION, BUILD = 'Screamer Rally', 'local.screamer-rally.metal-player', '8.3', 78
 # Signs of files of the game. None of them may ever be in this app.
 GAME_FOLDERS = {'game', 'sr', 'library', 'rallycarshd', 'rallyworldhd'}
 GAME_SUFFIXES = {'.exe', '.ovl', '.dat', '.cue', '.img', '.iso', '.386', '.mlb', '.bkk', '.pcx', '.icns'}
