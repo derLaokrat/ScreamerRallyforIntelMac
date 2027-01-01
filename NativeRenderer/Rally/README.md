@@ -36,6 +36,8 @@ Three things differ on purpose, because they were mistakes of the original:
 
 Other oddities are part of how the game feels, so they are still there: springs that are pressed too far read into the next line of their table, the dirt in the stadium has a roughness that no other ground has, and on the few stretches in Sweden where the road does not say which way it goes, a car believes what the one before it was told.
 
+The opponents drive a little better than in 1997. They take the same way at the same speed, but in the original their drivers knew only two things, flat out and hard on the brake, and changed between them up to forty times a minute, so that the cars hopped. Now each has one foot for two pedals, which needs its time from one to the other, and he keeps his distance instead of braking at the last moment (`driver.cpp`). The sums in the test are those of this program; the comparison with 1997 was made with the old drivers.
+
 The opponents go by the kind of race, too. In an arcade race they drive their cars as they were built. In all others they prepare them for the course, look less far ahead and brake later. Between two players nobody holds back to let the other one catch up.
 
 Day, night and fog only change the picture. A championship draws them for its races, and in the pause the player can choose for any race.

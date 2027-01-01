@@ -133,6 +133,7 @@ struct Car {
     // controls after the driver's feet and hands
     float throttle = 0;
     float brake = 0;           // locks the wheels
+    float foot = 0;            // of a computer driver: 1 flat out, 0 lets the car roll, -1 brakes
     float turn_brake = 0;      // turns the car in
     float steer = 0;           // front wheels asked for, radians
     float steer_now = 0;       // what the car makes of it

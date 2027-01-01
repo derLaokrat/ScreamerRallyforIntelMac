@@ -179,6 +179,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     for(NSDictionary *j in about[@"batches"]){
         Batch b=batchFromJSON(j,mesh,pictures.count);
         b.land=[j[@"land"] isEqual:@YES];b.across=[j[@"across"] isEqual:@YES] && b.alphaTest>0 && b.texture>=0;b.edge=[j[@"edge"] isEqual:@YES] && b.alphaTest>0 && b.texture>=0;
+        if(b.texture>=0){NSDictionary *picture=pictures[(NSUInteger)b.texture];b.tiled=[picture isKindOfClass:NSDictionary.class] && [picture[@"repeats"] isEqual:@YES];}
         b.placements=placementFrames(j[@"transform_frames"]);
         const auto [level,total]=levelShare(b,mesh);
         const bool ground=b.placements.empty() && level>.5*total;

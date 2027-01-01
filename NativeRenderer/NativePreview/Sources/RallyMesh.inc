@@ -27,7 +27,7 @@ struct Batch {
     bool open=false;                            // walls, roofs and rocks, which have no back
     bool groundDetail=false;                    // a road or a meadow
     int grain=-1;                               // RallySurfaces.inc
-    bool tiled=false;                           // a surface of the hall, which repeats its picture
+    bool tiled=false;                           // repeats its picture, like a long road or a wall of the hall
     bool stand=false;                           // the people in it
     std::vector<float4x4> placements;           // of something that moves by itself
     std::vector<Piece> pieces;                  // in this order. Only those in sight are drawn. Without any, all of it is

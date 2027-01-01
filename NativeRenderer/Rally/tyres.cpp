@@ -14,6 +14,8 @@ float worn(float damage) { return std::max(damage - 1, 0.0f); }
 /// What rain leaves of the grip, on every ground the same share of what it holds when it is dry. It is the sideways hold that
 /// goes: a car that also pulled much less would come to the bends so slowly that they were easier than on a dry road.
 constexpr float kWetAside = 0.80f, kWetAlong = 0.94f;
+/// But no rain makes a road more slippery than the snow in Sweden.
+constexpr float kSnow = 1;
 
 /// How far a wheel's push on the road differs from what it would do rolling freely, and the
 /// new place of its corner.
@@ -96,11 +98,11 @@ float road_grip(const Car& car, const Step& step) {
 
 float Step::grip(int road, int tyres) const {
     const float dry = course.kind(road).grip[tyres];
-    return wet > 0 ? dry * (1 - wet * (1 - kWetAside)) : dry;
+    return wet > 0 ? std::max(dry * (1 - wet * (1 - kWetAside)), std::min(dry, kSnow)) : dry;
 }
 float Step::pull(int road, int tyres) const {
     const float dry = course.kind(road).grip[tyres];
-    return wet > 0 ? dry * (1 - wet * (1 - kWetAlong)) : dry;
+    return wet > 0 ? std::max(dry * (1 - wet * (1 - kWetAlong)), std::min(dry, kSnow)) : dry;
 }
 
 void move_on_tyres(Car& car, const Step& step) {

@@ -73,18 +73,37 @@ bool pass(Car& car, Obstacle other, Vec3 from, Vec3 to, float nose) {
     return other.at > 0.1;
 }
 
-/// In a tight bend nobody drives into the one before him.
-bool too_close(const Car& car, std::span<Car*> all, const Step& step) {
+/// What a foot can wish for: 1 is flat out, 0 lets the car roll, -1 brakes as hard as it can.
+constexpr float kFlatOut = 1, kBrakes = -1;
+/// So much too fast, as a share of the top speed, and a driver brakes hard. So much too slow, and he has his foot down.
+constexpr Real kFeeling = 0.04;
+/// From one pedal to the other in a quarter of a second.
+constexpr float kFoot = 0.25f;
+/// What the brake does when he presses it as hard as he can.
+constexpr float kPress = 0.4f;
+
+/// In a tight bend nobody drives into the one before him: the nearer, the more he takes the speed of that one.
+float keep_behind(const Car& car, std::span<Car*> all, const Step& step) {
     const CarData& data = *car.data;
+    float wish = kFlatOut;
+    if (car.now.speed <= data.top_speed * Real(0.4)) return wish;
     Real grip = 0;
     for (int i : {kFrontRight, kFrontLeft, kRearRight, kRearLeft}) grip += step.grip(car.now.wheel[i].road, data.tyres);
-    const Real slippery = float(3 - grip * 0.25);
-    return std::any_of(all.begin(), all.end(), [&](const Car* other) {
+    const float near = data.length * float(3 - grip * 0.25);
+    for (const Car* other : all) {
         const float gap = other->progress.distance - car.progress.distance;
-        return other != &car && gap > 0 && gap < data.length * slippery &&
-               std::abs(Real(other->progress.aside) - car.progress.aside) < data.width * (slippery * 3) &&
-               car.now.speed > data.top_speed * Real(0.4);
-    });
+        if (other == &car || gap <= 0 || gap >= 3 * near || std::abs(Real(other->progress.aside) - car.progress.aside) >= data.width * 2) continue;
+        const Real closing = Real(gap - near) / (2 * near) * 20;      // km/h, and less than nothing when it is too close
+        wish = std::min(wish, float((other->now.speed + closing - car.now.speed) / (kFeeling * data.top_speed)));
+    }
+    return wish;
+}
+
+/// One foot for two pedals. It takes its time from one to the other, so that a car does not nod at every thought of its driver.
+void move_foot(Car& car, float wish) {
+    car.foot += std::clamp(std::clamp(wish, kBrakes, kFlatOut) - car.foot, -kFoot, kFoot);
+    car.throttle = std::max(car.foot, 0.0f);
+    car.brake = std::max(-car.foot, 0.0f) * kPress;
 }
 
 }  // namespace
@@ -111,7 +130,7 @@ void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& st
     if (bold) view = float(view * Real(0.95));
     const Real caution = step.course.line().caution(car.progress.point.bend);
     const float pace = float((100 - caution * (bold ? 0.7 : 1.0)) * 0.01);
-    const bool too_fast = Real(now.speed) / data.top_speed >= pace;
+    float wish = float((pace - Real(now.speed) / data.top_speed) / kFeeling);
     const OnLine aim = step.course.line().ahead(car.progress.point, view);
     const float bend = std::abs(wrap(Real(car.road_direction) - aim.angle));
 
@@ -121,31 +140,28 @@ void drive_by_computer(Car& car, int number, std::span<Car*> all, const Step& st
     const bool front_drive = data.drive[kFrontRight] > 0.8, rear_drive = data.drive[kRearRight] > 0.8;
     const float nose = wrap(now.heading + Real(car.turn_rate) * (front_drive ? 1 : 2) * step.time);
 
-    bool lift = false;
     const bool free = bend < 0.9 && race_clock > 6;
     const Obstacle other = free ? find_obstacle(car, all, from, to) : Obstacle{};
     if (other.car) {
-        lift = pass(car, other, from, to, nose);
+        if (pass(car, other, from, to, nose)) wish = kBrakes;
     } else {
         car.steer = wrap(Real(heading(way.x, way.z)) - nose);
-        if (!free) lift = too_close(car, all, step);
+        if (!free) wish = std::min(wish, keep_behind(car, all, step));
         const bool sliding = rear_drive && car.steer * car.drift > 0;
         car.steer *= sliding ? 5 : front_drive && !rear_drive ? 2 : 3;
     }
 
+    // Who holds back, and who turns the wheel as far as it goes, lets the car roll. That is no reason to brake.
     const double held = double(Real(now.speed) / data.top_speed * (car.handicap * Real(0.3)));
-    float& throttle = car.throttle;
-    throttle = lift ? 0 : float(1 - (std::min(bend, 1.0f) + Real(0.1)) * held);
+    float throttle = float(1 - (std::min(bend, 1.0f) + Real(0.1)) * held);
     if (std::abs(car.steer) > data.max_steer) {
         car.steer = float(sign(car.steer)) * data.max_steer;
         const double more = double(car.handicap * Real(1.5) * now.speed * (1 / double(data.top_speed)));
         throttle = float((1 - Real(std::min(more, 1.0))) * throttle);
     }
-    if (throttle > 0.7) throttle = 1;
-    if (too_fast) throttle = 0;
-    float brake = throttle <= 0.5 ? 1 - throttle : 0;
-    if (now.grounded == 0) car.turn_brake = brake = 0;
-    step.smooth.follow(car.brake, brake, 40);
+    wish = std::min(wish, std::max(float((throttle - Real(0.5)) * 5), 0.0f));
+    if (now.grounded == 0) car.turn_brake = 0, wish = std::max(wish, 0.0f);
+    move_foot(car, wish);
 }
 
 }  // namespace rally

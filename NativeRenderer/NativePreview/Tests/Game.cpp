@@ -26,6 +26,7 @@ struct Robot {
     double now = 100;
     Picture last;
     int race = 0;
+    float foot[2] = {};                         // of the driver for each player, see Car
     double gap = 0, loudest = 0, loud = 0;      // the largest gap to somebody else, and what was heard
     bool replayed = false;
     std::map<long, Vec3> way;                   // where the player's car was after each step
@@ -72,21 +73,27 @@ struct Robot {
     // The driver of the computer decides, the keys follow: the arrows for the first player, letters for the other one.
     void drive(double most) {
         const char *const keys[2][4] = {{"left", "right", "up", "down"}, {"a", "d", "w", "s"}};
+        foot[0] = foot[1] = 0;
+        double decided = -1;                    // he thinks once in every step of the race, however many pictures there are
         for (const double end = now + most; now < end && game.racing();) {
             look(1 / 60.);
             const Race *r = game.race();
+            if (r && r->clock() == decided) continue;
+            if (r) decided = r->clock();
             for (size_t n = 0; r && n < r->players().size(); ++n) {
                 if (r->finished(n)) continue;
                 Car copy = r->car(n);
                 Car *alone[] = {&copy};
                 Step step(r->course(), kMovement, kTick);
                 step.started = r->started();
+                copy.foot = foot[n];
                 drive_by_computer(copy, 0, alone, step, r->clock(), false);
+                foot[n] = copy.foot;
                 const float turn = copy.steer / copy.data->max_steer;
                 game.key(keys[n][0], turn > .08f);
                 game.key(keys[n][1], turn < -.08f);
                 game.key(keys[n][2], copy.throttle > .3f);
-                game.key(keys[n][3], copy.brake > .5f);
+                game.key(keys[n][3], copy.brake > .2f);
                 if (copy.data->automatic) continue;
                 const float turns = copy.rpm / copy.data->max_rpm;
                 const bool moves = int(now * 5) % 2;          // the lever has to come back in between
@@ -270,16 +277,17 @@ void rain(const std::string &library) {
     Step step(*course, kMovement, kTick);
     assert(!roads.empty());
     // The same share of the grip goes on every ground: a good part of what holds a car sideways, little of what pulls and brakes it.
-    float aside = 0;
+    // But nothing gets more slippery than the snow in Sweden, which holds 1, and what holds less when it is dry stays as it is.
     for (const int road : roads)
         for (int tyres = 0; tyres < 3; ++tyres) {
-            const float dry = course->kind(road).grip[tyres];
+            const float dry = course->kind(road).grip[tyres], least = std::min(dry, 1.0f);
             step.wet = 0;
             assert(step.grip(road, tyres) == dry && step.pull(road, tyres) == dry);
             step.wet = 1;
-            const float holds = step.grip(road, tyres) / dry, pulls = step.pull(road, tyres) / dry;
-            if (aside == 0) aside = holds;
-            assert(std::abs(holds - aside) < 1e-5f && holds > .7f && holds < .85f && pulls > .9f && pulls < 1);
+            const float holds = step.grip(road, tyres), pulls = step.pull(road, tyres);
+            assert(holds >= least && pulls >= least && holds <= pulls && pulls <= dry);
+            assert(holds == least || (holds > .7f * dry && holds < .85f * dry));
+            assert(pulls == least || (pulls > .9f * dry && pulls < dry));
         }
     // It stops, and the road dries. Later it gets wet again.
     race->rain(false);
@@ -381,7 +389,7 @@ int main(int, char **words) {
     for (const bool arcade : {true, false}) {
         const uint64_t sum = sum_of_a_race(words[1], arcade);
         printf("six cars, 60 seconds, all numbers together: %016llx\n", (unsigned long long)sum);
-        assert(sum == (arcade ? 0x59390d55966f5156 : 0x8a8fae071e272634));
+        assert(sum == (arcade ? 0x766f8557a2067c16 : 0x2a1ea4714b53121e));
     }
     wheels(words[1]);
     first_ghost(words[3]);

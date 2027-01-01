@@ -427,7 +427,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         if(!lookFor(b))return;
         const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,b.animation,look.clock);
         brush.mesh(course->vertices,course->layers);brush.cullMode(MTLCullModeFront);brush.nearest(false);
-        brush.use(pipes.back);brush.test(pipes.nearer,CourseSurface);brush.sample(pipes.smooth);
+        brush.use(pipes.back);brush.test(pipes.nearer,CourseSurface);brush.sample(b.tiled?pipes.tiles:pipes.smooth);
         [brush.e setFragmentTexture:number<0?white:course->pictures[(size_t)number] atIndex:0];
         place({matrix_identity_float4x4,(float4){number>=0?1.f:0.f,0,0,0},(float4){10240,0,-4,0}});for(const auto &[first,count]:seen)some(first,count,course->indices);
     };
