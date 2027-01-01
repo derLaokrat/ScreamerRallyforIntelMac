@@ -9,11 +9,13 @@
 // course gets fewer pixels, while letters and instruments stay as sharp as ever. Every surface
 // changes a little with the number of its pixels, so that never happens while
 // somebody looks at them: the scale waits for a cut, which is another camera or
-// another race. Only when the card falls behind for good, it steps down at once.
+// another race. Only when the card can no longer keep up, it steps down at once, as
+// far as it takes: half a second later, so mostly before the start of a race is over.
+// A picture that comes too late is worse than one with a few pixels less.
 class SceneScale {
 public:
     static constexpr double steps[5]={1,.9,.8,.7,.6};   // of the width and the height
-    static constexpr double full=.60, room=.46, late=1.02;      // of the time for one picture
+    static constexpr double full=.60, room=.46, late=.92, eased=.85;   // of the time for one picture
 
     double scale()const{return fixed>0?fixed:steps[step];}
     double lowest()const{return steps[deepest];}
@@ -24,8 +26,11 @@ public:
     void took(double ms,double drawn) {
         if(fixed>0 || drawn!=steps[step] || !(ms>0) || ms>1000)return;
         if(seen++<8)return;                             // the first ones after a change say little
-        mean=seen==9?ms:mean+(ms-mean)*.04;
-        if(seen>=90 && mean>late*budget && step+1<count)change(step+1);
+        mean=seen==9?ms:mean+(ms-mean)*(seen<60?.12:.06);
+        if(seen<30 || mean<=late*budget || step+1>=count)return;
+        int next=step+1;
+        while(next+1<count && expected(next)>eased*budget)next++;
+        change(next);
     }
     // The next picture has nothing in common with the last one.
     void cut() {

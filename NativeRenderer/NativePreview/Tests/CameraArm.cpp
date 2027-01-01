@@ -51,33 +51,34 @@ int main() {
         const auto placed=RallyArm::place(hang,car,behind(car,400,z));
         assert(placed.down==0 && placed.eye.y==565);
     }
-    // Above the bank it is lifted, and sees the car over its edge.
-    const Corner beside={5000,0,1600};const Hang over=RallyArm::best(ground,beside,behind(beside,0,1363));
-    const auto high=RallyArm::place(over,beside,behind(beside,0,1363));
-    assert(high.eye.y>ground.at(high.eye.x,high.eye.z)+100 && over.lift<900 && high.down>0);
-    for(float s=.2f;s<1;s+=.02f){
-        const float z=beside.z+(high.eye.z-beside.z)*s;
-        assert(130+(high.eye.y-130)*s>ground.at(5000,z));
-    }
-    // A cliff brings it closer to the car, but not too close.
+    // Above the bank it swings round the car to the road, neither up nor closer, and sees the car.
+    const Corner beside={5000,0,1600};const Hang over=RallyArm::best(ground,beside,behind(beside,300,1330));
+    const auto free=RallyArm::place(over,beside,behind(beside,300,1330));
+    assert(over.turn!=0 && std::fabs(over.turn)<.8f && over.lift<60 && over.share>.9f);
+    assert(near(std::hypot(free.eye.x-beside.x,free.eye.z-beside.z),std::hypot(300,1330)*over.share,2) && free.eye.z<beside.z+1330);
+    for(float s=.55f;s<1;s+=.02f)assert(130+(free.eye.y-130)*s>ground.at(beside.x+(free.eye.x-beside.x)*s,beside.z+(free.eye.z-beside.z)*s));
+    // The same when the bank is on the other side of the picture.
+    const Hang other=RallyArm::best(ground,beside,behind(beside,-300,1330));
+    assert(near(other.turn,-over.turn,.1f));
+    // With its back to a cliff it has nowhere to go but up and closer, but not too close.
     const Corner below={15000,0,1500};const Hang close=RallyArm::best(ground,below,behind(below,0,1363));
     const auto steep=RallyArm::place(close,below,behind(below,0,1363));
-    assert(close.share<.6f && steep.eye.z<2010 && steep.eye.y<1500);
-    assert(std::hypot(steep.eye.z-below.z,steep.eye.y-130)>1100);
+    assert(close.share<1 && steep.eye.z<2010 && steep.eye.y<1900);
+    assert(std::hypot(std::hypot(steep.eye.z-below.z,steep.eye.x-below.x),steep.eye.y-130)>1100);
 
-    // It gives way within a tenth of a second or two, and takes longer to come back. After a cut it is there at once.
+    // It gives way within a moment, and takes longer to come back. After a cut it is there at once.
     Arm arm;const Corner open={5000,0,-1000};
-    arm.follow(ground,open,behind(open,0,1363),0,1);
+    arm.follow(ground,open,behind(open,300,1330),0,1);
     float last=0,most=0;
-    for(int n=1;n<=60;n++){
-        const Hang now=arm.follow(ground,beside,behind(beside,0,1363),n/60.,1);
-        most=std::max(most,std::fabs(now.lift-last));last=now.lift;
-        if(n==15)assert(now.lift>.9f*over.lift);
+    for(int n=1;n<=90;n++){
+        const Hang now=arm.follow(ground,beside,behind(beside,300,1330),n/60.,1);
+        most=std::max(most,std::fabs(now.turn-last));last=now.turn;
+        if(n==30)assert(std::fabs(now.turn)>.9f*std::fabs(over.turn));
     }
-    assert(most<.2f*over.lift && near(last,over.lift,1));
-    const Hang later=arm.follow(ground,open,behind(open,0,1363),1.1,1);
-    assert(later.lift>.7f*over.lift);
-    const Hang cut=arm.follow(ground,open,behind(open,0,1363),1.2,2);
-    assert(cut.lift==0 && cut.share==1);
+    assert(most<.2f*std::fabs(over.turn) && near(last,over.turn,.01f));
+    const Hang later=arm.follow(ground,open,behind(open,300,1330),1.6,1);
+    assert(std::fabs(later.turn)>.7f*std::fabs(over.turn));
+    const Hang cut=arm.follow(ground,open,behind(open,300,1330),1.7,2);
+    assert(cut.turn==0 && cut.lift==0 && cut.share==1);
     std::puts("Camera arm: open road, tunnel, bank, cliff and its pace OK");
 }

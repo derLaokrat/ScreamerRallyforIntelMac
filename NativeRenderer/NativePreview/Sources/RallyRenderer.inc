@@ -405,10 +405,11 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
             if(car==actors.end())return camera;
             const float4 at=car->place.columns[3];
             const RallyGround::Corner place={at.x,at.y,at.z},eye={camera.eye.x,camera.eye.y,camera.eye.z};
-            const auto placed=RallyArm::place(s.arms[n].follow(course->solid,place,eye,shown,moment.cuts[n]),place,eye);
-            const float c=std::cos(placed.down),d=std::sin(placed.down);
+            const auto hang=s.arms[n].follow(course->solid,place,eye,shown,moment.cuts[n]);const auto placed=RallyArm::place(hang,place,eye);
+            const float c=std::cos(placed.down),d=std::sin(placed.down),round=std::cos(hang.turn),aside=std::sin(hang.turn);
             camera.eye={placed.eye.x,placed.eye.y,placed.eye.z};
-            camera.rotation=simd_mul(simd_matrix_from_rows((float3){1,0,0},(float3){0,c,-d},(float3){0,d,c}),camera.rotation);
+            camera.rotation=simd_mul(simd_matrix_from_rows((float3){1,0,0},(float3){0,c,-d},(float3){0,d,c}),
+                simd_mul(camera.rotation,simd_matrix_from_rows((float3){round,0,aside},(float3){0,1,0},(float3){-aside,0,round})));
             return camera;
         };
         const ViewCamera main=hung(between(a.main,b.main,moment.pose.main),0,moment.cameraMode),

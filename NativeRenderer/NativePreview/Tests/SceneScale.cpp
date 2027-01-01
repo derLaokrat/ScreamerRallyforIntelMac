@@ -28,10 +28,17 @@ int main() {
         for(int n=0;n<20;n++){run(s,card,300);s.cut();}
         assert(s.changes()==1);
     }
-    {   // Too slow for good: it steps down while driving, once or twice, and then stays.
+    {   // Too slow: it steps down while driving, within half a second and in one go, and then stays.
         SceneScale s;const Card card{3,20};
+        run(s,card,31);
+        assert(s.scale()<1 && card.at(s.scale())<.92*1000/60 && s.changes()==1);
         run(s,card,6000);
-        assert(s.scale()<1 && card.at(s.scale())<1.02*1000/60 && s.changes()<=2);
+        assert(s.changes()==1);
+    }
+    {   // The same when the pictures come just in time, or just too late.
+        SceneScale s;const Card card{2,14};
+        run(s,card,200);
+        assert(s.scale()==.9 && s.changes()==1 && card.at(.9)<.85*1000/60);
     }
     {   // An easy course after a hard one gets its pixels back, one step at every cut.
         SceneScale s;
