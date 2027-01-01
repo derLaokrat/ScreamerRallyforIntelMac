@@ -15,7 +15,7 @@ const std::array<LeagueRules, 3>& leagues() {
     // Tarmac and dirt, wide and narrow take turns, and so do our courses and the guests.
     static const std::array<LeagueRules, 3> all{{{"Easy", "Easy championship", Level::Rookie, 4, 0, 1, {2, 3, 4, 6}},
                                                  {"Medium", "Medium championship", Level::Normal, 4, 2, 2, {5, 7, 1, 9, 10, 0, 8, 6}},
-                                                 {"Hard", "Hard championship", Level::Pro, 5, 4, 3, {2, 7, 3, 8, 4, 9, 0, 10, 5, 11, 1, 12, 6}}}};
+                                                 {"Hard", "Hard championship", Level::Pro, 5, 4, 3, {2, 7, 3, 8, 4, 9, 0, 10, 5, 11, 1, 13, 12, 6}}}};
     return all;
 }
 

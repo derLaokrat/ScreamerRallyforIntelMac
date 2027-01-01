@@ -38,6 +38,7 @@ struct Course {
     std::vector<RallyPlants::Kind> plantKinds;
     std::shared_ptr<const Terrain> terrain;                     // of a guest whose land is made of matters
     float4 air={0,0,0,0};                                       // in a wide land one sees it by day: its color, and how much of it lies over a unit
+    float4 sun=Conditions::kNoon;                               // where it stands by day; more than 0 at the end is a golden evening
     std::array<Sky,skyCount> skies;                             // the last one only where it rains
     std::array<std::vector<id<MTLTexture>>,2> surroundings;     // what paint and windows reflect: outdoors first, then lamps and tunnels
     std::map<std::string,std::shared_ptr<Model>> effects;       // what else moves, by the names of the game
@@ -196,9 +197,16 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
         if(![air isKindOfClass:NSArray.class] || air.count!=4 || [air[3] floatValue]<1000)throw std::runtime_error("Invalid air");
         course->air=(float4){[air[0] floatValue],[air[1] floatValue],[air[2] floatValue],1/[air[3] floatValue]};
     }
+    if(NSArray *sun=about[@"course"][@"sun"]){
+        if(![sun isKindOfClass:NSArray.class] || sun.count!=4)throw std::runtime_error("Invalid sun");
+        const float3 toward={[sun[0] floatValue],[sun[1] floatValue],[sun[2] floatValue]};const float gold=[sun[3] floatValue];
+        if(!(simd_length(toward)>.5f) || !(gold>=0) || gold>1 || (gold>0 && std::any_of(course->batches.begin(),course->batches.end(),[](const Batch &b){return b.land;})))throw std::runtime_error("Invalid sun");
+        const float3 unit=simd_normalize(toward);course->sun=(float4){unit.x,unit.y,unit.z,gold};
+    }
     course->middle=(mesh.low+mesh.high)*.5f;course->reach=std::max(simd_length(mesh.high-mesh.low)*.5f,1.f);
     std::vector<Batch> hall;
     if(track==stadium)hall=joinHall(mesh,pictures.count);
+    cutIntoPieces(course->batches,mesh);
     course->vertices=meshBuffer(mesh.vertices,device);course->indices=meshBuffer(mesh.indices,device);
     course->grains=rallyGrains(like,pictures,course->batches,loader);
     auto ground=rallyGroundMap(course->grains,course->batches,mesh.vertices.data(),mesh.indices.data(),course->line,plantShades(*course));

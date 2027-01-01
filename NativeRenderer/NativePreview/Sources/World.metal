@@ -11,6 +11,7 @@ struct ConditionsUniforms {
     float4 fogTable[16];
     float4 rain;                // how wet the ground is, 1 while it rains, seconds for what moves in it
     float4 air;                 // the color of the air by day, and how much of it lies over a unit. On most courses none
+    float4 sun;                 // from where it shines on leaves, and how golden the evening is
 };
 // The same for everything in one view.
 struct View {
@@ -49,6 +50,11 @@ struct VertexOut {
 // The depth is the near end of the view divided by the distance: 1 there, and 0
 // where nothing ends. So a number says the same far away as close by.
 constant float nearest=128.f;
+// The corners of a course bring the light on them. Where this is the gold of an evening, it is
+// only there on a clear evening: at night, in fog and in the rain it has hardly any color.
+static float3 lightAtThisTime(float3 light,constant ConditionsUniforms &conditions) {
+    return conditions.sun.w<0.f?mix(light,float3(dot(light,float3(.30f,.59f,.11f))),-.85f*conditions.sun.w):light;
+}
 vertex VertexOut courseVertex(CourseVertex v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]]) {
     VertexOut o;
     o.relativeWorld=(thing.place*float4(v.position,1.f)).xyz-view.eye.xyz;
@@ -57,7 +63,7 @@ vertex VertexOut courseVertex(CourseVertex v [[stage_in]],constant View &view [[
     // A hair to the front for each layer: an inch in a hundred meters.
     o.position.z*=1.f+(v.layer+thing.extra.z)*2.4e-4f;
     o.uv=v.uv;
-    o.color=v.color;
+    o.color=float4(lightAtThisTime(v.color.rgb,view.conditions),v.color.a);
     return o;
 }
 // The paint of a car shows its surroundings as the original computed it: from
@@ -66,6 +72,11 @@ static float2 reflectionUV(float3 toward,float3 normal,float2 scroll) {
     const float3 incident=toward*rsqrt(max(dot(toward,toward),1e-20f));
     const float3 reflected=2.f*dot(normal,incident)*normal-incident;
     return (127.f+rint(127.f*reflected.xz))/256.f-scroll;
+}
+// In the evening the side of a car that looks to the sun is golden.
+static float3 eveningOn(float3 normal,constant ConditionsUniforms &conditions) {
+    const float facing=.5f+.5f*dot(normal,conditions.sun.xyz)*rsqrt(max(dot(normal,normal),1e-10f));
+    return mix(float3(1.f),mix(float3(.84f,.87f,.95f),float3(1.16f,1.02f,.80f),facing),max(conditions.sun.w,0.f));
 }
 vertex VertexOut carVertex(CarVertex v [[stage_in]],constant View &view [[buffer(1)]],constant Thing &thing [[buffer(5)]]) {
     const float3 world=(thing.place*float4(v.position,1.f)).xyz;
@@ -78,6 +89,7 @@ vertex VertexOut carVertex(CarVertex v [[stage_in]],constant View &view [[buffer
     if(pull!=0.f && o.position.w>nearest)o.position.z*=o.position.w/max(o.position.w-pull,nearest);
     o.uv=v.uv;
     o.color=v.color;
+    if(thing.look.z<1.5f)o.color.rgb*=eveningOn((thing.place*float4(v.normal,0.f)).xyz,view.conditions);      // not beams of light
     if(thing.look.w>.5f)
         o.uv=reflectionUV((view.toEye*float4(world,1.f)).xyz,(view.toEye*thing.place*float4(v.normal,0.f)).xyz,thing.extra.xy);
     return o;
@@ -135,7 +147,7 @@ vertex VertexOut rallyWheelVertex(CarVertex v [[stage_in]],constant View &view [
     o.position=view.toScreen*float4(o.relativeWorld,1.f);
     o.viewDepth=o.position.w;
     o.uv=thing.extra.w>0.f?v.position.yz:v.uv-thing.extra.yz;       // from the axle
-    o.color=v.color;
+    o.color=float4(v.color.rgb*eveningOn((thing.place*float4(v.normal,0.f)).xyz,view.conditions),v.color.a);
     if(thing.extra.w>0.f)o.color.a=abs(v.position.x)/thing.extra.w;
     return o;
 }
@@ -592,7 +604,10 @@ static float3 rallyLayer(texture2d<float> grain,sampler tile,float2 at,float2 dx
     const float soft=1.3f*size;
     const float2 place=RALLY_TURNED(at)*size,right=RALLY_TURNED(dx)*soft,below=RALLY_TURNED(dy)*soft;
     #undef RALLY_TURNED
-    const float3 g=grain.sample(tile,place,gradient2d(right,below)).rgb*2.f-1.f;
+    // With only a few pixels for a whole tile nothing of it is left to see, and nobody has to look.
+    const float there=1.f-smoothstep(.05f,.16f,max(dot(right,right),dot(below,below)));
+    if(there<=0.f)return 0.f;
+    const float3 g=there*(grain.sample(tile,place,gradient2d(right,below)).rgb*2.f-1.f);
     return float3(turn.x*g.r+turn.y*g.g,turn.x*g.g-turn.y*g.r,g.b);
 }
 static float3 rallyGrain(texture2d<float> grain,sampler tile,float2 at,float2 dx,float2 dy,float size,float uneven) {
@@ -722,7 +737,7 @@ fragment float4 rallyEdgeFragment(VertexOut v [[stage_in]],constant View &view [
         texture2d<float> above [[texture(3)]],texture2d<float> painting [[texture(4)]],sampler picture [[sampler(0)]],sampler tile [[sampler(1)]],
         constant Shades &shades [[buffer(3)]],constant RallySurface &s [[buffer(4)]],constant RallySky &sky [[buffer(6)]]) {
     const float4 picked=base.sample(picture,v.uv);
-    if(v.color.a+.7f*(picked.a-.5f)<.5f)discard_fragment();
+    if(v.color.a+.7f*(picked.a-.5f)<.5f){discard_fragment();return 0.f;}
     return rallySurface(picked.rgb,v,view,one,two,above,painting,tile,shades,s,sky);
 }
 // The land beyond the verges (course_files.py). Its vertices bring their normal
@@ -775,21 +790,29 @@ struct TerrainSpot { float2 at,dx,dy; };
 static float3 matterAt(texture2d_array<float> matters,sampler tile,uint which,TerrainSpot p,float size) {
     return matters.sample(tile,p.at*size,which,gradient2d(p.dx*size,p.dy*size)).rgb;
 }
+// How much of a tile of this size one can still see.
+static float matterThere(TerrainSpot p,float size) {
+    return 1.f-smoothstep(.12f,.60f,size*size*max(dot(p.dx,p.dx),dot(p.dy,p.dy)));
+}
 // The same ground in a second, larger size and turned a little: nobody sees that it repeats.
 static float3 matterOn(texture2d_array<float> matters,sampler tile,uint which,TerrainSpot p,float size) {
     TerrainSpot q;const float2 a=float2(.957f,.290f)*.137f,b=float2(-.290f,.957f)*.137f;
     q.at=float2(dot(p.at,a),dot(p.at,b));q.dx=float2(dot(p.dx,a),dot(p.dx,b));q.dy=float2(dot(p.dy,a),dot(p.dy,b));
-    return .62f*matterAt(matters,tile,which,p,size)+.38f*matterAt(matters,tile,which,q,size);
+    // Where a pixel holds a whole tile of the small one, it has but one color, and the large one has the same.
+    const float there=.62f*matterThere(p,size);
+    float3 color=(1.f-there)*matterAt(matters,tile,which,q,size);
+    if(there>0.f)color+=there*matterAt(matters,tile,which,p,size);
+    return color;
 }
 static float terrainNoise(texture2d<float> noise,sampler tile,TerrainSpot p,float size,float2 aside) {
     return noise.sample(tile,p.at*size+aside,gradient2d(p.dx*size,p.dy*size)).r*8.f-4.f;          // its mean is 0, and its spread 1
 }
-static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,float4 cover,float4 light,float every,
-        texture2d_array<float> matters,texture2d<float> noise,sampler tile,constant Terrain &land) {
+static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,float4 cover,float4 light,constant ConditionsUniforms &conditions,
+        texture2d_array<float> matters,texture2d<float> noise,sampler tile,sampler fine,constant Terrain &land) {
     const float3 n=normalize(normal);
     TerrainSpot top;top.at=place.xz;top.dx=right.xz;top.dy=below.xz;
-    const float small=terrainNoise(noise,tile,top,land.sizes[1].z,float2(.7f,.1f)),middle=terrainNoise(noise,tile,top,land.sizes[1].z*.135f,float2(.3f,.6f)),
-        wide=terrainNoise(noise,tile,top,land.sizes[1].w,float2(0.f,0.f));
+    const float small=terrainNoise(noise,fine,top,land.sizes[1].z,float2(.7f,.1f)),middle=terrainNoise(noise,fine,top,land.sizes[1].z*.135f,float2(.3f,.6f)),
+        wide=terrainNoise(noise,fine,top,land.sizes[1].w,float2(0.f,0.f));
     // How much of each cover lies here. Each one hides what came before it.
     // Where nothing of it was sown, chance does not bring it either.
     float4 share;
@@ -817,21 +840,24 @@ static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,f
             TerrainSpot side;
             side.at=float2(k?place.x:place.z,-place.y);side.dx=float2(k?right.x:right.z,-right.y);side.dy=float2(k?below.x:below.z,-below.y);
             const float size=land.sizes[1].x;
-            rock+=part*(.40f*matterAt(matters,tile,4,side,size)+.34f*matterAt(matters,tile,4,side,size*.164f)+.26f*matterAt(matters,tile,4,side,size*.027f));
+            const float there=.40f*matterThere(side,size);
+            float3 face=(.74f-there)*matterAt(matters,tile,4,side,size*.164f)+.26f*matterAt(matters,tile,4,side,size*.027f);
+            if(there>0.f)face+=there*matterAt(matters,tile,4,side,size);
+            rock+=part*face;
         }
         color+=share.z*(1.f-share.w)*rock*(1.f+.09f*middle+.07f*wide);
     }
     if(share.w>.004f)color+=share.w*matterOn(matters,tile,5,top,land.sizes[1].y)*(1.f-.26f*light.x);
     // At night, in fog and in the rain the light comes from everywhere.
-    const float sun=mix(light.x,.45f,.6f*every);
-    color*=sun*land.tints[0].rgb+light.y*land.tints[1].rgb;
+    const float every=everywhere(conditions),sun=mix(light.x,.45f,.6f*every);
+    color*=lightAtThisTime(sun*land.tints[0].rgb+light.y*land.tints[1].rgb,conditions);
     return land.tints[3].w>0.f?rallyFlecks(color,place.xz,max(length(right.xz),length(below.xz)),.75f*light.x+.5f*light.y,land.tints[3].w*(1.f-every)):color;
 }
 fragment float4 rallyTerrainFragment(TerrainOut v [[stage_in]],constant View &view [[buffer(1)]],
-        texture2d_array<float> matters [[texture(0)]],texture2d<float> noise [[texture(1)]],sampler tile [[sampler(0)]],
+        texture2d_array<float> matters [[texture(0)]],texture2d<float> noise [[texture(1)]],sampler tile [[sampler(0)]],sampler fine [[sampler(1)]],
         constant Shades &shades [[buffer(3)]],constant Terrain &land [[buffer(4)]]) {
     const float3 place=v.relativeWorld+view.eye.xyz;
-    float3 rgb=rallyLandOf(place,dfdx(v.relativeWorld),dfdy(v.relativeWorld),v.normal,v.cover,v.light,everywhere(view.conditions),matters,noise,tile,land);
+    float3 rgb=rallyLandOf(place,dfdx(v.relativeWorld),dfdy(v.relativeWorld),v.normal,v.cover,v.light,view.conditions,matters,noise,tile,fine,land);
     rgb*=1.f-.20f*view.conditions.rain.x;
     if(v.viewDepth<16000.f)rgb*=carShade(place,shades);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
@@ -854,11 +880,12 @@ struct PlantOut {
     float side [[flat]];                // from afar: which side one sees, in eighths of a turn, or which one of a crowd
 };
 static float3 plantColor(float3 rgb,PlantOut v,constant View &view) {
-    const float3 sun=float3(.46011f,.72017f,.52012f);
-    const float facing=saturate(.5f+.5f*dot(normalize(v.normal),sun));
+    const float facing=saturate(.5f+.5f*dot(normalize(v.normal),view.conditions.sun.xyz));
     // At night, in fog and in the rain the light comes from everywhere.
-    const float light=v.tint.x*v.open*mix(.50f+.58f*powr(facing,1.4f),.80f,.6f*everywhere(view.conditions));
-    return conditionsWorldRGB(saturate(rgb*light*float3(1.f+v.tint.y,1.f,1.f-v.tint.y)),v.viewDepth,view.conditions);
+    float3 light=mix(.50f+.58f*powr(facing,1.4f),.80f,.6f*everywhere(view.conditions));
+    // In the evening it is gold on one side, and the blue of the sky on the other.
+    if(view.conditions.sun.w>0.f)light=mix(light,float3(.60f,.61f,.65f)+powr(facing,2.2f)*float3(1.10f,.82f,.47f),view.conditions.sun.w);
+    return conditionsWorldRGB(saturate(rgb*light*v.tint.x*v.open*float3(1.f+v.tint.y,1.f,1.f-v.tint.y)),v.viewDepth,view.conditions);
 }
 // Thin leaves would vanish in the smaller copies of a picture. There less of them is enough.
 static bool plantThere(float alpha,float2 across,float2 down) {
@@ -891,7 +918,7 @@ fragment float4 rallyPlantFragment(PlantOut v [[stage_in]],constant View &view [
                                    texture2d<float> picture [[texture(0)]],sampler tile [[sampler(0)]]) {
     const float2 size=float2(picture.get_width(),picture.get_height()),across=dfdx(v.uv),down=dfdy(v.uv);
     const float4 color=picture.sample(tile,v.uv);
-    if(plantOrder(v.position)>v.share || (plant.frame.w>0.f && !plantThere(color.a,across*size,down*size)))discard_fragment();
+    if(plantOrder(v.position)>v.share || (plant.frame.w>0.f && !plantThere(color.a,across*size,down*size))){discard_fragment();return 0.f;}
     return float4(plantColor(color.rgb,v,view),1.f);
 }
 // From afar: a picture that turns to the eye around the stem. Each of a crowd is one of its people, from 8 on the other way round.
@@ -920,7 +947,7 @@ fragment float4 rallyFarPlantFragment(PlantOut v [[stage_in]],constant View &vie
     const float4 a=sides.sample(picture,(float2(one&3u,one>>2)+at)*cell,gradient2d(across,down)),
                  b=sides.sample(picture,(float2(two&3u,two>>2)+at)*cell,gradient2d(across,down));
     const float4 color=mix(a,b,saturate((fract(v.side)-.3f)/.4f));
-    if(plantOrder(v.position)<=v.share || !plantThere(color.a,across*size,down*size))discard_fragment();
+    if(plantOrder(v.position)<=v.share || !plantThere(color.a,across*size,down*size)){discard_fragment();return 0.f;}
     // Round like the crown in it.
     const float2 out=float2(v.uv.x*2.f-1.f,1.f-2.f*v.uv.y),toward=v.normal.xz;
     const float front=sqrt(max(.08f,1.f-dot(out,out)));

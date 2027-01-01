@@ -9,6 +9,8 @@ enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multipl
 
 // Triangles that are drawn together.
 enum class Wheel : uint8_t { None,Rim,Tire };        // a rim with the side of its tire, and the tread around both
+// Some triangles of a course that lie beside each other, and a ball around them.
+struct Piece { uint32_t first=0,count=0;float3 middle={0,0,0};float reach=0; };
 struct Batch {
     uint32_t first=0,count=0;
     NSInteger texture=-1;                       // the number of its picture, or none
@@ -28,6 +30,7 @@ struct Batch {
     bool tiled=false;                           // a surface of the hall, which repeats its picture
     bool stand=false;                           // the people in it
     std::vector<float4x4> placements;           // of something that moves by itself
+    std::vector<Piece> pieces;                  // in this order. Only those in sight are drawn. Without any, all of it is
     // ---- of a car, or of something around it
     int part=-1;                                // the place of its part among those of the car
     bool gear=false;                            // wheels and what carries them, which Rally painted before the body
@@ -66,6 +69,47 @@ struct Mesh {
     std::vector<uint32_t> indices;
     float3 low,high;
 };
+// Divides the surfaces of a course, so that one need not draw all of them at once: again and
+// again in the middle of their longer side. In a piece the triangles keep their order.
+static void cutIntoPieces(std::vector<Batch> &batches,Mesh &mesh) {
+    constexpr size_t most=640;
+    std::vector<uint32_t> order,sorted;std::vector<float3> middle;std::vector<std::pair<size_t,size_t>> open;
+    auto place=[&](uint32_t n){const auto &v=mesh.vertices[n];return (float3){v.x,v.y,v.z};};
+    for(Batch &b:batches){
+        const size_t count=b.count/3;
+        b.pieces.clear();
+        if(!count || !b.placements.empty())continue;
+        uint32_t *corners=mesh.indices.data()+b.first;
+        middle.resize(count);order.resize(count);sorted.clear();sorted.reserve(3*count);
+        for(size_t n=0;n<count;n++){
+            middle[n]=(place(corners[3*n])+place(corners[3*n+1])+place(corners[3*n+2]))/3;order[n]=(uint32_t)n;
+        }
+        open.assign(1,{0,count});
+        while(!open.empty()){
+            const auto [from,to]=open.back();open.pop_back();
+            const auto start=order.begin()+(std::ptrdiff_t)from,end=order.begin()+(std::ptrdiff_t)to;
+            if(to-from>most){
+                float3 low=middle[*start],high=low;
+                for(auto n=start;n!=end;++n){low=simd_min(low,middle[*n]);high=simd_max(high,middle[*n]);}
+                const float3 size=high-low;const int axis=size.x>=size.z?(size.x>=size.y?0:1):(size.z>=size.y?2:1);
+                const size_t half=from+(to-from)/2;
+                std::nth_element(start,order.begin()+(std::ptrdiff_t)half,end,[&](uint32_t a,uint32_t c){return middle[a][axis]<middle[c][axis];});
+                open.push_back({half,to});open.push_back({from,half});
+                continue;
+            }
+            std::sort(start,end);
+            Piece piece;piece.first=b.first+(uint32_t)sorted.size();piece.count=(uint32_t)(3*(to-from));
+            float3 low=place(corners[3**start]),high=low;
+            for(auto n=start;n!=end;++n)for(size_t c=0;c<3;c++){
+                const uint32_t corner=corners[3**n+c];
+                sorted.push_back(corner);low=simd_min(low,place(corner));high=simd_max(high,place(corner));
+            }
+            piece.middle=(low+high)/2;piece.reach=simd_length(high-low)/2+1;
+            b.pieces.push_back(piece);
+        }
+        std::copy(sorted.begin(),sorted.end(),corners);
+    }
+}
 template<class T> static std::vector<T> numbersFromFile(NSString *path) {
     NSData *data=[NSData dataWithContentsOfFile:path options:0 error:nil];
     if(!data.length || data.length%sizeof(T) || data.length>256*1024*1024)throw std::runtime_error("Incomplete mesh");

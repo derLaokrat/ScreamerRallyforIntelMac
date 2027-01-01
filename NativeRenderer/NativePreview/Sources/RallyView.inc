@@ -35,6 +35,7 @@ struct Pipelines {
     id<MTLDepthStencilState> solid,nearer,mixedDepth,behind,flat;
     id<MTLDepthStencilState> gear,decal,overReflection,besideReflection;
     id<MTLSamplerState> clamped,smooth,tiles,leaves,wrapped;
+    id<MTLSamplerState> ground,fine;            // the matters of a land, and what is laid over a picture from close by
 };
 
 static void configureBlend(MTLRenderPipelineColorAttachmentDescriptor *color,BlendMode mode) {
@@ -147,6 +148,8 @@ static Pipelines makePipelines(id<MTLLibrary> library) {
     };
     p.clamped=sampler(MTLSamplerAddressModeClampToEdge,1);p.smooth=sampler(MTLSamplerAddressModeClampToEdge,8);
     p.wrapped=sampler(MTLSamplerAddressModeRepeat,1);p.tiles=sampler(MTLSamplerAddressModeRepeat,8);p.leaves=sampler(MTLSamplerAddressModeRepeat,2);
+    // Only what one looks at needs many looks at it: a picture eight, the grain over it two.
+    p.ground=sampler(MTLSamplerAddressModeRepeat,4);p.fine=sampler(MTLSamplerAddressModeRepeat,2);
     return p;
 }
 
@@ -246,6 +249,7 @@ struct Look {
     id<MTLTexture> reflections=nil;                     // for a copy of the course that the windows can show
     std::shared_ptr<const Course> around;               // whose surroundings the paint reflects
     bool first=true;                                    // the others leave the rest of the picture alone
+    id<MTLCounterSampleBuffer> meter=nil;               // where the card writes how late it was after each part
 };
 // ---- rain: a box of drops that goes along with the eye. As in World.metal.
 struct RainUniforms { float4 size,offset,streak,pixels; };
@@ -265,6 +269,7 @@ static RainUniforms rainUniforms(const Look &look) {
     return u;
 }
 
+constexpr NSUInteger lookParts=6;                        // depth, plants, course, land, cut-outs and sky, cars
 struct LookResult { uint32_t cars=0,effects=0,grains=0,plants=0,draws=0,shades=0;bool reflected=false; };
 
 // Sets only what differs from the last draw. beside: a normal or a layer for each corner.
@@ -328,6 +333,9 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         if(count==4)shades.cars[result.shades++]=shade;
     }
     shades.count.x=result.shades;
+    float columns[16];memcpy(columns,&view.toScreen,sizeof(columns));
+    const RallySight sight(columns);
+    auto mark=[&](NSUInteger part){if(look.meter)[brush.e sampleCountersInBuffer:look.meter atSampleIndex:part withBarrier:YES];};
 
     auto begin=[&](double scale=1){
         brush=Brush();brush.e=[command renderCommandEncoderWithDescriptor:pass];
@@ -343,20 +351,35 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     auto place=[&](const ThingUniforms &thing){
         [brush.e setVertexBytes:&thing length:sizeof(thing) atIndex:5];[brush.e setFragmentBytes:&thing length:sizeof(thing) atIndex:5];
     };
-    auto triangles=[&](const Batch &b,id<MTLBuffer> indices){
-        [brush.e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:b.count indexType:MTLIndexTypeUInt32 indexBuffer:indices indexBufferOffset:(NSUInteger)b.first*4];
+    auto some=[&](uint32_t first,uint32_t count,id<MTLBuffer> indices){
+        [brush.e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32 indexBuffer:indices indexBufferOffset:(NSUInteger)first*4];
         result.draws++;
+    };
+    auto triangles=[&](const Batch &b,id<MTLBuffer> indices){some(b.first,b.count,indices);};
+    // What of a surface is in sight, from where to where.
+    std::vector<std::pair<uint32_t,uint32_t>> seen;
+    auto lookFor=[&](const Batch &b){
+        seen.clear();
+        if(b.pieces.empty())seen.push_back({b.first,b.count});
+        for(const auto &piece:b.pieces){
+            const float3 from=piece.middle-eye.place;
+            if(!sight.sees(from.x,from.y,from.z,piece.reach))continue;
+            if(!seen.empty() && seen.back().first+seen.back().second==piece.first)seen.back().second+=piece.count;
+            else seen.push_back({piece.first,piece.count});
+        }
+        return !seen.empty();
     };
 
     // ---- the course
     auto drawCourse=[&](const Batch &b,bool depthOnly){
+        if(!lookFor(b))return;
         ThingUniforms thing={placementAt(b.placements,look.clock),(float4){0,b.alphaTest,0,0},(float4){0,0,0,0}};
         brush.mesh(course->vertices,course->layers);brush.sides(b.doubleSided);
         // Walls reach up to the eye. Cut off half a meter before it, as in the
         // original, a wide picture shows at its edge what is behind them.
         brush.nearest(!eye.beside && !b.alphaTest);
         brush.test(pipes.solid,CourseSurface);
-        if(depthOnly){brush.use(pipes.depthOnly);place(thing);triangles(b,course->indices);return;}
+        if(depthOnly){brush.use(pipes.depthOnly);place(thing);for(const auto &[first,count]:seen)some(first,count,course->indices);return;}
         const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,b.animation,look.clock);
         thing.look.x=number>=0;
         [brush.e setFragmentTexture:b.stand?course->people:number<0?white:course->pictures[(size_t)number] atIndex:0];
@@ -368,22 +391,20 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
             [brush.e setFragmentTexture:grain.one atIndex:1];[brush.e setFragmentTexture:grain.two atIndex:2];
             [brush.e setFragmentTexture:b.land?sky.painting?:white:grain.above?:white atIndex:3];
             if(!b.land)[brush.e setFragmentTexture:sky.painting?:white atIndex:4];      // a wet road mirrors it
-            [brush.e setFragmentSamplerState:pipes.tiles atIndex:1];
+            [brush.e setFragmentSamplerState:pipes.fine atIndex:1];
             [brush.e setFragmentBytes:&grain.look length:sizeof(grain.look) atIndex:4];
         }else brush.use(b.across?pipes.tree:pipes.scenery);
         brush.sample(b.stand?pipes.smooth:b.tiled?pipes.tiles:b.alphaTest && !b.edge?pipes.clamped:pipes.smooth);
-        place(thing);triangles(b,course->indices);
+        place(thing);for(const auto &[first,count]:seen)some(first,count,course->indices);
     };
     // ---- land made of matters (RallyTerrain.inc)
     auto drawTerrain=[&](bool depthOnly){
         if(!course->terrain)return;
         const Terrain &land=*course->terrain;
-        float toScreen[16];memcpy(toScreen,&view.toScreen,sizeof(toScreen));
-        const RallySight sight(toScreen);
         brush.use(depthOnly?pipes.terrainDepth:pipes.terrain);brush.sides(false);brush.nearest(!eye.beside);brush.test(pipes.solid,CourseSurface);
         [brush.e setVertexBuffer:land.corners offset:0 atIndex:0];brush.vertices=nil;
         if(!depthOnly){
-            brush.sample(pipes.tiles);
+            brush.sample(pipes.ground);[brush.e setFragmentSamplerState:pipes.fine atIndex:1];
             [brush.e setFragmentTexture:land.matters atIndex:0];[brush.e setFragmentTexture:land.noise atIndex:1];
             [brush.e setFragmentBytes:&land.look length:sizeof(land.look) atIndex:4];
         }
@@ -397,11 +418,12 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     // From twenty-five meters on, the inside of what stands there closes its open back,
     // a little behind the wall that may stand in the same place, with its own picture.
     auto drawBack=[&](const Batch &b){
+        if(!lookFor(b))return;
         const NSInteger number=b.frames.empty()?b.texture:frameAt(b.frames,b.animation,look.clock);
         brush.mesh(course->vertices,course->layers);brush.cullMode(MTLCullModeFront);brush.nearest(false);
         brush.use(pipes.back);brush.test(pipes.nearer,CourseSurface);brush.sample(pipes.smooth);
         [brush.e setFragmentTexture:number<0?white:course->pictures[(size_t)number] atIndex:0];
-        place({matrix_identity_float4x4,(float4){number>=0?1.f:0.f,0,0,0},(float4){10240,0,-4,0}});triangles(b,course->indices);
+        place({matrix_identity_float4x4,(float4){number>=0?1.f:0.f,0,0,0},(float4){10240,0,-4,0}});for(const auto &[first,count]:seen)some(first,count,course->indices);
     };
 
     // ---- plants with a shape of their own: many of each kind at once
@@ -497,11 +519,12 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
     if(course){
         // The depth of everything solid first, and the plants before it, from the closest
         // on. Then what one sees of the course gets its grain, each pixel once.
+        mark(0);
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,true);
-        drawTerrain(true);
-        drawPlants();
+        drawTerrain(true);mark(1);
+        drawPlants();mark(2);
         for(const auto &b:course->batches)if(!b.alphaTest)drawCourse(b,false);
-        drawTerrain(false);
+        mark(3);drawTerrain(false);mark(4);
         for(const auto &b:course->batches)if(b.open)drawBack(b);
         for(const auto &b:course->batches)if(b.alphaTest)drawCourse(b,false);
         // What is left is the sky.
@@ -509,7 +532,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         [brush.e setVertexBytes:&heaven length:sizeof(heaven) atIndex:0];[brush.e setFragmentBytes:&heaven length:sizeof(heaven) atIndex:0];
         [brush.e setFragmentTexture:sky.painting?:white atIndex:0];
         [brush.e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        brush.vertices=nil;
+        brush.vertices=nil;mark(5);
     }
     if(look.watched)for(const Actor *actor:actors)if(actor->car>=0 && actor->name && *actor->name==*look.watched){
         // Its points in front of the course, and all of them.
@@ -556,6 +579,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         if(item.batch->overReflection)drawActor(*item.actor,*item.batch,Layer::OverReflection);
         drawActor(*item.actor,*item.batch);
     }
+    if(course)mark(6);
     [brush.e endEncoding];
     // What is in the air comes last, because it asks for the depth of everything else.
     const auto [room,at]=air.grains.empty()?std::pair<id<MTLBuffer>,size_t>{nil,0}:look.rooms->keep(air.grains,color.device);

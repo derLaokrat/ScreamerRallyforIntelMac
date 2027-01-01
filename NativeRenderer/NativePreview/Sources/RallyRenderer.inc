@@ -34,6 +34,8 @@ struct State {
     // ---- figures
     std::mutex metricsLock;
     FrameMetrics::Samples gpuMs,encodeMs,drawableWaitMs,intervals;
+    id<MTLCounterSampleBuffer> meter=nil;bool meterAsked=false;std::atomic<bool> metering{false};double meteredAt=0;    // how long the card takes for each part of a view
+    std::array<FrameMetrics::Samples,lookParts> partShares;
     FrameMetrics::Clock callbacks,targets;FrameMetrics::Presentations presented;FrameMetrics::Hitches hitches;
     uint64_t frames=0,racePictures=0,gpuErrors=0,gpuErrorsInARow=0,staleDrawables=0;double callbackGap=0,lastPresent=0,lastReport=0;
     NSString *lastGpuError=nil,*reportPath=nil,*displayScheduler=@"MTKView-60";int frameLatency=0;
@@ -379,12 +381,13 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
             l.eye=eyeOf(camera,(float)(viewport.width/viewport.height),mirror);l.eye.beside=mode==1;
             l.viewport=viewport;l.course=l.around=course;l.light=light;l.clock=now.animationClock;
             l.grains=b.grains.get();l.moment=a.gameClock+(b.gameClock-a.gameClock)*share;l.rooms=&s.rooms;l.haze=s.haze;
-            l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1,moment.wet,l.moment,course->air);
+            l.conditions=Conditions::makeUniforms(light,course->track==stadium,mode==1,moment.wet,l.moment,course->air,course->sun);
             const size_t second=!mirror && viewport.originY==0?0:1;
             l.speed=second?speed(a.rear,b.rear):speed(a.main,b.main);l.rain=s.shelter[second];
             l.actors=&actors;l.hidden=&hidden;l.first=!mirror && viewport.originY==0;l.reflections=mirror?nil:s.reflections;
             const std::string &label=moment.labels[mirror || viewport.originY==0?0:1];
             if(!mirror && !label.empty()){l.watched=&label;l.sight=s.sight;l.sightAt=32*s.sightRoom+(viewport.originY==0?0:16);}
+            if(!mirror && viewport.originY==0)l.meter=[self meterFor:command];
             return drawLook(l,s.pipes,command,s.view,s.depth,s.white);
         };
         // It does not rain in a tunnel. At its mouth the drops come and go within a moment.
@@ -483,7 +486,7 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         l.eye=eyeOf(flightCamera(*course,s.flight),window.width/window.height);l.viewport={0,0,window.width,window.height,0,1};
         l.course=course;l.rooms=&s.rooms;l.light=(Light)page.light;l.clock=(uint16_t)(uint64_t)(nowSeconds()*256);
         l.moment=s.flightAt;l.speed=-(float)(38*256)*(float3){l.eye.turn.columns[0].z,l.eye.turn.columns[1].z,l.eye.turn.columns[2].z};
-        l.conditions=Conditions::makeUniforms(l.light,course->track==stadium,false,l.light==Light::Rain?1:0,l.moment,course->air);
+        l.conditions=Conditions::makeUniforms(l.light,course->track==stadium,false,l.light==Light::Rain?1:0,l.moment,course->air,course->sun);
         s.looks[0]=drawLook(l,s.pipes,command,s.view,s.depth,s.white);
     }
 
@@ -560,6 +563,38 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
     }
     [self finish:command drawable:drawable race:showing==Showing::Race?moment.race:0 counted:showing==Showing::Race && !hasPage && moment.pose.gameClock>0 began:began zoom:zoom];
     return command;
+}
+// Twice a second the card writes down when it is done with each part of a view, for whoever wants to know:
+// defaults write local.screamer-rally.metal-player CardParts -bool YES
+- (id<MTLCounterSampleBuffer>)meterFor:(id<MTLCommandBuffer>)command {
+    State &s=*state;
+    if(!s.meterAsked){
+        s.meterAsked=true;
+        if([NSUserDefaults.standardUserDefaults boolForKey:@"CardParts"] && [s.device supportsCounterSampling:MTLCounterSamplingPointAtDrawBoundary])for(id<MTLCounterSet> set in s.device.counterSets)
+            if([set.name isEqualToString:MTLCommonCounterSetTimestamp]){
+                MTLCounterSampleBufferDescriptor *d=[MTLCounterSampleBufferDescriptor new];
+                d.counterSet=set;d.sampleCount=lookParts+1;d.storageMode=MTLStorageModeShared;
+                s.meter=[s.device newCounterSampleBufferWithDescriptor:d error:nil];
+            }
+    }
+    if(!s.meter || nowSeconds()-s.meteredAt<.5 || s.metering.exchange(true))return nil;
+    s.meteredAt=nowSeconds();
+    __weak PreviewRenderer *weakSelf=self;
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){
+        PreviewRenderer *r=weakSelf;if(!r)return;
+        State &t=*r->state;NSData *data=done.status==MTLCommandBufferStatusCompleted?[t.meter resolveCounterRange:NSMakeRange(0,lookParts+1)]:nil;
+        if(data.length>=(lookParts+1)*sizeof(MTLCounterResultTimestamp)){
+            const auto *at=(const MTLCounterResultTimestamp *)data.bytes;
+            bool good=at[lookParts].timestamp>at[0].timestamp;
+            for(NSUInteger n=0;n<=lookParts;n++)good=good && at[n].timestamp!=MTLCounterErrorValue && (!n || at[n].timestamp>=at[n-1].timestamp);
+            if(good){
+                std::lock_guard<std::mutex> guard(t.metricsLock);
+                for(NSUInteger n=0;n<lookParts;n++)t.partShares[n].add((double)(at[n+1].timestamp-at[n].timestamp)/(double)(at[lookParts].timestamp-at[0].timestamp));
+            }
+        }
+        t.metering=false;
+    }];
+    return s.meter;
 }
 // Everything that happens once the card is done, or the picture is on the screen.
 - (void)finish:(id<MTLCommandBuffer>)command drawable:(id<CAMetalDrawable>)drawable race:(int)race counted:(bool)counted began:(double)began zoom:(double)zoom {
@@ -680,6 +715,12 @@ static std::vector<std::array<float,2>> mapOf(const Course &course) {
         m[@"race_pictures"]=@{@"all":@(s.racePictures),@"count":@(s.hitches.pictures),@"late":@(s.hitches.late()),@"longest_ms":@(s.hitches.longest),
             @"late_system":@(s.hitches.called),@"late_app":@(s.hitches.described),@"late_card":@(s.hitches.drawn),@"late_other":@(s.hitches.other)};
         m[@"card_ms"]=@{@"mean":@(s.gpuMs.mean()),@"p95":@(percentile(s.gpuMs.values(),.95)),@"errors":@(s.gpuErrors),@"last_error":s.lastGpuError?:@""};
+        if(s.partShares[0].count){                          // of a view, in hundredths
+            static NSArray *parts=@[@"depth",@"plants",@"course",@"land",@"sky",@"cars"];
+            NSMutableDictionary *shares=[NSMutableDictionary dictionary];
+            for(NSUInteger n=0;n<lookParts;n++)shares[parts[n]]=@(lround(100*s.partShares[n].mean()));
+            m[@"card_parts"]=shares;
+        }
         m[@"app_ms"]=@{@"p95":@(percentile(s.encodeMs.values(),.95)),@"drawable_wait_p95":@(percentile(s.drawableWaitMs.values(),.95))};
         m[@"scene_scale"]=@{@"now":@(s.shownScale),@"lowest":@(s.sceneScale.lowest()),@"changes":@(s.sceneScale.changes())};
         m[@"display"]=@{@"scheduler":s.displayScheduler,@"target_hz":@(s.targets.hz()),@"callback_hz":@(s.callbacks.hz()),@"latency":@(s.frameLatency)};
