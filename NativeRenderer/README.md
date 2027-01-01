@@ -31,7 +31,7 @@ The app is one program: a window with a renderer, and a game core that knows not
 
 Depth is stored the other way round, 1 close by and 0 where nothing ends. So a number says as much far away as in front of the hood, and nothing has to be cut off in the distance.
 
-The camera behind a car hangs on an arm. Where the ground beside the road is higher than the camera, the arm lifts it over that ground or brings it closer to the car (`RallyArm.hpp`).
+The camera behind a car hangs on an arm. Where the ground beside the road is higher than the camera, the arm swings it softly to where the car came from, because there is always room, and lifts it or brings it closer only where that is not enough (`RallyArm.hpp`).
 
 The view itself can have fewer pixels than the display when a card is short of time (`SceneScale.hpp`). It changes its size only at a cut, never while driving.
 
