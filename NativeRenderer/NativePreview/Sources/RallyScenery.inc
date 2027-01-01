@@ -19,10 +19,10 @@ struct PictureRequest {
     bool painted()const{return colors && colors.width>4*base.width;}
 };
 
-// What to do with the picture of a surface. Only in China every picture has a
-// role of its own; elsewhere they keep their outlines, letters and seams.
-static PictureRole sceneryRole(int track,id picture,const Batch &b) {
-    if(track==2)return pictureRole(picture);
+// What to do with the picture of a surface. Some of the old ones in China have a
+// role of their own; all others keep their outlines, letters and seams.
+static PictureRole sceneryRole(id picture,const Batch &b) {
+    if(const PictureRole own=pictureRole(picture);own!=PictureRole::None)return own;
     return b.alphaTest>0?PictureRole::Cutout:b.groundDetail?PictureRole::Road:PictureRole::Surface;
 }
 

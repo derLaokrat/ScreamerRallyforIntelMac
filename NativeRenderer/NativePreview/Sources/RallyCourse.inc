@@ -221,7 +221,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
         auto want=[&](NSInteger number){
             if(number<0 || b.land)return;
             id<MTLTexture> base=course->pictures[(size_t)number];
-            const PictureRole role=sceneryRole(like,pictures[(NSUInteger)number],b);
+            const PictureRole role=sceneryRole(pictures[(NSUInteger)number],b);
             if(role==PictureRole::None || std::max(base.width,base.height)<16 || std::min(base.width,base.height)<4)return;
             auto &request=wanted[number];
             if(!request.base){request.base=base;request.role=role;}
