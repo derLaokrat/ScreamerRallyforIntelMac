@@ -68,15 +68,15 @@ inline const RaceHud::Fonts &fonts(){
     static const auto either=[](const std::vector<std::string> &english,const std::vector<std::string> &german,std::vector<std::string> same){
         const auto &own=RaceHud::german?german:english;same.insert(same.end(),own.begin(),own.end());return same;
     };
-    static const auto large=[]{std::vector<std::string> all={"China","Arizona","Wales"};all.insert(all.end(),names.begin(),names.end());return all;};
+    static const auto large=[]{std::vector<std::string> all={"China","Arizona","Wales","Rally Maremma"};all.insert(all.end(),names.begin(),names.end());return all;};
     static const std::vector<std::string> tokens[StyleCount]={
         letters(either({"Main menu","Your name","Track","Car","Transmission","Settings","High scores","Laps","Laps and weather","Championship","Congratulations","Better luck next time","Standings",
-                        "Setup","Multiplayer","Result","Canada","Italy","Sweden","Stadium"},
+                        "Setup","Multiplayer","Result","Canada","Sweden","Stadium"},
                        {"Hauptmenü","Dein Name","Strecke","Auto","Getriebe","Einstellungen","Bestzeiten","Runden","Runden und Wetter","Meisterschaft","Glückwunsch","Nächstes Mal mehr Glück","Zwischenstand",
-                        "Abstimmung","Zu mehreren","Ergebnis","Kanada","Italien","Schweden","Stadion"},
-                       {"Pause","China","Arizona","Wales","Motrail","Skendell","Kino","Sonell","Shield"})),
-        letters({}),either({"Canada","Italy","Sweden","Stadium","1","2nd","3rd","4th","5th","6th"},
-                           {"Kanada","Italien","Schweden","Stadion","1","Platz 2","Platz 3","Platz 4","Platz 5","Platz 6"},large()),
+                        "Abstimmung","Zu mehreren","Ergebnis","Kanada","Schweden","Stadion"},
+                       {"Pause","China","Arizona","Wales","Rally Maremma","Motrail","Skendell","Kino","Sonell","Shield"})),
+        letters({}),either({"Canada","Sweden","Stadium","1","2nd","3rd","4th","5th","6th"},
+                           {"Kanada","Schweden","Stadion","1","Platz 2","Platz 3","Platz 4","Platz 5","Platz 6"},large()),
         letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),letters({}),capitals(),capitals()};
     static const RaceHud::Fonts set={faces,tokens,StyleCount};
     return set;

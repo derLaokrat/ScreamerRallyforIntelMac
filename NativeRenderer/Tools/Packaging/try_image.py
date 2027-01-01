@@ -56,7 +56,7 @@ def start_with_something_else(app, output):
         file = support / 'Content/game' / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text('This is not the game.')
-    start(app, output, 'something-else', 12, support)
+    start(app, output, 'something-else', 20, support)
     said = json.loads((support / 'Notes/performance.json').read_text())['problem']
     if 'could not be prepared' not in said and 'nicht vorbereiten' not in said:
         raise SystemExit(f'The app said something else about these files: {said}')

@@ -140,6 +140,12 @@ class CourseTests(unittest.TestCase):
                 (root / course / 'scene.json').write_text('as it was')
                 (root / course / 'course.rally').write_bytes(b'the road of the game')
             (guests / 'course-5/course.rally').write_bytes(b'another road')
+            # A third one, whose second kind of road is white now.
+            road = struct.pack('<4sI4I', b'RSE4', 2, 3, 3, 2, 1) + struct.pack('<I', 2) + bytes(72) + b'pieces'
+            (guests / 'course-2').mkdir()
+            (guests / 'course-2/grounds.json').write_text('{"1": "F1ECDF"}')
+            (root / 'course-2').mkdir()
+            (root / 'course-2/course.rally').write_bytes(road)
             with patch.object(library, 'guests', return_value=guests):
                 library.add_guests(root)
                 library.add_guests(root)
@@ -147,6 +153,7 @@ class CourseTests(unittest.TestCase):
             self.assertEqual((root / 'course-1/scene.json').read_text(), 'painted anew')
             self.assertEqual((root / 'course-1/course.rally').read_bytes(), b'the road of the game')
             self.assertEqual((root / 'course-5/course.rally').read_bytes(), b'another road')
+            self.assertEqual((root / 'course-2/course.rally').read_bytes(), road[:96] + bytes.fromhex('dfecf100') + road[100:])
             self.assertTrue((root / 'guests.txt').is_file())
 
 

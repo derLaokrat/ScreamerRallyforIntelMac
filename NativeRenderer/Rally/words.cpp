@@ -26,7 +26,7 @@ const std::map<std::string, std::string>& words() {
         {"Gearbox, opponents, volume and high scores", "Getriebe, Konkurrenz, Lautstärke und Bestzeiten"},
         {"Ghost car in time attack", "Geisterauto im Zeitfahren"}, {"Go on with this championship?", "Diese Meisterschaft fortsetzen?"}, {"Gravel", "Schotter"},
         {"Handling", "Fahrverhalten"}, {"Hard", "Schwer"}, {"Hard championship", "Schwere Meisterschaft"},
-        {"High scores", "Bestzeiten"}, {"Italy", "Italien"}, {"Lap time", "Rundenzeit"}, {"Laps", "Runden"}, {"Laps and weather", "Runden und Wetter"}, {"Length", "Länge"},
+        {"High scores", "Bestzeiten"}, {"Lap time", "Rundenzeit"}, {"Laps", "Runden"}, {"Laps and weather", "Runden und Wetter"}, {"Length", "Länge"},
         {"Loading", "Lädt"}, {"Main menu", "Hauptmenü"}, {"Manual", "Manuell"},
         {"Medium", "Mittel"}, {"Medium championship", "Mittlere Meisterschaft"},
         {"Multiplayer opponents", "Konkurrenz zu zweit"}, {"Music", "Musik"}, {"Name", "Name"},

@@ -194,6 +194,15 @@ def export_drive(game_root, track, output):
           (len(notes), b''.join(struct.pack('<2fi', *node[1:4]) for node in notes)), (stands, b''.join(struct.pack('<6fif', *view) for view in views)))
 
 
+def paint_grounds(course, colors):
+    """The same course file for other looks: {kind of road: 0xRRGGBB}. Dust has the color of its ground."""
+    course, first = bytearray(course), 28        # behind the number, the tyres and how many kinds there are
+    for kind, color in colors.items():
+        require(0 <= kind < struct.unpack_from('<I', course, first-4)[0], 'A kind of road that the course does not have')
+        struct.pack_into('<I', course, first+36*kind+32, color)
+    return bytes(course)
+
+
 def how_hard(skills, distance, damages):
     """What the opponents hold back at each of the three levels, how they keep their distance, and what a blow breaks."""
     return struct.pack('<27f', *skills, *distance, *damages)

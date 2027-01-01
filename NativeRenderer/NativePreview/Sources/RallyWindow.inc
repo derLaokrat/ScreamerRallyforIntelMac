@@ -110,6 +110,7 @@ static NSString *gameKey(NSEvent *event) {
 @property(nonatomic,strong)PreviewRenderer *renderer;       // nil until there is a game to show
 @property(nonatomic,strong)id displayDriver;
 @property(nonatomic,strong)NSTask *preparing;               // the courses and cars, the first time
+@property(nonatomic)BOOL entering;                          // the window is on its way to the whole screen
 @end
 @implementation PreviewApp
 - (void)changeLanguage:(NSMenuItem *)item {
@@ -164,19 +165,27 @@ static NSString *gameKey(NSEvent *event) {
     [self.window center];[self.window makeKeyAndOrderFront:nil];
     if(@available(macOS 14.0,*))[NSApp activate];else [NSApp activateIgnoringOtherApps:YES];
     if(duration>0)[NSTimer scheduledTimerWithTimeInterval:duration repeats:NO block:^(NSTimer *timer){(void)timer;[NSApp terminate:nil];}];
-    if(play || places.content){
-        // The window is up before the graphics card has read its programs.
-        dispatch_async(dispatch_get_main_queue(),^{[self beginGame];});
-        return;
-    }
+    if(play || places.content){[self openGame];return;}
     ImportView *view=[[ImportView alloc] initWithFrame:self.window.contentView.bounds places:places];
     __weak PreviewApp *weakSelf=self;
     view.finished=^{
         PreviewApp *app=weakSelf;if(!app)return;
-        app->places=findPlaces();[app beginGame];
+        app->places=findPlaces();[app openGame];
     };
     self.window.contentView=view;
     if(import)[view import:import];
+}
+- (void)openGame {
+    // A player gets the whole screen. What only measures or shows something stays in its window.
+    self.entering=!play && !import && duration<=0 && !(self.window.styleMask&NSWindowStyleMaskFullScreen);
+    // The window is up, and as large as it is going to be, before the graphics card has read its programs.
+    dispatch_async(dispatch_get_main_queue(),^{if(self.entering)[self.window toggleFullScreen:nil];else [self beginGame];});
+    // A screen that never answers does not keep anybody from playing.
+    if(self.entering)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),dispatch_get_main_queue(),^{[self wholeScreen];});
+}
+- (void)wholeScreen {
+    if(!self.entering)return;
+    self.entering=NO;[self beginGame];
 }
 - (void)beginGame {
     try{
@@ -245,7 +254,8 @@ static NSString *gameKey(NSEvent *event) {
 }
 - (void)windowDidResize:(NSNotification *)note {(void)note;[self synchronizeWindow];}
 - (void)windowDidChangeScreen:(NSNotification *)note {(void)note;[self synchronizeWindow];}
-- (void)windowDidEnterFullScreen:(NSNotification *)note {(void)note;[self synchronizeWindow];}
+- (void)windowDidEnterFullScreen:(NSNotification *)note {(void)note;[self synchronizeWindow];[self wholeScreen];}
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window {(void)window;[self wholeScreen];}
 - (void)windowDidExitFullScreen:(NSNotification *)note {(void)note;[self synchronizeWindow];}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {(void)app;return YES;}
 - (void)windowDidBecomeKey:(NSNotification *)note {

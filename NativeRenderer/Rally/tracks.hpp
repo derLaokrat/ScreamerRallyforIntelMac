@@ -19,7 +19,7 @@ struct TrackInfo {
 };
 /// Ours, in the order of the menus.
 inline constexpr std::array<TrackInfo, 7> kTrackList{{{"China", 2, "Dirt, gravel, stone", 1}, {"Canada", 3, "Dirt, asphalt, grass", 3},
-                                                      {"Italy", 4, "Dirt, stone, asphalt, grass", 2}, {"Arizona", 5, "Sand, dirt", 3},
+                                                      {"Rally Maremma", 4, "Asphalt, gravel, stone", 2}, {"Arizona", 5, "Sand, dirt", 3},
                                                       {"Sweden", 1, "Snow, ice", 3}, {"Wales", 0, "Asphalt, gravel, stone", 1},
                                                       {"Stadium", 6, "Asphalt, dirt", 3}}};
 
