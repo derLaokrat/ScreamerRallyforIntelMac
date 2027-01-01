@@ -855,12 +855,19 @@ static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,f
 }
 fragment float4 rallyTerrainFragment(TerrainOut v [[stage_in]],constant View &view [[buffer(1)]],
         texture2d_array<float> matters [[texture(0)]],texture2d<float> noise [[texture(1)]],sampler tile [[sampler(0)]],sampler fine [[sampler(1)]],
+        texture2d<float> painting [[texture(2)]],constant RallySky &sky [[buffer(6)]],
         constant Shades &shades [[buffer(3)]],constant Terrain &land [[buffer(4)]]) {
-    const float3 place=v.relativeWorld+view.eye.xyz;
-    float3 rgb=rallyLandOf(place,dfdx(v.relativeWorld),dfdy(v.relativeWorld),v.normal,v.cover,v.light,view.conditions,matters,noise,tile,fine,land);
+    const float3 place=v.relativeWorld+view.eye.xyz,right=dfdx(v.relativeWorld);
+    float3 rgb=rallyLandOf(place,right,dfdy(v.relativeWorld),v.normal,v.cover,v.light,view.conditions,matters,noise,tile,fine,land);
     rgb*=1.f-.20f*view.conditions.rain.x;
     if(v.viewDepth<16000.f)rgb*=carShade(place,shades);
-    return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
+    float3 color=conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions);
+    // At its rim the land goes over into the landscape of the painting behind it.
+    if(v.light.w>0.f && sky.painting.z>0.f){
+        const float pixel=length(right)/length(v.relativeWorld);
+        color=mix(color,conditionsSkyRGB(rallySky(painting,sky,normalize(v.relativeWorld),pixel),view.conditions),smoothstep(0.f,1.f,v.light.w));
+    }
+    return float4(color,1.f);
 }
 
 // ---- plants with a shape of their own (RallyPlants.hpp) ---------------------

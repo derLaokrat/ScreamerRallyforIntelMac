@@ -406,6 +406,7 @@ static LookResult drawLook(const Look &look,const Pipelines &pipes,id<MTLCommand
         if(!depthOnly){
             brush.sample(pipes.ground);[brush.e setFragmentSamplerState:pipes.fine atIndex:1];
             [brush.e setFragmentTexture:land.matters atIndex:0];[brush.e setFragmentTexture:land.noise atIndex:1];
+            [brush.e setFragmentTexture:sky.painting?:white atIndex:2];
             [brush.e setFragmentBytes:&land.look length:sizeof(land.look) atIndex:4];
         }
         for(const auto &patch:land.patches){
