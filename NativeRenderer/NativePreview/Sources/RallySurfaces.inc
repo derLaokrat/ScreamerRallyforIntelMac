@@ -132,7 +132,7 @@ static std::future<RallyArm::Ground> cameraGround(const std::vector<Batch> &batc
     return std::async(std::launch::async,[solid=std::move(solid),land=std::move(land),road=std::move(road)]{return RallyArm::Ground::build(solid,land,road);});
 }
 
-// flecks: how much of the sun comes through the crowns over a road, 0 to 1.
+// flecks: how much of the sun comes through the crowns over a road, 0 to 1. It stands on top of the 1 that says: here is a map.
 static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &map,float flecks,id<MTLDevice> device) {
     if(map.empty())return;
     auto descriptor=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Unorm width:(NSUInteger)map.width height:(NSUInteger)map.height mipmapped:NO];
@@ -140,7 +140,7 @@ static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &m
     id<MTLTexture> above=[device newTextureWithDescriptor:descriptor];
     if(!above)return;
     [above replaceRegion:MTLRegionMake2D(0,0,(NSUInteger)map.width,(NSUInteger)map.height) mipmapLevel:0 withBytes:map.pixels.data() bytesPerRow:(NSUInteger)map.width*4];
-    const float4 place={map.left,map.top,1/map.texel,std::max(110/map.texel,1.f)},heights={map.lowest,map.range,1,flecks};
+    const float4 place={map.left,map.top,1/map.texel,std::max(110/map.texel,1.f)},heights={map.lowest,map.range,1+flecks,0};
     for(auto &grain:grains){
         grain.above=above;
         grain.look.map=place;

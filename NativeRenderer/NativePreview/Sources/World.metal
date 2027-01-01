@@ -580,7 +580,7 @@ struct RallySurface {
     float4 first,second;    // two grains: tiles per unit, relief, contrast, sheen
     float4 sun;             // where the light comes from, and its share
     float4 rules;           // the second grain is for 1: plants, 2: snow; how uneven both are; how the first one shines in the rain
-    float4 map,heights;     // RallyGround.hpp: its place, points per unit, a step off a wall in points; lowest, range, 1 with a map, how much of the sun comes through the crowns
+    float4 map,heights;     // RallyGround.hpp: its place, points per unit, a step off a wall in points; lowest, range, with a map 1 and on top of it how much of the sun comes through the crowns
 };
 static float rallyLight(float3 n,float4 sun) {
     return (1.f-sun.w)*(.60f+.40f*n.y)+sun.w*max(dot(n,sun.xyz),0.f);
@@ -704,7 +704,7 @@ static float4 rallySurface(float3 albedo,VertexOut v,constant View &view,texture
     float3 rgb=v.color.rgb*rallyRelief(albedo,place,toward,right,below,n,one,two,tile,s,view);
     rgb*=rallyContact(above,s,place,n);
     // The corners of a road say how dark it is there.
-    if(s.heights.w>0.f && n.y>.55f)rgb=rallyFlecks(rgb,place.xz,max(length(right.xz),length(below.xz)),max(v.color.r,max(v.color.g,v.color.b)),s.heights.w*(1.f-everywhere(view.conditions)));
+    if(s.heights.z>1.f && n.y>.55f)rgb=rallyFlecks(rgb,place.xz,max(length(right.xz),length(below.xz)),max(v.color.r,max(v.color.g,v.color.b)),(s.heights.z-1.f)*(1.f-everywhere(view.conditions)));
     if(view.conditions.rain.x>0.f)rgb=rallyWet(rgb,place,toward,n,v.viewDepth,s.rules.w*(1.f-rallyCover(albedo,s)),view.conditions.rain.x,view.conditions.rain.z,painting,sky);
     if(abs(n.y)>.62f)rgb*=carShade(place,shades);
     return float4(conditionsWorldRGB(saturate(rgb),v.viewDepth,view.conditions),1.f);
