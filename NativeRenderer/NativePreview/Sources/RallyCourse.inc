@@ -154,6 +154,13 @@ static std::vector<Batch> joinHall(Mesh &mesh,NSUInteger pictures) {
     return batches;
 }
 
+// How much of the sun comes through the crowns over a road, 0 to 1. Most courses say nothing about it.
+static float sunThroughCrowns(NSNumber *number) {
+    if(!number)return 0;
+    const double much=[number isKindOfClass:NSNumber.class]?number.doubleValue:-1;
+    if(much<0 || much>1)throw std::runtime_error("Invalid flecks of light");
+    return (float)much;
+}
 static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommandQueue> queue,id<MTLLibrary> library) {
     const double began=nowSeconds();
     auto course=std::make_shared<Course>();
@@ -256,9 +263,7 @@ static std::shared_ptr<Course> loadCourse(NSString *root,int track,id<MTLCommand
     auto splinter=loadModel([root stringByAppendingPathComponent:[NSString stringWithFormat:@"effects/%d/aztri",like]],true,queue,loader);
     refineEffects(*splinter,like,queue,library,loader);
     course->effects["aztri"]=splinter;
-    id flecks=about[@"course"][@"flecks"];
-    if(flecks && (![flecks isKindOfClass:NSNumber.class] || !([flecks floatValue]>=0 && [flecks floatValue]<=1)))throw std::runtime_error("Invalid flecks of light");
-    rallyShade(course->grains,ground.get(),[flecks floatValue],device);
+    rallyShade(course->grains,ground.get(),sunThroughCrowns(about[@"course"][@"flecks"]),device);
     course->solid=solid.get();
     course->layers=meshBuffer(layers.get(),device);
     course->took=(nowSeconds()-began)*1000;

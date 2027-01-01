@@ -140,9 +140,10 @@ static void rallyShade(std::vector<RallyGrain> &grains,const RallyGround::Map &m
     id<MTLTexture> above=[device newTextureWithDescriptor:descriptor];
     if(!above)return;
     [above replaceRegion:MTLRegionMake2D(0,0,(NSUInteger)map.width,(NSUInteger)map.height) mipmapLevel:0 withBytes:map.pixels.data() bytesPerRow:(NSUInteger)map.width*4];
+    const float4 place={map.left,map.top,1/map.texel,std::max(110/map.texel,1.f)},heights={map.lowest,map.range,1,flecks};
     for(auto &grain:grains){
         grain.above=above;
-        grain.look.map=(float4){map.left,map.top,1/map.texel,std::max(110/map.texel,1.f)};
-        grain.look.heights=(float4){map.lowest,map.range,1,flecks};
+        grain.look.map=place;
+        grain.look.heights=heights;
     }
 }
