@@ -765,7 +765,7 @@ struct TerrainCorner { packed_float3 place;uint normal,cover,light; };
 struct Terrain {
     float4 sizes[2];            // tiles per unit: meadow, high meadow, wood, scree; rock, snow, the noise from near and from afar
     float4 edges[4];            // for wood, scree, rock and snow: what the small, the middle and the wide noise move, and the most there is of it
-    float4 tints[4];            // colors of the sunlight and of the sky; how much the noises vary the light of a meadow; -, -, -, how much of the sun comes through the crowns
+    float4 tints[4];            // colors of the sunlight and of the sky; how much the noises vary the light of a meadow; whether snow melts here (a sharp edge, brown grass before it), -, -, how much of the sun comes through the crowns
 };
 struct TerrainOut {
     float4 position [[position,invariant]];
@@ -817,6 +817,16 @@ static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,f
     // Where nothing of it was sown, chance does not bring it either.
     float4 share;
     for(int k=0;k<4;k++)share[k]=land.edges[k].w*smoothstep(.25f,.75f,cover[k]+saturate(6.f*cover[k])*dot(land.edges[k].xyz,float3(small,middle,wide)));
+    // Snow that melts ends at a sharp edge. Before it the ground is wet, and then brown from
+    // last year's grass, which has not had any light yet.
+    float thawed=0.f,wet=0.f;
+    if(land.tints[3].x>0.f){
+        const float tiny=terrainNoise(noise,fine,top,land.sizes[1].z*5.3f,float2(.2f,.9f));
+        const float lies=cover.w+saturate(6.f*cover.w)*(dot(land.edges[3].xyz,float3(small,middle,wide))+.018f*tiny);
+        const float soft=clamp(.8f*fwidth(lies),.012f,.25f);
+        share.w=land.edges[3].w*smoothstep(.5f-soft,.5f+soft,lies);
+        thawed=land.tints[3].x*smoothstep(.06f,.40f,lies+.05f*middle);wet=land.tints[3].x*smoothstep(.40f,.5f,lies);
+    }
     const float open=(1.f-share.z)*(1.f-share.w),high=smoothstep(.25f,.75f,light.z+.09f*middle+.06f*wide);
     float3 color=0.f;
     if(open>.004f){
@@ -828,6 +838,10 @@ static float3 rallyLandOf(float3 place,float3 right,float3 below,float3 normal,f
         }
         if(share.x>.01f)ground=mix(ground,matterOn(matters,tile,2,top,land.sizes[0].z),share.x);
         if(share.y>.01f)ground=mix(ground,matterOn(matters,tile,3,top,land.sizes[0].w),share.y);
+        if(thawed>0.f){
+            const float3 straw=dot(ground,float3(.30f,.59f,.11f))*float3(1.34f,1.04f,.62f)+float3(.035f,.022f,.006f);
+            ground=mix(ground,straw,.90f*thawed)*(1.f-.26f*wet);
+        }
         color+=open*ground;
     }
     if(share.z>.004f && share.w<.996f){
